@@ -633,7 +633,9 @@ end
 
 local function pick_next_waiting(exclude_tid: string?): WaitingTarget?
 	local inbox_list = if type(latest_status.inbox) == "table" then latest_status.inbox else {}
-	local combined = sidebar_jump_list()
+	-- Scan ALL inbox + working threads regardless of collapsed sections or sidebar filters
+	-- so Alt+J never misses a waiting question when Working is collapsed.
+	local combined = collect_threads({ latest_status.inbox, latest_status.working })
 
 	local function pick_cyclic(items: { any }, pred: (any) -> boolean): any
 		local matched: { any } = {}
@@ -787,14 +789,12 @@ local function sync_tab_colors_and_notifications(cx: any)
 	end
 
 	-- 2. Edge-triggered native OS notifications
-	local next_needs: { [string]: boolean } = {}
-	local next_done: { [string]: boolean } = {}
+	-- Keep prior state for threads whose host is temporarily offline so reconnecting never
+	-- triggers a duplicate notification storm; only clear when a thread is seen not needing/done.
 	for _, t in ipairs(all_listed_threads()) do
 		local tid = tostring(t.id)
 		local is_needs = t.needsYou == true
 		local is_done = t.statusBadge == "done"
-		next_needs[tid] = is_needs
-		next_done[tid] = is_done
 
 		if prev_snapshot_seen then
 			if is_needs and not prev_needs_you[tid] then
@@ -809,17 +809,23 @@ local function sync_tab_colors_and_notifications(cx: any)
 				end)
 			elseif is_done and not prev_done_badge[tid] then
 				local existing = find_pane_for_thread(cx, tid)
-				pcall(function()
-					cx:notify({
-						id = "t3_thread:" .. tid,
-						title = "Done · " .. tostring(t.project or "T3 Code"),
-						body = tostring(t.title or "Turn finished"),
-						sound = false,
-						pane = existing,
-					})
-				end)
+				-- Skip duplicate OS Done toast when the thread's pane is already focused.
+				if not (existing ~= nil and existing == focused_pane) then
+					pcall(function()
+						cx:notify({
+							id = "t3_thread:" .. tid,
+							title = "Done · " .. tostring(t.project or "T3 Code"),
+							body = tostring(t.title or "Turn finished"),
+							sound = false,
+							pane = existing,
+						})
+					end)
+				end
 			end
 		end
+
+		prev_needs_you[tid] = is_needs
+		prev_done_badge[tid] = is_done
 	end
 
 	local wf_needs = tonumber(latest_status.workflowNeedsYou) or 0
@@ -834,8 +840,6 @@ local function sync_tab_colors_and_notifications(cx: any)
 		end)
 	end
 
-	prev_needs_you = next_needs
-	prev_done_badge = next_done
 	prev_wf_needs = wf_needs
 	prev_snapshot_seen = true
 end
@@ -953,6 +957,9 @@ local function start_window_stream()
 					end)
 				end)
 				return
+			elseif msg.event == "cmd_error" then
+				toast_from_stream("error", tostring(msg.error or "Command failed"))
+				return
 			elseif msg.event == "triage_undone" then
 				toast_from_stream("info", tostring(msg.label or "Undone"))
 				return
@@ -978,9 +985,11 @@ local function start_window_stream()
 				return
 			end
 
+			-- Plugin owns `activeThreadId` (updated on focus/open/split) so status ticks
+			-- and multi-host merges never overwrite the last-focused thread with the last-opened one.
 			local prev_active = latest_status.activeThreadId
 			latest_status = msg
-			if not latest_status.activeThreadId and prev_active then
+			if type(prev_active) == "string" and prev_active ~= "" then
 				latest_status.activeThreadId = prev_active
 			end
 			push_panel_updates()

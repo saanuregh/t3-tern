@@ -40,13 +40,15 @@ export interface ThreadGlobalKeyContext {
   readonly pendingAsk?: PendingAsk | null;
   readonly isAskGuarded?: () => boolean;
   readonly wasDraftEmptyWhenAskArrived?: () => boolean;
+  readonly hasPendingAttachments?: () => boolean;
   readonly handleAskOption?: (optionIndex: number) => void;
   readonly handleAskSubmitText?: (text: string) => void;
   readonly handleAskSubmitMulti?: () => void;
+  readonly handleAskDeclineFeedback?: (text: string) => void;
   readonly runAction: (id: ThreadActionId) => void;
   readonly recallPromptHistory?: (direction: -1 | 1) => boolean;
   readonly resetPromptHistoryNav?: () => void;
-  readonly submitText: (text: string, mode?: "auto" | "steer" | "queue") => Promise<void>;
+  readonly submitText: (text: string, mode?: "auto" | "steer" | "queue") => Promise<boolean | void>;
   readonly submitAndNextThread: () => Promise<void>;
   readonly submitAndNewThread: () => Promise<void>;
   readonly refreshMentions: () => void;
@@ -63,6 +65,7 @@ export function dispatchThreadGlobalKey(key: Key, ctx: ThreadGlobalKeyContext): 
     pendingAsk: ctx.pendingAsk ?? null,
     askGuarded: ctx.isAskGuarded?.() ?? false,
     draftEmptyWhenAskArrived: ctx.wasDraftEmptyWhenAskArrived?.() ?? false,
+    hasPendingAttachments: ctx.hasPendingAttachments?.() ?? false,
     canRecallHistory: Boolean(ctx.recallPromptHistory),
   });
 
@@ -96,6 +99,10 @@ export function dispatchThreadGlobalKey(key: Key, ctx: ThreadGlobalKeyContext): 
 
     case "ask-submit-multi":
       ctx.handleAskSubmitMulti?.();
+      return;
+
+    case "ask-decline-feedback":
+      ctx.handleAskDeclineFeedback?.(intent.text);
       return;
 
     case "action":

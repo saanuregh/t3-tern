@@ -69,4 +69,33 @@ describe("persistent thread draft store", () => {
       rmSync(filePath, { force: true });
     }
   });
+
+  test("sibling tab flush does not resurrect a draft deleted by another tab", () => {
+    const filePath = tempDraftPath("multi-tab");
+    try {
+      const tab1 = createThreadDraftStore({ filePath, debounceMs: 5_000 });
+      tab1.set("th_1", "First draft", 11);
+      tab1.set("th_2", "Second draft", 12);
+      tab1.flush();
+
+      // Both tabs start with both drafts loaded in memory
+      const tab2 = createThreadDraftStore({ filePath, debounceMs: 5_000 });
+      expect(tab2.get("th_1")?.text).toBe("First draft");
+
+      // Tab 1 sends th_1 and deletes its draft
+      tab1.delete("th_1");
+      tab1.flush();
+
+      // Tab 2 edits th_2 and flushes — must NOT bring th_1 back
+      tab2.set("th_2", "Second draft edited", 19);
+      tab2.flush();
+
+      const verify = createThreadDraftStore({ filePath });
+      expect(verify.get("th_1")).toBeUndefined();
+      expect(verify.get("th_2")?.text).toBe("Second draft edited");
+      expect(tab2.get("th_1")).toBeUndefined();
+    } finally {
+      rmSync(filePath, { force: true });
+    }
+  });
 });

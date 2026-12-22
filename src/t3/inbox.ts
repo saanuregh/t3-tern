@@ -223,7 +223,6 @@ function resolveRowBadge(input: {
   readonly unread: boolean;
   readonly now: number;
 }): { readonly kind: InboxRowBadgeKind; readonly label?: string } {
-  if (input.isWorking) return { kind: null };
   const req = input.thread.pendingRuntimeRequest;
   if (req) {
     if (req.kind === "user_input") {
@@ -234,6 +233,7 @@ function resolveRowBadge(input: {
   if ((input.thread.pendingBackgroundTasks ?? []).some((task) => task.needsUserAction === true)) {
     return { kind: "action", label: "Needs you" };
   }
+  if (input.isWorking) return { kind: null };
   if (input.thread.status === "failed") {
     if (input.thread.lastErrorClass === "usage_limit") {
       return { kind: "limited", label: "Limited" };
@@ -401,16 +401,23 @@ export function computeInboxSnapshot(input: {
         toEpochMs(t.latestRunStartedAt))
       : (toEpochMs(t.activityRunStartedAt) ?? toEpochMs(t.latestRunStartedAt));
 
+    const needsYou = Boolean(
+      t.pendingRuntimeRequest !== null ||
+      t.hasActionableProposedPlan ||
+      pendingBg.some((task) => task.needsUserAction === true),
+    );
+
+    // Match T3 Code: any thread needing user action (question, approval, actionable plan,
+    // or blocked background task) moves out of Working and into Inbox immediately.
     const isWorking =
       !settled &&
       !snoozed &&
+      !needsYou &&
       (parkAtIdle ||
         isActiveRunStatus(t.status) ||
         isActiveRunStatus(t.activityRunStatus ?? undefined) ||
         subagents > 0 ||
         Boolean(t.blockedOnThreadWait));
-
-    const needsYou = Boolean(t.pendingRuntimeRequest !== null || t.hasActionableProposedPlan);
     const pendingRequest = extractPendingRequestSummary(t);
     const workingLabel: "Setting up" | "Compacting" | "Working" | "Waiting" | undefined = isWorking
       ? effectiveStatus === "preparing"
@@ -510,12 +517,11 @@ export function computeInboxSnapshot(input: {
 
   settledItems.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
 
-  const needsYouThreads = visibleThreads.filter((t) => t.pendingRuntimeRequest !== null).length;
+  const combinedActive = [...inboxItems, ...workingItems];
+  const needsYouThreads = combinedActive.filter((t) => t.needsYou).length;
   const workflowNeedsYou =
     (input.workflows?.questions.length ?? 0) +
     (input.workflows?.runs.filter((r) => r.status === "paused").length ?? 0);
-
-  const combinedActive = [...inboxItems, ...workingItems];
   const topThreads: StatusSummaryThread[] = [...combinedActive]
     .sort((a, b) => {
       if (a.needsYou !== b.needsYou) return a.needsYou ? -1 : 1;

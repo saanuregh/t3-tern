@@ -31,7 +31,7 @@ import { createRenderScheduler, TurnItemRenderCache } from "../turn/cache.ts";
 import { createThreadActions } from "./actions.ts";
 import { createThreadAssetManager, writeOsc52Copy } from "./assets.ts";
 import { createCommandOutputManager } from "./commandOutput.ts";
-import type { ComposerToastNotice } from "./composer.tsx";
+import { THREAD_SURFACE_CSS, type ComposerToastNotice } from "./composer.tsx";
 import {
   applyPlanCommentRawEvent,
   openThreadShellForEnv,
@@ -126,6 +126,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     title: `T3 Code · ${client.descriptor.label}`,
     closable: true,
   });
+  surface.stylesheet("t3-ui", THREAD_SURFACE_CSS);
 
   const EDITOR_NODE_ID = "dock.composer.line.ed";
   const focusEditor = (): void => {
@@ -184,6 +185,8 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     savedDrafts: createThreadDraftStore(),
     collapsedOverrides: new Map(),
     questionDrafts: new Map(),
+    questionSteps: new Map(),
+    questionAttachments: new Map(),
     secretDrafts: new Map(),
     planComments: new Map(),
     turnItemCache: new TurnItemRenderCache(),
@@ -225,9 +228,10 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
       : undefined;
 
   const persistCurrentDraft = (): void => {
-    if (!state.activeThreadId) return;
-    if (draft.text.length > 0) savedDrafts.set(state.activeThreadId, draft.text, draft.cursor);
-    else savedDrafts.delete(state.activeThreadId);
+    const draftKey = state.activeThreadId ?? (state.draftMode ? "__draft__" : null);
+    if (!draftKey) return;
+    if (draft.text.length > 0) savedDrafts.set(draftKey, draft.text, draft.cursor);
+    else savedDrafts.delete(draftKey);
   };
 
   const closeSubscription = async (sub: T3SubscriptionHandle | null): Promise<null> => {
@@ -518,6 +522,20 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
       activeShellThread()?.projectId ??
       getDraftProject()?.id ??
       null;
+    if (options.pinned && process.env.TERN_PANE) {
+      void runTernPluginAction("plugin.t3code.new_thread").then((handled) => {
+        if (handled) return;
+        if (client.viaMux) {
+          const src = curProjectId ? `triage:new:${curProjectId}` : "triage:new";
+          void client
+            .notifyActiveThread?.(state.activeThreadId ?? ("draft" as ThreadId), src)
+            .catch(() => {});
+        } else {
+          void enterDraftMode({ projectId: curProjectId });
+        }
+      });
+      return;
+    }
     if (options.pinned && client.viaMux) {
       const src = curProjectId ? `triage:new:${curProjectId}` : "triage:new";
       void client
@@ -549,6 +567,9 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
       next = "error";
     } else if (lastOscState === "working") {
       next = "done";
+    } else if (lastOscState === "done" || lastOscState === "error") {
+      // Keep done/error reported in Tern's inbox until a new turn starts or thread changes
+      next = lastOscState;
     } else {
       next = "idle";
     }
@@ -668,11 +689,17 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     state.draftLaunching = false;
     state.threadState = null;
     state.activeModal = "none";
+    // Reset OSC 7501 state when switching threads so the newly selected thread isn't falsely marked done
+    lastOscState = "idle";
+    lastOscSig = null;
+    lastWorkingSinceMs = null;
+    writeOsc7501("idle");
     state.lastError = null;
     ui.agentsFilter = "all";
     ui.agentsExpandedId = null;
     ui.bgDetailsOpen = false;
     state.collapsedOverrides.clear();
+    state.questionSteps.clear();
     state.planComments.clear();
     commandOutput.clear();
     state.promptSuggestion = null;
@@ -856,6 +883,30 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     notify,
   });
 
+  const consumePendingAttachments =
+    (): readonly import("../../t3/backend.ts").PendingChatAttachment[] => {
+      if (assets.pendingAttachments.length === 0) return [];
+      const taken = assets.pendingAttachments.splice(0, assets.pendingAttachments.length);
+      return taken.map((att) =>
+        att.type === "file"
+          ? {
+              type: "file" as const,
+              name: att.name,
+              mimeType: att.mimeType,
+              sizeBytes: att.sizeBytes,
+              localPath: att.localPath ?? "",
+            }
+          : {
+              type: "image" as const,
+              name: att.name,
+              mimeType: att.mimeType,
+              sizeBytes: att.sizeBytes,
+              ...(att.dataUrl ? { dataUrl: att.dataUrl } : {}),
+              ...(att.localPath ? { localPath: att.localPath } : {}),
+            },
+      );
+    };
+
   const askAndPalette = createPaneAskAndPalette({
     client,
     state,
@@ -869,6 +920,8 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     notify: (msg) => notify(msg),
     setError: handleStreamError,
     actionHandlers: () => actionHandlers,
+    hasPendingAttachments: () => assets.pendingAttachments.length > 0,
+    consumePendingAttachments,
   });
 
   const openThreadHub = (): void => {
@@ -938,11 +991,51 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     settle: () => void actions.toggleSettleThread(),
     pin: () => void actions.togglePinThread(),
     snooze: () => {
-      if (!state.activeThreadId) return;
-      void client
-        .snoozeThread(state.activeThreadId, new Date(Date.now() + 60 * 60_000).toISOString())
-        .then(() => notify("Snoozed 1 hour"))
-        .catch(handleStreamError);
+      const tid = state.activeThreadId;
+      if (!tid) return;
+      const runSnooze = (msFromNow: number, label: string) => {
+        void client
+          .snoozeThread(tid, new Date(Date.now() + msFromNow).toISOString())
+          .then(() => notify(`Snoozed ${label}`))
+          .catch(handleStreamError);
+      };
+      const tomorrow9 = new Date();
+      tomorrow9.setDate(tomorrow9.getDate() + 1);
+      tomorrow9.setHours(9, 0, 0, 0);
+      askAndPalette.openRowActions(
+        [
+          {
+            id: "snooze:1h",
+            label: "1 hour",
+            detail: "Wake in 60 minutes",
+            group: "Snooze thread",
+            run: () => runSnooze(60 * 60_000, "1 hour"),
+          },
+          {
+            id: "snooze:3h",
+            label: "3 hours",
+            detail: "Wake in 3 hours",
+            group: "Snooze thread",
+            run: () => runSnooze(3 * 60 * 60_000, "3 hours"),
+          },
+          {
+            id: "snooze:tomorrow",
+            label: "Tomorrow 9:00 AM",
+            detail: "Wake tomorrow morning",
+            group: "Snooze thread",
+            run: () =>
+              runSnooze(Math.max(60_000, tomorrow9.getTime() - Date.now()), "until tomorrow"),
+          },
+          {
+            id: "snooze:forever",
+            label: "Until manually unsnoozed",
+            detail: "Keep snoozed until you wake it",
+            group: "Snooze thread",
+            run: () => runSnooze(10 * 365 * 24 * 60 * 60_000, "indefinitely"),
+          },
+        ],
+        "Snooze thread",
+      );
     },
     markUnread: () => {
       if (!state.activeThreadId) return;
@@ -954,11 +1047,34 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     },
     fork: () => void actions.forkCurrentThread(),
     archive: () => {
-      if (!state.activeThreadId) return;
-      void client
-        .archiveThread(state.activeThreadId)
-        .then(() => notify("Archived thread"))
-        .catch(handleStreamError);
+      const tid = state.activeThreadId;
+      if (!tid) return;
+      const title =
+        state.threadState?.projection?.thread.title ?? activeShellThread()?.title ?? "this thread";
+      askAndPalette.openRowActions(
+        [
+          {
+            id: "archive:confirm",
+            label: `Archive “${title.slice(0, 48)}”`,
+            detail: "Moves thread out of active lists",
+            group: "Confirm archive",
+            run: () => {
+              void client
+                .archiveThread(tid)
+                .then(() => notify(`Archived “${title}”`))
+                .catch(handleStreamError);
+            },
+          },
+          {
+            id: "archive:cancel",
+            label: "Cancel",
+            detail: "Keep this thread active",
+            group: "Confirm archive",
+            run: () => {},
+          },
+        ],
+        "Confirm archive",
+      );
     },
     undoTriage: () => {
       if (!client.undoLastTriage) {
@@ -1121,6 +1237,46 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
       openDiffFileInEditor,
       askAboutDiffFile,
       openSecretSheet: (turnItemId) => askAndPalette.openSecretSheet(turnItemId),
+      consumePendingAttachments,
+      handleQuestionComposerSubmit: (text) => {
+        const ask = askAndPalette.getCurrentPendingAsk();
+        if (!ask) return false;
+        const trimmed = text.trim();
+        if (ask.kind === "approval") {
+          if (
+            trimmed.length > 0 &&
+            !/^[1-9]$/.test(trimmed) &&
+            askAndPalette.wasDraftEmptyWhenAskArrived()
+          ) {
+            askAndPalette.handleAskDeclineFeedback(trimmed);
+            return true;
+          }
+          return false;
+        }
+        if (ask.kind !== "question") return false;
+        if (/^[1-9]$/.test(trimmed)) {
+          const option = Number(trimmed);
+          if (option >= 1 && option <= ask.options.length) {
+            askAndPalette.handleAskOption(option);
+            return true;
+          }
+        }
+        if (
+          trimmed.length === 0 &&
+          (ask.multiSelect || ask.hasSelectedAnswer || assets.pendingAttachments.length > 0)
+        ) {
+          askAndPalette.handleAskSubmitMulti();
+          return true;
+        }
+        if (trimmed.length > 0 && askAndPalette.wasDraftEmptyWhenAskArrived()) {
+          askAndPalette.handleAskSubmitText(trimmed);
+          return true;
+        }
+        return false;
+      },
+      onQuestionPrevious: () => askAndPalette.stepQuestion(-1),
+      onQuestionAdvanceOrSubmit: () => askAndPalette.advanceOrSubmitQuestion(),
+      canAdvanceOrSubmitQuestion: () => askAndPalette.canAdvanceOrSubmitQuestion(),
       getPaletteTitle: () => askAndPalette.getPaletteTitle(),
       getPaletteItems: () => askAndPalette.getPaletteItems(),
       getSecretSheetView: () => askAndPalette.getSecretSheetView(),
@@ -1172,15 +1328,26 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     onError: handleStreamError,
   });
 
-  const navSub = options.pinned
-    ? null
-    : client.subscribeNav?.({
-        onSelect: (ev) => {
-          if (ev.source === paneSourceId || ev.source?.startsWith("triage:")) return;
-          if (ev.threadId === state.activeThreadId && threadSub !== null) return;
-          void selectThread(ev.threadId, { broadcast: false });
-        },
-      });
+  const navSub = client.subscribeNav?.({
+    onSelect: (ev) => {
+      if (ev.source === paneSourceId) return;
+      if (ev.source === "triage:draft") {
+        if (ev.threadId !== state.activeThreadId) return;
+        const fresh = savedDrafts.get(ev.threadId);
+        if (fresh) {
+          draft.text = fresh.text;
+          draft.cursor = fresh.cursor;
+          search.refreshMentions();
+          render();
+          focusEditor();
+        }
+        return;
+      }
+      if (options.pinned || ev.source?.startsWith("triage:")) return;
+      if (ev.threadId === state.activeThreadId && threadSub !== null) return;
+      void selectThread(ev.threadId, { broadcast: false });
+    },
+  });
 
   render();
   if (state.activeThreadId) {
@@ -1246,9 +1413,11 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
         pendingAsk: currentPendingAsk,
         isAskGuarded: () => askAndPalette.isAskGuarded(currentPendingAsk),
         wasDraftEmptyWhenAskArrived: () => askAndPalette.wasDraftEmptyWhenAskArrived(),
+        hasPendingAttachments: () => assets.pendingAttachments.length > 0,
         handleAskOption: (opt) => askAndPalette.handleAskOption(opt),
         handleAskSubmitText: (text) => askAndPalette.handleAskSubmitText(text),
         handleAskSubmitMulti: () => askAndPalette.handleAskSubmitMulti(),
+        handleAskDeclineFeedback: (text) => askAndPalette.handleAskDeclineFeedback(text),
         runAction: (id) => actionHandlers[id](),
         recallPromptHistory: (dir) => actions.recallPromptHistory(dir),
         resetPromptHistoryNav: () => actions.resetPromptHistoryNav(),

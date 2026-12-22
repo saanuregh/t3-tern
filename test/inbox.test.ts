@@ -293,5 +293,40 @@ describe("inbox snapshot categorization", () => {
     expect(snap.inbox).toHaveLength(0);
     expect(snap.working).toHaveLength(1);
     expect(snap.working[0]?.workingLabel).toBe("Waiting");
+    expect(snap.working[0]?.needsYou).toBe(false);
+
+    // Background task requesting user action sets needsYou=true
+    const actionSnap = computeInboxSnapshot({
+      descriptor: DESCRIPTOR,
+      serverUrl: "http://127.0.0.1:3774",
+      shell: {
+        snapshotSequence: 4,
+        projects: [{ id: "proj_dot", title: "dotfiles", workspaceRoot: "/tmp/dotfiles" }],
+        threads: [
+          makeThread({
+            id: "t_bg_action",
+            projectId: "proj_dot",
+            title: "Blocked subagent",
+            status: "completed",
+            pendingBackgroundTasks: [
+              {
+                taskId: "bg_2",
+                kind: "subagent",
+                awaited: true,
+                needsUserAction: true,
+              },
+            ],
+          }),
+        ],
+      } as unknown as OrchestrationV2ShellSnapshot,
+      workflows: null,
+      nowMs,
+    });
+    // Background task requesting user action sets needsYou=true and moves thread out of Working into Inbox
+    expect(actionSnap.working).toHaveLength(0);
+    expect(actionSnap.inbox).toHaveLength(1);
+    expect(actionSnap.inbox[0]?.needsYou).toBe(true);
+    expect(actionSnap.inbox[0]?.statusBadge).toBe("action");
+    expect(actionSnap.needsYouThreads).toBe(1);
   });
 });

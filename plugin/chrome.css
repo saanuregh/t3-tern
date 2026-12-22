@@ -192,7 +192,7 @@ aside#sidebar > .plugin-mount[data-plugin="t3code"][data-ui="main"] > .plugin-ui
 }
 
 [data-surface="omp.session"] [data-role="t3.composer.pending"] {
-	margin-bottom: 8px !important;
+	margin-bottom: 0 !important;
 }
 
 /* Minimal T3 Code-style single-line subagents strip above the composer */
@@ -393,7 +393,7 @@ aside#sidebar > .plugin-mount[data-plugin="t3code"][data-ui="main"] > .plugin-ui
 
 [data-surface="omp.session"] [data-role="t3.composer.right"] {
 	flex: none;
-	gap: 4px;
+	gap: 8px !important;
 }
 
 [data-surface="omp.session"] [data-role="t3.composer.trigger"] {
@@ -432,16 +432,26 @@ aside#sidebar > .plugin-mount[data-plugin="t3code"][data-ui="main"] > .plugin-ui
 
 [data-surface="omp.session"] [data-role="t3.composer.send"] {
 	flex: none;
+	gap: 6px !important;
 	margin-left: 2px;
 }
 
-[data-surface="omp.session"] [data-role="t3.composer.send"] button {
+[data-surface="omp.session"] [data-role="t3.composer.send"] button:not([data-role="t3.composer.pill_btn"]) {
 	width: 28px !important;
 	height: 28px !important;
 	min-width: 28px !important;
 	padding: 0 !important;
 	border-radius: 999px !important;
 	border: none !important;
+}
+
+[data-surface="omp.session"] [data-role="t3.composer.send"] button[data-role="t3.composer.pill_btn"] {
+	width: auto !important;
+	min-width: 0 !important;
+	height: 28px !important;
+	padding: 0 12px !important;
+	border-radius: 999px !important;
+	font-weight: 500;
 }
 
 [data-surface="omp.session"] [data-role="t3.composer.send"] button:disabled,

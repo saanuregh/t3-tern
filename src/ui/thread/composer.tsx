@@ -28,6 +28,211 @@ import { actionHint } from "../keys/threadActions.ts";
 import type { StagedPendingAttachment } from "./assets.ts";
 import { withTspProps } from "../tern/tspProps.ts";
 
+export const THREAD_SURFACE_CSS = `
+[data-role="t3.composer.pending"] {
+  margin-bottom: 0 !important;
+  gap: 0 !important;
+}
+[data-role="t3.q.panel"] {
+  border-bottom: 1px solid var(--l1);
+  padding: 0;
+  gap: 0;
+}
+[data-role="t3.q.head"] {
+  padding: 8px 12px 4px 16px;
+  min-height: 28px;
+  gap: 6px;
+  align-items: center;
+}
+[data-role="t3.q.head_toggle"] {
+  min-width: 0;
+  flex: 1 1 0;
+  gap: 6px;
+  align-items: center;
+  cursor: pointer;
+}
+[data-role="t3.q.hdr"] {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--t3);
+  white-space: nowrap;
+}
+[data-role="t3.q.sep"] {
+  font-size: 12px;
+  color: var(--t4);
+}
+[data-role="t3.q.snip"] {
+  font-size: 12px;
+  color: var(--t2);
+}
+[data-role="t3.q.cnt"] {
+  font-size: 11.5px;
+  color: var(--t3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+[data-role="t3.q.head_toggle"] .sf-icon,
+[data-role="t3.q.head_toggle"] svg {
+  width: 13px;
+  height: 13px;
+  color: var(--t3);
+}
+[data-role="t3.q.body"] {
+  padding: 2px 16px 10px 16px;
+  gap: 6px;
+  max-height: 290px;
+  overflow-y: auto;
+}
+[data-role="t3.q.prompt"] {
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--t1);
+  white-space: pre-wrap;
+}
+[data-role="t3.q.options"] {
+  gap: 2px;
+  margin-top: 2px;
+}
+[data-role="t3.q.opt"],
+[data-role="t3.q.opt-on"] {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border-radius: 7px;
+  gap: 10px;
+  align-items: flex-start;
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease;
+}
+[data-role="t3.q.opt"] {
+  background: transparent;
+}
+[data-role="t3.q.opt"]:hover,
+[data-role="t3.q.opt-on"] {
+  background: var(--fill-1);
+}
+[data-role="t3.q.radio"],
+[data-role="t3.q.radio-on"],
+[data-role="t3.q.check"],
+[data-role="t3.q.check-on"] {
+  width: 15px;
+  height: 15px;
+  min-width: 15px;
+  min-height: 15px;
+  margin-top: 2px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+}
+[data-role="t3.q.radio"],
+[data-role="t3.q.radio-on"] {
+  border-radius: 999px;
+}
+[data-role="t3.q.check"],
+[data-role="t3.q.check-on"] {
+  border-radius: 4px;
+}
+[data-role="t3.q.radio"],
+[data-role="t3.q.check"] {
+  border: 1.5px solid var(--t3);
+  background: transparent;
+}
+[data-role="t3.q.radio-on"],
+[data-role="t3.q.check-on"] {
+  border: 1.5px solid var(--accent);
+  background: var(--accent);
+  color: var(--grad-ink, #fff);
+}
+[data-role="t3.q.dot"] {
+  width: 6px;
+  height: 6px;
+  min-width: 6px;
+  min-height: 6px;
+  border-radius: 999px;
+  background: var(--grad-ink, #fff);
+  font-size: 1px;
+  line-height: 1px;
+  overflow: hidden;
+}
+[data-role="t3.q.mk_sp"] {
+  font-size: 1px;
+  line-height: 1px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+[data-role="t3.q.check-on"] .sf-icon,
+[data-role="t3.q.check-on"] svg {
+  width: 11px;
+  height: 11px;
+  color: var(--grad-ink, #fff);
+}
+[data-role="t3.q.text"] {
+  min-width: 0;
+  gap: 2px;
+}
+[data-role="t3.q.label"] {
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.38;
+  color: var(--t1);
+}
+[data-role="t3.q.desc"] {
+  font-size: 12px;
+  line-height: 1.38;
+  color: var(--t2);
+}
+[data-role="t3.q.preview"] {
+  font-size: 12px;
+  line-height: 1.38;
+  color: var(--t2);
+  margin-top: 2px;
+  white-space: pre-wrap;
+}
+[data-role="t3.q.key"] {
+  flex: none;
+  margin-top: 1px;
+  opacity: 0.72;
+}
+[data-role="t3.composer.right"] {
+  flex: none;
+  gap: 8px !important;
+  align-items: center;
+}
+[data-role="t3.composer.trigger"] {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  gap: 5px;
+  align-items: center;
+  cursor: pointer;
+}
+[data-role="t3.composer.trigger"]:hover {
+  background: var(--fill-2);
+}
+[data-role="t3.composer.send"] {
+  flex: none;
+  gap: 6px !important;
+  align-items: center;
+}
+[data-role="t3.composer.send"] button:not([data-role="t3.composer.pill_btn"]) {
+  width: 28px !important;
+  height: 28px !important;
+  min-width: 28px !important;
+  padding: 0 !important;
+  border-radius: 999px !important;
+}
+[data-role="t3.composer.pill_btn"] {
+  width: auto !important;
+  min-width: 0 !important;
+  height: 28px !important;
+  padding: 0 12px !important;
+  border-radius: 999px !important;
+  font-weight: 500;
+}
+`;
+
 export interface ComposerToastNotice {
   readonly id: number;
   readonly text: string;
@@ -56,6 +261,13 @@ export interface ThreadComposerDockProps {
   readonly childShellsById: ReadonlyMap<ThreadId, { readonly title: string }>;
   readonly pendingRequestNodes: readonly JSX.Element[];
   readonly pendingAsk?: PendingAsk | null;
+  readonly waitingChildThread?: {
+    readonly id: ThreadId;
+    readonly title: string;
+    readonly kind: "approval" | "question";
+    readonly model?: string;
+    readonly count: number;
+  } | null;
   readonly parentThreadId: ThreadId | null;
   readonly parentThreadTitle: string;
   readonly pendingAttachments: readonly StagedPendingAttachment[];
@@ -104,6 +316,9 @@ export interface ThreadComposerDockProps {
   readonly onOpenPrefs: () => void;
   readonly onOpenShell: (cwd: string) => void;
   readonly onOpenBranchSheet: () => void;
+  readonly onQuestionPrevious?: () => void;
+  readonly onQuestionAdvanceOrSubmit?: () => void;
+  readonly canAdvanceOrSubmitQuestion?: boolean;
 }
 
 export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.Element {
@@ -147,7 +362,7 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
     onOpenSheet: () => props.onOpenAgentsSheet(),
   });
   const activityRow = renderOmpActivityRow({
-    running,
+    running: running && !props.pendingAsk,
     startedAtMs: activeRunStartedAt,
     projection,
     pendingBackgroundTasks: props.pendingBackgroundTasks,
@@ -219,19 +434,45 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
           })
         : null}
 
-      {pendingRequestNodes.length > 0 ? (
-        <col key="pending_reqs" role="t3.composer.pending" gap="xs">
-          {pendingRequestNodes}
-          {props.pendingAsk && props.pendingAsk.pendingCount > 1 ? (
-            <text key="pending_more" tone="muted">
-              {`${props.pendingAsk.pendingCount - 1} more waiting — Ctrl+1…${props.pendingAsk.options.length} targets the first card`}
-            </text>
-          ) : null}
-        </col>
-      ) : null}
-
       {withTspProps(
         <col key="composer" role="omp.editor" tone={running ? "pending" : undefined}>
+          {pendingRequestNodes.length > 0 ? (
+            <col key="pending_reqs" role="t3.composer.pending" gap="xs">
+              {pendingRequestNodes}
+              {props.pendingAsk && props.pendingAsk.pendingCount > 1 ? (
+                <text key="pending_more" tone="muted">
+                  {`${props.pendingAsk.pendingCount - 1} more waiting — Ctrl+1…${props.pendingAsk.options.length} targets the first card`}
+                </text>
+              ) : null}
+            </col>
+          ) : props.waitingChildThread ? (
+            <agent
+              key="waiting_child"
+              name={props.waitingChildThread.title}
+              agent="Subagent"
+              badges={[
+                {
+                  text:
+                    props.waitingChildThread.kind === "approval"
+                      ? "Needs approval"
+                      : "Needs answer",
+                  tone: "info",
+                },
+              ]}
+              task={
+                props.waitingChildThread.count > 1
+                  ? `+${props.waitingChildThread.count - 1} more waiting — click to open`
+                  : "Click to open"
+              }
+              status="parked"
+              model={props.waitingChildThread.model}
+              actions={{ click: "open-child" }}
+              onAction={{
+                "open-child": () => props.onOpenChildThread(props.waitingChildThread!.id),
+              }}
+            />
+          ) : null}
+
           {parentThreadId ? (
             <row key="sub_exit_bar" role="t3.composer.exit_bar" gap="xs" align="center">
               {withTspProps(
@@ -288,7 +529,7 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
                 key="ed"
                 text={draft.text}
                 cursor={draft.cursor}
-                sendable
+                sendable={props.pendingAsk?.kind !== "question"}
                 maxLines={8}
                 placeholder={
                   !composerActive
@@ -296,9 +537,12 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
                     : props.draftLaunching
                       ? "Starting thread…"
                       : props.pendingAsk?.kind === "question"
-                        ? `Type your own answer, or Ctrl+1${props.pendingAsk.options.length > 1 ? `–${props.pendingAsk.options.length}` : ""} to pick`
+                        ? (props.pendingAsk.questionIndex ?? 0) + 1 <
+                          (props.pendingAsk.questionCount ?? 1)
+                          ? `Or type a custom answer… (Enter for next · Ctrl+1${props.pendingAsk.options.length > 1 ? `–${props.pendingAsk.options.length}` : ""} to pick)`
+                          : `Or type a custom answer… (Enter to submit · Ctrl+1${props.pendingAsk.options.length > 1 ? `–${props.pendingAsk.options.length}` : ""} to pick)`
                         : props.pendingAsk?.kind === "approval"
-                          ? "Type to steer, or Ctrl+1 Allow · Ctrl+2 Session · Ctrl+3 Deny"
+                          ? "Send feedback to decline this request (Enter) · Ctrl+1 Allow · Ctrl+2 Session · Ctrl+3 Deny"
                           : props.pendingAsk?.kind === "secret"
                             ? "Press Ctrl+1 to open masked secret sheet, or Ctrl+2 to decline"
                             : running
@@ -374,7 +618,7 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
                     </button>
                   ) : null}
                   <spacer key="sp" grow={1} />
-                  <row key="right_ctrls" role="t3.composer.right" gap="xs" align="center">
+                  <row key="right_ctrls" role="t3.composer.right" gap="sm" align="center">
                     <row
                       key="model_trigger"
                       role="t3.composer.trigger"
@@ -394,31 +638,95 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
                       ) : null}
                       {fastModeControl?.active ? <icon key="fast_ic" name="bolt" /> : null}
                     </row>
-                    <row key="send_grp" role="t3.composer.send" gap="xs" align="center">
-                      {running ? (
+                    <row key="send_grp" role="t3.composer.send" gap="sm" align="center">
+                      {props.pendingAsk?.kind === "question" ? (
+                        <>
+                          {(props.pendingAsk.questionIndex ?? 0) > 0 && props.onQuestionPrevious ? (
+                            <button
+                              key="q_prev"
+                              role="t3.composer.pill_btn"
+                              size="sm"
+                              variant="quiet"
+                              onClick={() => props.onQuestionPrevious?.()}
+                            >
+                              Previous
+                            </button>
+                          ) : null}
+                          <button
+                            key="q_submit"
+                            role="t3.composer.pill_btn"
+                            size="sm"
+                            variant={
+                              props.canAdvanceOrSubmitQuestion === false ? "default" : "primary"
+                            }
+                            disabled={
+                              props.canAdvanceOrSubmitQuestion === false
+                                ? "Pick an option or type an answer"
+                                : undefined
+                            }
+                            onClick={() => props.onQuestionAdvanceOrSubmit?.()}
+                          >
+                            {(props.pendingAsk.questionIndex ?? 0) + 1 <
+                            (props.pendingAsk.questionCount ?? 1)
+                              ? "Next question"
+                              : (props.pendingAsk.questionCount ?? 1) > 1
+                                ? "Submit answers"
+                                : "Submit answer"}
+                          </button>
+                          {running ? (
+                            <button
+                              key="stop_inline"
+                              role={forceStopArmed ? "t3.composer.pill_btn" : undefined}
+                              size="sm"
+                              variant="danger"
+                              icon="stop"
+                              title={
+                                forceStopArmed
+                                  ? `Force stop stuck agent process (${actionHint("stop")})`
+                                  : `Stop running turn (${actionHint("stop")})`
+                              }
+                              onClick={() => props.onStopRun()}
+                            >
+                              {forceStopArmed ? "Force stop" : undefined}
+                            </button>
+                          ) : null}
+                        </>
+                      ) : running ? (
                         <>
                           {hasDraftContent ? (
                             <>
-                              <button
-                                key="queue_btn"
-                                size="sm"
-                                variant="quiet"
-                                icon="clock"
-                                title="Queue for after current turn (Alt+Enter)"
-                                onClick={() => props.onSendDraft(draft.text, "queue")}
-                              />
+                              {props.pendingAsk?.kind !== "approval" ? (
+                                <button
+                                  key="queue_btn"
+                                  size="sm"
+                                  variant="quiet"
+                                  icon="clock"
+                                  title="Queue for after current turn (Alt+Enter)"
+                                  onClick={() => props.onSendDraft(draft.text, "queue")}
+                                />
+                              ) : null}
                               <button
                                 key="steer_btn"
                                 size="sm"
                                 variant="primary"
                                 icon="arrow-up"
-                                title="Steer running turn (Enter)"
-                                onClick={() => props.onSendDraft(draft.text, "steer")}
+                                title={
+                                  props.pendingAsk?.kind === "approval"
+                                    ? "Decline with feedback (Enter)"
+                                    : "Steer running turn (Enter)"
+                                }
+                                onClick={() =>
+                                  props.onSendDraft(
+                                    draft.text,
+                                    props.pendingAsk?.kind === "approval" ? undefined : "steer",
+                                  )
+                                }
                               />
                             </>
                           ) : null}
                           <button
                             key="stop_inline"
+                            role={forceStopArmed ? "t3.composer.pill_btn" : undefined}
                             size="sm"
                             variant="danger"
                             icon="stop"

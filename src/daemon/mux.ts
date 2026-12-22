@@ -1,4 +1,13 @@
-import { chmodSync, existsSync, unlinkSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  openSync,
+  readFileSync,
+  statSync,
+  unlinkSync,
+  writeSync,
+} from "node:fs";
 import type { Socket } from "bun";
 import type {
   OrchestrationV2CommandOutputFrame,
@@ -103,6 +112,92 @@ export interface MuxServerOptions {
 export interface MuxServerHandle {
   readonly socketPath: string;
   readonly stop: () => Promise<void>;
+  readonly stopped: Promise<void>;
+}
+
+async function isUnixSocketLive(socketPath: string): Promise<boolean> {
+  if (!existsSync(socketPath)) return false;
+  return await new Promise<boolean>((resolve) => {
+    let settled = false;
+    const done = (val: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(val);
+    };
+    const timer = setTimeout(() => done(false), 300);
+    Bun.connect({
+      unix: socketPath,
+      socket: {
+        open(sock) {
+          done(true);
+          try {
+            sock.end();
+          } catch {
+            // ignore
+          }
+        },
+        data() {},
+        error() {
+          done(false);
+        },
+        close() {
+          done(false);
+        },
+        connectError() {
+          done(false);
+        },
+      },
+    }).catch(() => done(false));
+  });
+}
+
+function acquireStartupLock(lockPath: string): () => void {
+  const tryCreate = (): number | null => {
+    try {
+      const fd = openSync(lockPath, "wx", 0o600);
+      writeSync(fd, String(process.pid));
+      return fd;
+    } catch {
+      return null;
+    }
+  };
+  let fd = tryCreate();
+  if (fd === null) {
+    try {
+      const ownerPid = Number(readFileSync(lockPath, "utf8").trim());
+      let alive = false;
+      if (Number.isInteger(ownerPid) && ownerPid > 0) {
+        try {
+          process.kill(ownerPid, 0);
+          alive = true;
+        } catch {
+          alive = false;
+        }
+      }
+      if (!alive) {
+        unlinkSync(lockPath);
+        fd = tryCreate();
+      }
+    } catch {
+      // Another starter just finished or unlinked it
+    }
+  }
+  if (fd === null) {
+    throw new Error(`Another mux daemon is already starting (${lockPath})`);
+  }
+  return () => {
+    try {
+      closeSync(fd!);
+    } catch {
+      // ignore
+    }
+    try {
+      unlinkSync(lockPath);
+    } catch {
+      // ignore
+    }
+  };
 }
 
 interface TriageUndoRecord {
@@ -161,13 +256,27 @@ function send(socket: Socket<ClientConnState>, msg: MuxServerMessage): void {
 export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<MuxServerHandle> {
   const socketPath = options.socketPath ?? defaultMuxSocketPath();
   const idleExitMs = options.idleExitMs ?? 5 * 60_000;
+  const releaseLock = acquireStartupLock(`${socketPath}.lock`);
+  let ownedSocketIno: number | null = null;
+  let resolveStopped!: () => void;
+  const stoppedPromise = new Promise<void>((resolve) => {
+    resolveStopped = resolve;
+  });
 
-  if (existsSync(socketPath)) {
-    try {
-      unlinkSync(socketPath);
-    } catch {
-      // Ignore unlink failure
+  try {
+    if (await isUnixSocketLive(socketPath)) {
+      throw new Error(`Mux daemon already running on ${socketPath}`);
     }
+    if (existsSync(socketPath)) {
+      try {
+        unlinkSync(socketPath);
+      } catch {
+        // Ignore unlink failure
+      }
+    }
+  } catch (err) {
+    releaseLock();
+    throw err;
   }
 
   const upstreams = new Map<string, UpstreamEntry>();
@@ -342,6 +451,10 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
 
     const promise = (async () => {
       const client = await T3Client.connect(endpoint);
+      if (stopped) {
+        await client.close().catch(() => {});
+        throw new Error("Mux daemon stopped");
+      }
       const entry: UpstreamEntry = {
         key,
         endpoint,
@@ -864,60 +977,65 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
     }
   };
 
-  const listener = Bun.listen<ClientConnState>({
-    unix: socketPath,
-    socket: {
-      open(socket) {
-        const cleanups = new Map<string, () => void>();
-        socket.data = {
-          upstreamKey: null,
-          cleanups,
-          writer: createBufferedSocketWriter(socket),
-          feed: createNdjsonLineReader((line) => {
-            let parsed: MuxClientRequest;
-            try {
-              parsed = decodeNdjson<MuxClientRequest>(line);
-            } catch {
-              return;
-            }
-            void handleRequest(socket, parsed);
-          }),
-        };
-        activeSockets.add(socket);
-        if (idleTimer !== null) {
-          clearTimeout(idleTimer);
-          idleTimer = null;
-        }
-      },
-      data(socket, data) {
-        socket.data.feed(data);
-      },
-      drain(socket) {
-        socket.data.writer.flush();
-      },
-      close(socket) {
-        for (const cleanup of socket.data.cleanups.values()) {
-          cleanup();
-        }
-        socket.data.cleanups.clear();
-        activeSockets.delete(socket);
-        scheduleIdleExit();
-      },
-      error(socket) {
-        for (const cleanup of socket.data.cleanups.values()) {
-          cleanup();
-        }
-        socket.data.cleanups.clear();
-        activeSockets.delete(socket);
-        scheduleIdleExit();
-      },
-    },
-  });
-
+  let listener: ReturnType<typeof Bun.listen<ClientConnState>>;
   try {
-    chmodSync(socketPath, 0o600);
-  } catch {
-    // Best-effort permission hardening
+    listener = Bun.listen<ClientConnState>({
+      unix: socketPath,
+      socket: {
+        open(socket) {
+          const cleanups = new Map<string, () => void>();
+          socket.data = {
+            upstreamKey: null,
+            cleanups,
+            writer: createBufferedSocketWriter(socket),
+            feed: createNdjsonLineReader((line) => {
+              let parsed: MuxClientRequest;
+              try {
+                parsed = decodeNdjson<MuxClientRequest>(line);
+              } catch {
+                return;
+              }
+              void handleRequest(socket, parsed);
+            }),
+          };
+          activeSockets.add(socket);
+          if (idleTimer !== null) {
+            clearTimeout(idleTimer);
+            idleTimer = null;
+          }
+        },
+        data(socket, data) {
+          socket.data.feed(data);
+        },
+        drain(socket) {
+          socket.data.writer.flush();
+        },
+        close(socket) {
+          for (const cleanup of socket.data.cleanups.values()) {
+            cleanup();
+          }
+          socket.data.cleanups.clear();
+          activeSockets.delete(socket);
+          scheduleIdleExit();
+        },
+        error(socket) {
+          for (const cleanup of socket.data.cleanups.values()) {
+            cleanup();
+          }
+          socket.data.cleanups.clear();
+          activeSockets.delete(socket);
+          scheduleIdleExit();
+        },
+      },
+    });
+    try {
+      chmodSync(socketPath, 0o600);
+      ownedSocketIno = statSync(socketPath).ino;
+    } catch {
+      // Best-effort permission hardening & inode capture
+    }
+  } finally {
+    releaseLock();
   }
 
   const stop = async (): Promise<void> => {
@@ -927,7 +1045,22 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
       clearTimeout(idleTimer);
       idleTimer = null;
     }
-    listener.stop(true);
+    let socketReplaced = false;
+    if (ownedSocketIno !== null && existsSync(socketPath)) {
+      try {
+        socketReplaced = statSync(socketPath).ino !== ownedSocketIno;
+      } catch {
+        socketReplaced = false;
+      }
+    }
+    // Bun's listener.stop() unconditionally unlinks the Unix socket path by name;
+    // if another daemon now owns a different inode at socketPath, only unref() so
+    // we never delete the live replacement socket.
+    if (socketReplaced) {
+      listener.unref();
+    } else {
+      listener.stop(true);
+    }
     for (const sock of activeSockets) {
       try {
         sock.end();
@@ -964,14 +1097,18 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
     upstreams.clear();
     if (existsSync(socketPath)) {
       try {
-        unlinkSync(socketPath);
+        const curIno = statSync(socketPath).ino;
+        if (ownedSocketIno === null || curIno === ownedSocketIno) {
+          unlinkSync(socketPath);
+        }
       } catch {
         // Ignore unlink errors
       }
     }
+    resolveStopped();
   };
 
   scheduleIdleExit();
 
-  return { socketPath, stop };
+  return { socketPath, stop, stopped: stoppedPromise };
 }

@@ -710,9 +710,9 @@ async function main(): Promise<void> {
     };
     process.on("SIGINT", shutdown);
     process.on("SIGTERM", shutdown);
-    // Keep event loop alive until shutdown or idle exit
-    await new Promise(() => {});
-    return;
+    // Keep event loop alive until shutdown or idle exit, then exit cleanly
+    await handle.stopped;
+    process.exit(0);
   }
 
   if (args.command === "env") {

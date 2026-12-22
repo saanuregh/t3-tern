@@ -19,10 +19,13 @@ export interface PendingAskOption {
 export interface PendingAsk {
   readonly kind: PendingAskKind;
   readonly id: string;
+  /** Unmodified T3 runtime request ID (may contain colons like `runtime-request:provider:...`). */
+  readonly requestId?: RuntimeRequestId;
   readonly title: string;
   readonly options: readonly PendingAskOption[];
   readonly takesText: boolean;
   readonly multiSelect?: boolean;
+  readonly hasSelectedAnswer?: boolean;
   readonly questionId?: string;
   readonly questionIndex?: number;
   readonly questionCount?: number;
@@ -50,6 +53,7 @@ export function derivePendingAsk(input: {
   readonly visibleItems: readonly OrchestrationV2ProjectedTurnItem[];
   readonly pendingRuntimeRequestIds: ReadonlySet<RuntimeRequestId>;
   readonly hasActionableProposedPlan?: boolean;
+  readonly questionDrafts?: ReadonlyMap<string, Record<string, string | readonly string[]>>;
   readonly questionStepIndex?: ReadonlyMap<RuntimeRequestId, number>;
   readonly planComments?: ReadonlyMap<TurnItemId, readonly unknown[]>;
   readonly planCommentCount?: number;
@@ -68,6 +72,7 @@ export function derivePendingAsk(input: {
       pendingCards.push({
         kind: "approval",
         id: item.requestId,
+        requestId: item.requestId,
         title: item.summary ?? item.prompt ?? item.command ?? "Approval required",
         options: [
           { index: 1, label: "Allow once", value: "accept", tone: "primary" },
@@ -95,13 +100,22 @@ export function derivePendingAsk(input: {
           value: opt.label,
           ...(idx === 0 ? { tone: "primary" as const } : {}),
         }));
+        const existingVal = input.questionDrafts?.get(item.requestId)?.[activeQ.id];
+        const hasSelectedAnswer =
+          typeof existingVal === "string"
+            ? existingVal.trim().length > 0
+            : Array.isArray(existingVal)
+              ? existingVal.length > 0
+              : false;
         pendingCards.push({
           kind: "question",
           id: `${item.requestId}:${activeQ.id}`,
+          requestId: item.requestId,
           title: activeQ.question,
           options: opts,
           takesText: true,
           multiSelect: activeQ.multiSelect === true,
+          hasSelectedAnswer,
           questionId: activeQ.id,
           questionIndex: step,
           questionCount: qs.length,

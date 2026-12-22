@@ -109,6 +109,11 @@ export interface TurnItemRenderCallbacks {
   readonly onExpandDeferredWork?: (cursor: string) => void;
   readonly collapsedOverrides: ReadonlyMap<string, boolean>;
   readonly questionDrafts: ReadonlyMap<string, Record<string, string | readonly string[]>>;
+  readonly questionSteps?: ReadonlyMap<RuntimeRequestId, number>;
+  /** Current composer draft text — used as the integrated custom answer input for active questions. */
+  readonly composerDraftText?: string;
+  /** Clears the composer draft after consuming it as a custom question answer. */
+  readonly onConsumeComposerDraft?: () => void;
   readonly secretDrafts?: ReadonlyMap<string, Record<string, string>>;
   readonly onToggleCollapse: (itemId: string, collapsed: boolean) => void;
   readonly onApprovalDecision: (
@@ -120,10 +125,12 @@ export interface TurnItemRenderCallbacks {
     questionId: string,
     value: string | readonly string[],
   ) => void;
+  readonly onQuestionStep?: (requestId: RuntimeRequestId, nextStep: number) => void;
   readonly onQuestionSubmit: (
     requestId: RuntimeRequestId,
     answers: ProviderUserInputAnswers,
   ) => void;
+  readonly onQuestionDismiss?: (requestId: RuntimeRequestId) => void;
   /** Active primary waiting-card ID so only the first waiting card displays Ctrl+1..9 keycaps. */
   readonly primaryPendingAskId?: string | null;
   readonly onOpenSecretSheet?: (turnItemId: TurnItemId) => void;
@@ -131,6 +138,18 @@ export interface TurnItemRenderCallbacks {
   readonly onAnswerSecretRequest?: (
     turnItemId: TurnItemId,
     answer: SecretRequestAnswerPayload,
+  ) => void;
+  readonly onAnswerFeedbackRequest?: (turnItemId: TurnItemId, answer: "send" | "decline") => void;
+  readonly onHandoffDecision?: (
+    turnItemId: TurnItemId,
+    action: "start" | "cancel",
+    environmentId?: string | null,
+    projectId?: string | null,
+  ) => void;
+  readonly onLinkDecision?: (
+    turnItemId: TurnItemId,
+    action: "use-existing" | "decline",
+    environmentId?: string | null,
   ) => void;
   readonly onOpenSubagentThread: (childThreadId: ThreadId) => void;
   readonly onOpenFile?: (

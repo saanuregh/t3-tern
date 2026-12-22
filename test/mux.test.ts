@@ -182,4 +182,35 @@ describe("local Unix-socket mux daemon", () => {
       fakeMux.stop();
     }
   });
+
+  test("refuses to hijack a live socket and stop() never unlinks a replaced socket inode", async () => {
+    const socketPath = join(tmpdir(), `t3-tern-own-${process.pid}-${Date.now()}.sock`);
+    const daemon1 = await startMuxDaemon({ socketPath, idleExitMs: 0 });
+    try {
+      // A second daemon on the same live socket must fail rather than unlink daemon1
+      await expect(startMuxDaemon({ socketPath, idleExitMs: 0 })).rejects.toThrow(
+        /already running/i,
+      );
+
+      // Simulate an external replacement of the socket file on disk (different inode)
+      unlinkSync(socketPath);
+      const replacement = Bun.listen<undefined>({
+        unix: socketPath,
+        socket: {
+          data() {},
+        },
+      });
+      try {
+        await daemon1.stop();
+        // Stopping daemon1 must NOT delete the replacement socket
+        expect(existsSync(socketPath)).toBe(true);
+      } finally {
+        replacement.stop(true);
+        if (existsSync(socketPath)) unlinkSync(socketPath);
+      }
+    } finally {
+      await daemon1.stop().catch(() => {});
+      if (existsSync(socketPath)) unlinkSync(socketPath);
+    }
+  });
 });

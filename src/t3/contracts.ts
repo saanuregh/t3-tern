@@ -79,11 +79,15 @@ export const WS_METHODS = {
   serverGetUsageSummary: "server.getUsageSummary",
   peerLinksList: "peerLinks.list",
   peerLinksPairClient: "peerLinks.pairClient",
+  peerLinksAnswerRequest: "peerLinks.answerRequest",
+  threadHandoffStart: "threadHandoff.start",
+  threadHandoffCancel: "threadHandoff.cancel",
   workflowsSubscribe: "workflows.subscribe",
   workflowsAnswer: "workflows.answer",
   workflowsResume: "workflows.resume",
   workflowsCancel: "workflows.cancel",
   secretsAnswerRequest: "secrets.answerRequest",
+  agentFeedbackAnswerRequest: "agentFeedback.answerRequest",
   terminalAttach: "terminal.attach",
   terminalObserve: "terminal.observe",
   subscribeWorktreeSetup: "subscribeWorktreeSetup",
@@ -900,6 +904,7 @@ export type OrchestrationV2TurnItem =
   | (OrchestrationV2TurnItemBase & {
       readonly type: "user_input_request";
       readonly requestId: RuntimeRequestId;
+      readonly dismissible?: boolean;
       readonly questions: readonly {
         readonly id: string;
         readonly header?: string;
@@ -907,7 +912,9 @@ export type OrchestrationV2TurnItem =
         readonly multiSelect?: boolean;
         readonly options: readonly {
           readonly label: string;
+          readonly value?: string;
           readonly description?: string;
+          readonly preview?: string;
         }[];
       }[];
       readonly answers?: ProviderUserInputAnswers | null;
@@ -980,6 +987,8 @@ export type OrchestrationV2TurnItem =
       readonly acceptedLabel?: string | null;
       readonly label?: string | null;
       readonly environmentId?: string | null;
+      readonly projectId?: string | null;
+      readonly continuationPrompt?: string | null;
       readonly failure?: string | null;
     })
   | (OrchestrationV2TurnItemBase & {
@@ -998,10 +1007,19 @@ export type OrchestrationV2TurnItem =
       readonly label?: string | null;
       readonly hint?: string | null;
       readonly url?: string | null;
+      readonly reason?: string | null;
+      readonly environmentId?: string | null;
     })
   | (OrchestrationV2TurnItemBase & {
       readonly type: "feedback_request";
       readonly feedbackStatus: string;
+      readonly preview?: {
+        readonly kind?: string;
+        readonly subject?: string;
+        readonly expected?: string;
+        readonly actual?: string;
+        readonly workaround?: string;
+      } | null;
     })
   | (OrchestrationV2TurnItemBase & {
       readonly type: "notification";

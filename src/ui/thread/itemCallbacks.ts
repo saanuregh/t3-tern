@@ -1,4 +1,4 @@
-import type { T3Backend } from "../../t3/backend.ts";
+import type { PendingChatAttachment, T3Backend } from "../../t3/backend.ts";
 import type {
   ProviderApprovalDecision,
   ProviderInteractionMode,
@@ -8,7 +8,7 @@ import type {
   ThreadId,
 } from "../../t3/contracts.ts";
 import type { DiffPanelState, DiffSourceTab } from "../overlays/diffSheet.tsx";
-import type { DraftState } from "../composer/draft.ts";
+import { clearDraft, type DraftState } from "../composer/draft.ts";
 import {
   formatPlanCommentsPrompt,
   type PlanDocComment,
@@ -39,6 +39,12 @@ export interface BuildTurnItemCallbacksInput {
   readonly onOpenSecretSheet?: (turnItemId: import("../../t3/contracts.ts").TurnItemId) => void;
   readonly collapsedOverrides: Map<string, boolean>;
   readonly questionDrafts: Map<string, Record<string, string | readonly string[]>>;
+  readonly questionAttachments?: Map<
+    RuntimeRequestId,
+    Record<string, readonly PendingChatAttachment[]>
+  >;
+  readonly questionSteps: Map<RuntimeRequestId, number>;
+  readonly consumePendingAttachments?: () => readonly PendingChatAttachment[];
   readonly secretDrafts: Map<string, Record<string, string>>;
   readonly draft: DraftState;
   readonly diffState: DiffPanelState;
@@ -75,6 +81,7 @@ export function buildTurnItemCallbacks(
     planComments,
     collapsedOverrides,
     questionDrafts,
+    questionSteps,
     secretDrafts,
     draft,
     diffState,
@@ -96,6 +103,11 @@ export function buildTurnItemCallbacks(
     onOpenSecretSheet: input.onOpenSecretSheet,
     collapsedOverrides,
     questionDrafts,
+    questionSteps,
+    composerDraftText: draft.text,
+    onConsumeComposerDraft: () => {
+      clearDraft(draft);
+    },
     secretDrafts,
     onToggleCollapse: (itemId, collapsed) => {
       collapsedOverrides.set(itemId, collapsed);
@@ -117,13 +129,44 @@ export function buildTurnItemCallbacks(
       questionDrafts.set(requestId, { ...existing, [questionId]: value });
       input.render();
     },
+    onQuestionStep: (requestId, nextStep) => {
+      questionSteps.set(requestId, nextStep);
+      input.render();
+    },
     onQuestionSubmit: (requestId, answers: ProviderUserInputAnswers) => {
       if (!activeThreadId) return;
+      const byQ = { ...(input.questionAttachments?.get(requestId) ?? {}) };
+      const extraAtts = input.consumePendingAttachments?.() ?? [];
+      if (extraAtts.length > 0) {
+        const answerKeys = Object.keys(answers);
+        const lastQId = answerKeys[answerKeys.length - 1];
+        if (lastQId) {
+          byQ[lastQId] = [...(byQ[lastQId] ?? []), ...extraAtts];
+        }
+      }
+      const attachmentsByQuestionId = Object.keys(byQ).length > 0 ? byQ : undefined;
       void client
-        .respondUserInput(activeThreadId, requestId, answers)
+        .respondUserInput(activeThreadId, requestId, answers, attachmentsByQuestionId)
         .then(() => {
           questionDrafts.delete(requestId);
+          input.questionAttachments?.delete(requestId);
+          questionSteps.delete(requestId);
           input.notify("Submitted answers");
+        })
+        .catch((err) => {
+          input.setError(err instanceof Error ? err.message : String(err));
+          input.render();
+        });
+    },
+    onQuestionDismiss: (requestId) => {
+      if (!activeThreadId || !client.dismissUserInput) return;
+      void client
+        .dismissUserInput(activeThreadId, requestId)
+        .then(() => {
+          questionDrafts.delete(requestId);
+          input.questionAttachments?.delete(requestId);
+          questionSteps.delete(requestId);
+          input.notify("Dismissed question");
         })
         .catch((err) => {
           input.setError(err instanceof Error ? err.message : String(err));
@@ -143,6 +186,52 @@ export function buildTurnItemCallbacks(
           secretDrafts.delete(turnItemId);
           input.notify(answer.type === "save" ? "Secret saved" : "Secret request declined");
         })
+        .catch((err) => {
+          input.setError(err instanceof Error ? err.message : String(err));
+          input.render();
+        });
+    },
+    onAnswerFeedbackRequest: (turnItemId, answer) => {
+      if (!activeThreadId || !client.answerFeedbackRequest) return;
+      void client
+        .answerFeedbackRequest(activeThreadId, turnItemId, answer)
+        .then(() => input.notify(answer === "send" ? "Feedback sent" : "Feedback declined"))
+        .catch((err) => {
+          input.setError(err instanceof Error ? err.message : String(err));
+          input.render();
+        });
+    },
+    onHandoffDecision: (turnItemId, action, environmentId, projectId) => {
+      if (!activeThreadId) return;
+      if (action === "start" && environmentId && client.startThreadHandoff) {
+        void client
+          .startThreadHandoff(activeThreadId, environmentId, projectId ?? undefined, turnItemId)
+          .then(() => input.notify("Started thread handoff"))
+          .catch((err) => {
+            input.setError(err instanceof Error ? err.message : String(err));
+            input.render();
+          });
+      } else if (action === "cancel" && client.cancelThreadHandoff) {
+        void client
+          .cancelThreadHandoff(activeThreadId, turnItemId)
+          .then(() => input.notify("Cancelled thread handoff"))
+          .catch((err) => {
+            input.setError(err instanceof Error ? err.message : String(err));
+            input.render();
+          });
+      }
+    },
+    onLinkDecision: (turnItemId, action, environmentId) => {
+      if (!activeThreadId || !client.answerLinkRequest) return;
+      const answer =
+        action === "use-existing" && environmentId
+          ? ({ type: "use-existing", environmentId } as const)
+          : ({ type: "decline" } as const);
+      void client
+        .answerLinkRequest(activeThreadId, turnItemId, answer)
+        .then(() =>
+          input.notify(action === "use-existing" ? "Linked environment" : "Declined link request"),
+        )
         .catch((err) => {
           input.setError(err instanceof Error ? err.message : String(err));
           input.render();

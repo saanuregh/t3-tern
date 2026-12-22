@@ -22,6 +22,7 @@ import {
   resolveProviderCapabilities,
 } from "../composer/ompDock.tsx";
 import { sortThreadsForPicker } from "../overlays/modals.tsx";
+import { runTernPluginAction } from "../tern/ternBlocks.ts";
 import { toPendingChatAttachments, type StagedPendingAttachment } from "./assets.ts";
 import type { ComposerToastNotice } from "./composer.tsx";
 import type { ThreadModalKind } from "./keys.ts";
@@ -47,7 +48,7 @@ export interface ThreadActionsDeps {
 
 export interface ThreadActions {
   launchFromDraft(rawText: string, opts?: { readonly background?: boolean }): Promise<void>;
-  submitText(rawText: string, modeOverride?: "auto" | "steer" | "queue"): Promise<void>;
+  submitText(rawText: string, modeOverride?: "auto" | "steer" | "queue"): Promise<boolean>;
   recallPromptHistory(direction: -1 | 1): boolean;
   resetPromptHistoryNav(): void;
   submitAndNextThread(): Promise<void>;
@@ -186,6 +187,7 @@ export function createThreadActions(deps: ThreadActionsDeps): ThreadActions {
 
       state.draftLaunching = true;
       clearDraft(state.draft);
+      state.savedDrafts.delete("__draft__");
       deps.pendingAttachments.length = 0;
       deps.clearMentions();
       state.lastError = null;
@@ -225,11 +227,11 @@ export function createThreadActions(deps: ThreadActionsDeps): ThreadActions {
     async submitText(rawText, modeOverride) {
       if (isDraftActive(state)) {
         await actions.launchFromDraft(rawText);
-        return;
+        return state.lastError === null;
       }
       const threadId = state.activeThreadId;
       const text = rawText.trim();
-      if ((text.length === 0 && deps.pendingAttachments.length === 0) || !threadId) return;
+      if ((text.length === 0 && deps.pendingAttachments.length === 0) || !threadId) return false;
       const dispatchMode = modeOverride ?? (deps.isCurrentThreadRunning() ? "steer" : "auto");
       const attachmentsToSend = toPendingChatAttachments(deps.pendingAttachments);
       const savedPending = [...deps.pendingAttachments];
@@ -249,6 +251,7 @@ export function createThreadActions(deps: ThreadActionsDeps): ThreadActions {
         });
         pushPromptHistory(text);
         if (dispatchMode === "queue") deps.notify("Queued for next turn");
+        return true;
       } catch (err) {
         if (state.draft.text.length === 0) {
           state.draft.text = savedText;
@@ -258,6 +261,7 @@ export function createThreadActions(deps: ThreadActionsDeps): ThreadActions {
         deps.pendingAttachments.push(...savedPending);
         setError(err);
         deps.render();
+        return false;
       }
     },
 
@@ -300,7 +304,12 @@ export function createThreadActions(deps: ThreadActionsDeps): ThreadActions {
       }
       const curId = state.activeThreadId;
       if (state.draft.text.trim().length > 0 || deps.pendingAttachments.length > 0) {
-        await actions.submitText(state.draft.text, "auto");
+        const sent = await actions.submitText(state.draft.text, "auto");
+        if (!sent) return;
+      }
+      if (deps.pinned && process.env.TERN_PANE) {
+        const handled = await runTernPluginAction("plugin.t3code.jump_next_waiting");
+        if (handled) return;
       }
       if (deps.pinned && client.viaMux && curId) {
         void client.notifyActiveThread?.(curId, "triage:next").catch(() => {});
@@ -327,7 +336,12 @@ export function createThreadActions(deps: ThreadActionsDeps): ThreadActions {
       const curProjectId =
         state.threadState?.projection?.thread.projectId ?? shellThread?.projectId ?? null;
       if (state.draft.text.trim().length > 0 || deps.pendingAttachments.length > 0) {
-        await actions.submitText(state.draft.text, "auto");
+        const sent = await actions.submitText(state.draft.text, "auto");
+        if (!sent) return;
+      }
+      if (deps.pinned && process.env.TERN_PANE) {
+        const handled = await runTernPluginAction("plugin.t3code.new_thread");
+        if (handled) return;
       }
       if (deps.pinned && client.viaMux && curId) {
         const src = curProjectId ? `triage:new:${curProjectId}` : "triage:new";

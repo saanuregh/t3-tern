@@ -27,7 +27,7 @@ import {
   type InboxSnapshot,
   type MultiEnvInboxSource,
 } from "../t3/inbox.ts";
-import { defaultDraftStorePath } from "../ui/composer/draftStore.ts";
+import { createThreadDraftStore, defaultDraftStorePath } from "../ui/composer/draftStore.ts";
 import { ensureMuxDaemonRunning, MuxT3Client } from "./client.ts";
 import { debugLog } from "./debugLog.ts";
 import { createNdjsonLineReader, defaultMuxSocketPath } from "./protocol.ts";
@@ -71,15 +71,23 @@ function readDraftThreadIdsCached(filePath = defaultDraftStorePath()): readonly 
   try {
     const mtime = statSync(filePath).mtimeMs;
     if (mtime === cachedDraftsMtime) return cachedDraftThreadIds;
-    const raw = JSON.parse(readFileSync(filePath, "utf8")) as {
-      drafts?: Record<string, { text?: string }>;
-    };
-    const drafts = raw?.drafts;
+    const raw = JSON.parse(readFileSync(filePath, "utf8")) as Record<string, unknown>;
+    // `draftStore.ts` writes a flat `{ [threadId]: { text, cursor, updatedAt } }` object;
+    // also tolerate legacy `{ drafts: { ... } }` wrappers.
+    const mapObj =
+      raw && typeof raw === "object" && raw.drafts && typeof raw.drafts === "object"
+        ? (raw.drafts as Record<string, { text?: string }>)
+        : (raw as Record<string, { text?: string }>);
     cachedDraftsMtime = mtime;
     cachedDraftThreadIds =
-      drafts && typeof drafts === "object"
-        ? Object.entries(drafts)
-            .filter(([, entry]) => typeof entry?.text === "string" && entry.text.trim().length > 0)
+      mapObj && typeof mapObj === "object"
+        ? Object.entries(mapObj)
+            .filter(
+              ([id, entry]) =>
+                id !== "__draft__" &&
+                typeof entry?.text === "string" &&
+                entry.text.trim().length > 0,
+            )
             .map(([id]) => id)
         : [];
     return cachedDraftThreadIds;
@@ -190,6 +198,52 @@ async function handleStatusStreamCommand(
     });
     return;
   }
+  if (cmd.cmd === "stage_context") {
+    const text = (cmd.text ?? "").trim();
+    if (text.length === 0) {
+      emitJson({ event: "send_error", error: "Context text is empty.", requestId: cmd.requestId });
+      return;
+    }
+    let targetId = cmd.threadId as ThreadId | undefined;
+    if (!targetId || targetId === ("latest" as ThreadId)) {
+      const snapshot = await backend.waitForShellSnapshot(5_000).catch(() => null);
+      const active = (snapshot?.threads ?? [])
+        .filter((t) => !t.settledAt)
+        .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+      targetId = active[0]?.id ?? snapshot?.threads[0]?.id;
+    }
+    if (!targetId) {
+      emitJson({ event: "send_error", error: "No target thread found.", requestId: cmd.requestId });
+      return;
+    }
+    try {
+      const store = createThreadDraftStore({ debounceMs: 0 });
+      const prev = store.get(targetId)?.text ?? "";
+      const nextText = prev.trim().length > 0 ? `${prev.trimEnd()}\n\n${text}\n\n` : `${text}\n\n`;
+      store.set(targetId, nextText, nextText.length);
+      store.flush();
+      await backend.notifyActiveThread?.(targetId, "triage:draft").catch(() => {});
+      emitJson({
+        event: "open_thread",
+        threadId: targetId,
+        environmentId: backend.descriptor.environmentId,
+        requestId: cmd.requestId,
+      });
+      emitJson({
+        event: "send_ok",
+        threadId: targetId,
+        message: cmd.successMessage ?? "Staged context in composer",
+        requestId: cmd.requestId,
+      });
+    } catch (err) {
+      emitJson({
+        event: "send_error",
+        error: err instanceof Error ? err.message : String(err),
+        requestId: cmd.requestId,
+      });
+    }
+    return;
+  }
   if (cmd.cmd === "send") {
     const text = (cmd.text ?? "").trim();
     if (text.length === 0) {
@@ -225,46 +279,6 @@ async function handleStatusStreamCommand(
     }
     return;
   }
-  if (cmd.cmd === "search_threads") {
-    const query = (cmd.query ?? "").trim();
-    if (!query || !backend.searchThreads) {
-      emitJson({ event: "search_threads_result", query, matches: [], requestId: cmd.requestId });
-      return;
-    }
-    try {
-      const [res, snap] = await Promise.all([
-        backend.searchThreads(query, { limit: 30 }),
-        backend.waitForShellSnapshot(5_000),
-      ]);
-      const byId = new Map(snap.threads.map((t) => [t.id, t]));
-      const projById = new Map(snap.projects.map((p) => [p.id, p.title]));
-      const matches = (res.matches ?? []).map((m) => {
-        const th = byId.get(m.threadId);
-        return {
-          threadId: m.threadId,
-          title: th?.title ?? m.threadId,
-          project: th ? (projById.get(th.projectId) ?? "") : "",
-          snippet: m.snippet,
-          environmentId: backend.descriptor.id,
-        };
-      });
-      emitJson({
-        event: "search_threads_result",
-        query,
-        matches,
-        requestId: cmd.requestId,
-      });
-    } catch (err) {
-      emitJson({
-        event: "search_threads_result",
-        query,
-        matches: [],
-        error: err instanceof Error ? err.message : String(err),
-        requestId: cmd.requestId,
-      });
-    }
-    return;
-  }
   if (cmd.cmd === "prepare_pr_thread") {
     const ref = (cmd.url ?? "").trim();
     if (!ref || !backend.preparePullRequestThread) {
@@ -277,11 +291,19 @@ async function handleStatusStreamCommand(
     }
     try {
       const snap = await backend.waitForShellSnapshot(5_000);
+      const normCwd = cmd.cwd?.replace(/\/+$/, "");
       const proj =
-        (cmd.cwd ? snap.projects.find((p) => p.workspaceRoot === cmd.cwd) : undefined) ??
+        (cmd.projectId ? snap.projects.find((p) => p.id === cmd.projectId) : undefined) ??
+        (normCwd
+          ? (snap.projects.find((p) => p.workspaceRoot.replace(/\/+$/, "") === normCwd) ??
+            snap.projects.find((p) => {
+              const root = p.workspaceRoot.replace(/\/+$/, "");
+              return normCwd.startsWith(`${root}/`);
+            }))
+          : undefined) ??
         snap.projects[0];
       if (!proj) throw new Error("No T3 Code project found for this PR.");
-      const cwd = cmd.cwd || proj.workspaceRoot;
+      const cwd = proj.workspaceRoot;
       const models = extractAvailableModels(backend.serverConfig);
       const modelSelection = resolveDefaultModelSelection(models);
       if (!modelSelection) throw new Error("No enabled provider model available.");
@@ -295,12 +317,13 @@ async function handleStatusStreamCommand(
         interactionMode: "default",
         workspaceMode: "worktree",
         branch: prepared.branch,
+        worktreePath: prepared.worktreePath ?? null,
       });
       emitJson({
         event: "thread_created",
         threadId: createdId,
-        environmentId: backend.descriptor.id,
-        cwd,
+        environmentId: backend.descriptor.environmentId,
+        cwd: prepared.worktreePath ?? cwd,
         requestId: cmd.requestId,
       });
     } catch (err) {
@@ -652,7 +675,8 @@ export async function runStatusStream(options: StatusStreamOptions): Promise<voi
         (e) =>
           e.id === cmd.environmentId || e.label.toLowerCase() === cmd.environmentId!.toLowerCase(),
       );
-      if (hit?.backend) return hit.backend;
+      // Never silently redirect a command targeting an explicitly named offline host to local.
+      return hit?.backend ?? null;
     }
 
     if (cmd.threadId) {
@@ -876,14 +900,76 @@ export async function runStatusStream(options: StatusStreamOptions): Promise<voi
         return;
       }
 
+      if (parsed.cmd === "search_threads") {
+        const query = (parsed.query ?? "").trim();
+        if (!query) {
+          emitJson({
+            event: "search_threads_result",
+            query,
+            matches: [],
+            requestId: parsed.requestId,
+          });
+          return;
+        }
+        const targets = [...envEntries.values()].filter((e) => e.backend?.searchThreads);
+        const perHost = await Promise.all(
+          targets.map(async (entry) => {
+            const b = entry.backend!;
+            try {
+              const [res, snap] = await Promise.all([
+                b.searchThreads!(query, { limit: 20 }),
+                b.waitForShellSnapshot(5_000),
+              ]);
+              const byId = new Map(snap.threads.map((t) => [t.id, t]));
+              const projById = new Map(snap.projects.map((p) => [p.id, p.title]));
+              return (res.matches ?? []).map((m) => {
+                const th = byId.get(m.threadId);
+                return {
+                  threadId: m.threadId,
+                  title: th?.title ?? m.threadId,
+                  project: th ? (projById.get(th.projectId) ?? "") : "",
+                  snippet: m.snippet,
+                  environmentId: b.descriptor.environmentId,
+                  environment: entry.label,
+                };
+              });
+            } catch {
+              return [];
+            }
+          }),
+        );
+        emitJson({
+          event: "search_threads_result",
+          query,
+          matches: perHost.flat().slice(0, 40),
+          requestId: parsed.requestId,
+        });
+        return;
+      }
+
       const backend = resolveBackendForCommand(parsed);
-      if (!backend) return;
+      if (!backend) {
+        emitJson({
+          event: "cmd_error",
+          cmd: parsed.cmd,
+          error: parsed.environmentId
+            ? `Host “${parsed.environmentId}” is offline.`
+            : "No connected T3 Code host available for that action.",
+          requestId: parsed.requestId,
+        });
+        return;
+      }
       await handleStatusStreamCommand(backend, parsed, emitMerged);
     })().catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err);
       debugLog("status-stream", `cmd ${parsed.cmd} failed`, err);
-      process.stderr.write(
-        `t3-tern status-stream cmd ${parsed.cmd} failed: ${err instanceof Error ? err.message : String(err)}\n`,
-      );
+      emitJson({
+        event: "cmd_error",
+        cmd: parsed.cmd,
+        error: msg,
+        requestId: parsed.requestId,
+      });
+      process.stderr.write(`t3-tern status-stream cmd ${parsed.cmd} failed: ${msg}\n`);
     });
   });
 

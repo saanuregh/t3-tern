@@ -124,21 +124,32 @@ describe("renderProjectedTurnItem", () => {
       ),
     );
     const json = node.toJSON();
-    expect(json.k).toBe("card");
-    expect(json.p?.tone).toBe("warn");
+    expect(json.k).toBe("tool");
+    expect(json.p?.status).toBe("ask");
+    expect(json.p?.confirm).toBe("card");
     const serialized = JSON.stringify(json);
     expect(serialized).toContain("Allow once");
-    expect(serialized).toContain('"keys":["ctrl","1"]');
-    expect(serialized).toContain('"keys":["ctrl","3"]');
-    const col = asNode(node.children[0] ?? null);
-    const btns = asNode(
-      col.children.find(
-        (c) => c !== null && typeof c === "object" && "kind" in c && c.kind === "buttons",
-      ) ?? null,
+    expect(serialized).toContain("Allow session");
+    expect(serialized).toContain("Deny");
+    node.handlers?.onAction?.allow?.({} as never);
+    node.handlers?.onAction?.always?.({} as never);
+    node.handlers?.onAction?.deny?.({} as never);
+    expect(decisions).toEqual(["accept", "acceptForSession", "decline"]);
+
+    const resolvedNode = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "approval_request",
+          status: "completed",
+          requestId: "req-1",
+          requestKind: "command",
+          command: "bun run check",
+          decision: "accept",
+        }),
+        makeCallbacks(),
+      ),
     );
-    const allowBtn = asNode(btns.children[0] ?? null);
-    allowBtn.handlers?.onClick?.({} as never);
-    expect(decisions).toEqual(["accept"]);
+    expect(resolvedNode.toJSON().p?.approved).toBe("once");
   });
 
   test("renders file_change with native diff body", () => {
@@ -222,7 +233,7 @@ describe("renderProjectedTurnItem", () => {
     expect(JSON.stringify(imgUserNode.toJSON())).toContain('"blob":"blob_sha256"');
   });
 
-  test("renders user_input_request as native questions node for pending and waiting statuses", () => {
+  test("renders user_input_request as T3-style vertical option panel for pending and waiting statuses", () => {
     for (const status of ["pending", "waiting"] as const) {
       const node = asNode(
         renderProjectedTurnItem(
@@ -246,10 +257,39 @@ describe("renderProjectedTurnItem", () => {
         ),
       );
       const json = node.toJSON();
+      const serialized = JSON.stringify(json);
       expect(json.k).toBe("col");
-      expect(json.c?.[0]?.k).toBe("questions");
-      expect(json.c?.[0]?.p?.variant).toBe("inline");
+      expect(json.p?.role).toBe("t3.q.panel");
+      expect(serialized).toContain("Pick a runtime");
+      expect(serialized).toContain("Fast TS runtime");
+      expect(serialized).toContain("t3.q.radio");
+      expect(serialized).toContain('"k":"kbd"');
+      expect(serialized).not.toContain('"k":"input"');
     }
+
+    const resolvedNode = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "user_input_request",
+          status: "completed",
+          requestId: "runtime-request:provider:claudeAgent:resolved",
+          questions: [
+            {
+              id: "runtime",
+              header: "Runtime",
+              question: "Pick a runtime",
+              options: [{ label: "Bun", description: "Fast TS runtime" }],
+            },
+          ],
+          answers: { runtime: "Bun" },
+        }),
+        makeCallbacks(),
+      ),
+    );
+    const resolvedJson = resolvedNode.toJSON();
+    expect(resolvedJson.k).toBe("tool");
+    expect(JSON.stringify(resolvedJson)).toContain('"k":"kv"');
+    expect(JSON.stringify(resolvedJson)).toContain("Bun");
 
     const multiNode = asNode(
       renderProjectedTurnItem(
@@ -262,6 +302,7 @@ describe("renderProjectedTurnItem", () => {
               id: "q1",
               header: "First",
               question: "Pick one",
+              multiSelect: true,
               options: [{ label: "A", description: "" }],
             },
             {
@@ -275,7 +316,10 @@ describe("renderProjectedTurnItem", () => {
         makeCallbacks(),
       ),
     );
-    expect(multiNode.toJSON().c?.[0]?.p?.variant).toBe("steps");
+    const multiSerialized = JSON.stringify(multiNode.toJSON());
+    expect(multiNode.toJSON().p?.role).toBe("t3.q.panel");
+    expect(multiSerialized).toContain("1/2");
+    expect(multiSerialized).toContain("t3.q.check");
 
     // When deferred to composer dock, transcript omits the pending request
     const deferred = renderProjectedTurnItem(
@@ -310,8 +354,9 @@ describe("renderProjectedTurnItem", () => {
         makeCallbacks(),
       ),
     );
-    expect(node.toJSON().k).toBe("card");
-    expect(node.toJSON().p?.tone).toBe("warn");
+    expect(node.toJSON().k).toBe("tool");
+    expect(node.toJSON().p?.status).toBe("ask");
+    expect(node.toJSON().p?.confirm).toBe("card");
   });
 
   test("extracts conversation:// and t3:// thread links and attaches tool duration", () => {
@@ -350,12 +395,57 @@ describe("renderProjectedTurnItem", () => {
       ),
     );
     const sJson = secretNode.toJSON();
-    expect(sJson.k).toBe("card");
-    expect(sJson.p?.tone).toBe("warn");
-    // Secret card must NEVER embed an inline <input> (typing would leak into composer draft)
+    expect(sJson.k).toBe("tool");
+    expect(sJson.p?.status).toBe("ask");
+    expect(sJson.p?.confirm).toBe("card");
+    // Secret ask tool must NEVER embed an inline <input> (typing would leak into composer draft)
     expect(JSON.stringify(sJson)).not.toContain('"k":"input"');
     expect(JSON.stringify(sJson)).toContain("Enter secret");
-    expect(JSON.stringify(sJson)).toContain('"keys":["ctrl","1"]');
+
+    // Handoff, link, and feedback pending requests render as native confirm="strip" ask tools
+    const handoffReq = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          id: "ti-ho-1",
+          type: "handoff_request",
+          handoffStatus: "pending",
+          environmentId: "env_mac",
+          label: "sr-m1-dev",
+        }),
+        makeCallbacks({ onHandoffDecision: () => {} }),
+      ),
+    );
+    expect(handoffReq.toJSON().p?.status).toBe("ask");
+    expect(handoffReq.toJSON().p?.confirm).toBe("strip");
+
+    const linkReq = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          id: "ti-lk-1",
+          type: "link_request",
+          linkStatus: "pending",
+          environmentId: "env_mac",
+          label: "sr-m1-dev",
+        }),
+        makeCallbacks({ onLinkDecision: () => {} }),
+      ),
+    );
+    expect(linkReq.toJSON().p?.status).toBe("ask");
+    expect(linkReq.toJSON().p?.confirm).toBe("strip");
+
+    const fbReq = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          id: "ti-fb-1",
+          type: "feedback_request",
+          feedbackStatus: "pending",
+          preview: { subject: "Mux reconnect trace" },
+        }),
+        makeCallbacks({ onAnswerFeedbackRequest: () => {} }),
+      ),
+    );
+    expect(fbReq.toJSON().p?.status).toBe("ask");
+    expect(fbReq.toJSON().p?.confirm).toBe("strip");
 
     const resolvedSecret = asNode(
       renderProjectedTurnItem(

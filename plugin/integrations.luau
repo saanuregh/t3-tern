@@ -37,11 +37,11 @@ local function send_to_thread(api: PluginApi, tid: string, text: string, source_
 		then meta.title
 		else tid
 	api.send_stream_cmd({
-		cmd = "send",
+		cmd = "stage_context",
 		threadId = tid,
 		environmentId = if meta then api.thread_env_id(meta) else nil,
 		text = text,
-		successMessage = string.format("%s → “%s”", source_label, target_title),
+		successMessage = string.format("%s → “%s” (composer)", source_label, target_title),
 	})
 end
 
@@ -366,6 +366,9 @@ function M.register(api: PluginApi, flows: PluginFlows)
 					cmd = "prepare_pr_thread",
 					url = url,
 					cwd = cwd,
+					projectId = if type(meta) == "table" and type(meta.projectId) == "string"
+						then meta.projectId
+						else nil,
 					environmentId = if meta then api.thread_env_id(meta) else nil,
 				})
 				if sent then

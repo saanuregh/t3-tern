@@ -85,6 +85,7 @@ export interface LaunchThreadOptions {
   readonly interactionMode?: ProviderInteractionMode;
   readonly workspaceMode?: "root" | "worktree";
   readonly branch?: string;
+  readonly worktreePath?: string | null;
   readonly initialPrompt?: string;
   readonly attachments?: readonly PendingChatAttachment[];
 }
@@ -226,12 +227,41 @@ export interface T3Backend {
     threadId: ThreadId,
     requestId: RuntimeRequestId,
     answers: ProviderUserInputAnswers,
+    attachmentsByQuestionId?: Readonly<Record<string, readonly PendingChatAttachment[]>>,
+  ): Promise<{ readonly sequence: number }>;
+
+  dismissUserInput?(
+    threadId: ThreadId,
+    requestId: RuntimeRequestId,
   ): Promise<{ readonly sequence: number }>;
 
   answerSecretRequest(
     threadId: ThreadId,
     turnItemId: TurnItemId,
     answer: SecretRequestAnswerPayload,
+  ): Promise<void>;
+
+  answerFeedbackRequest?(
+    threadId: ThreadId,
+    turnItemId: TurnItemId,
+    answer: "send" | "decline",
+  ): Promise<void>;
+
+  startThreadHandoff?(
+    threadId: ThreadId,
+    environmentId: string,
+    projectId?: string,
+    turnItemId?: TurnItemId,
+  ): Promise<unknown>;
+
+  cancelThreadHandoff?(threadId: ThreadId, turnItemId?: TurnItemId): Promise<void>;
+
+  answerLinkRequest?(
+    threadId: ThreadId,
+    turnItemId: TurnItemId,
+    answer:
+      | { readonly type: "decline" }
+      | { readonly type: "use-existing"; readonly environmentId: string },
   ): Promise<void>;
 
   setModelSelection(

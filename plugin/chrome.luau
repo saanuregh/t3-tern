@@ -363,11 +363,18 @@ function M.register(api: PluginApi, flows: PluginFlows)
 			return false
 		end
 		local meta = api.find_thread_meta(thread_id)
+		local req = if type(meta) == "table" and type(meta.pendingRequest) == "table"
+			then meta.pendingRequest
+			else nil
+		if not req or req.kind ~= "approval" or type(req.id) ~= "string" or req.id == "" then
+			return false
+		end
 		local dec = if decision == "acceptForSession" or decision == "decline" then decision else "accept"
 		return api.send_stream_cmd({
 			cmd = "approve",
 			threadId = thread_id,
-			environmentId = if meta then api.thread_env_id(meta) else nil,
+			environmentId = api.thread_env_id(meta),
+			approvalRequestId = req.id,
 			decision = dec,
 		})
 	end)

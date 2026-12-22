@@ -3,7 +3,6 @@ import {
   type AgentStatus,
   type ChecklistStatus,
   type JSX,
-  type Question,
   type Status,
 } from "@stencil-hq/tern";
 import type {
@@ -47,64 +46,68 @@ export function renderInteractiveTurnItem(
         return null;
       }
       const rawCmd = item.command?.trim();
+      const isCmd = Boolean(rawCmd) || item.requestKind === "command";
+      const isLongOrMultilineCmd =
+        Boolean(rawCmd) && (rawCmd!.includes("\n") || rawCmd!.length > 72);
       const headerTarget = compactSingleLineTarget(
-        item.summary ?? item.prompt ?? rawCmd ?? item.requestKind,
+        isLongOrMultilineCmd
+          ? (item.summary ?? item.prompt ?? rawCmd ?? item.requestKind)
+          : (rawCmd ?? item.summary ?? item.prompt ?? item.requestKind),
         72,
       );
+      const approvedChip =
+        item.decision === "accept"
+          ? ("once" as const)
+          : item.decision === "acceptForSession"
+            ? ("session" as const)
+            : item.decision === "decline" || item.decision === "cancel"
+              ? ("denied" as const)
+              : undefined;
       if (!isPending) {
         return (
           <tool
             key={key}
-            title="Approval"
+            name={isCmd ? "bash" : undefined}
+            title={isCmd ? "Run" : "Approval"}
             target={headerTarget}
+            targetKind={isCmd && !isLongOrMultilineCmd ? "command" : undefined}
             status={ctx.mapToolStatus(item.status)}
+            approved={approvedChip}
             frame="inline"
           />
         );
       }
-      const isPrimary = cb.primaryPendingAskId === item.requestId;
+      const askText =
+        item.reason?.trim() ||
+        (item.prompt && item.prompt.trim() !== headerTarget ? item.prompt.trim() : undefined) ||
+        "Allow this action?";
       return (
-        <card key={key} head={`Approval required · ${headerTarget}`} tone="warn">
-          <col key="ac" gap="xs">
-            {(item.reason ?? item.prompt) ? (
-              <text key="ar">{item.reason ?? item.prompt}</text>
-            ) : null}
-            {rawCmd ? (
-              <code key="ask_cmd" lang="bash">
-                {ctx.truncateText(rawCmd, 2000)}
-              </code>
-            ) : null}
-            <buttons key="abtns">
-              <button
-                key="allow"
-                size="sm"
-                variant="primary"
-                keys={isPrimary ? ["ctrl", "1"] : undefined}
-                onClick={() => cb.onApprovalDecision(item.requestId, "accept")}
-              >
-                Allow once
-              </button>
-              <button
-                key="always"
-                size="sm"
-                variant="default"
-                keys={isPrimary ? ["ctrl", "2"] : undefined}
-                onClick={() => cb.onApprovalDecision(item.requestId, "acceptForSession")}
-              >
-                Allow session
-              </button>
-              <button
-                key="deny"
-                size="sm"
-                variant="danger"
-                keys={isPrimary ? ["ctrl", "3"] : undefined}
-                onClick={() => cb.onApprovalDecision(item.requestId, "decline")}
-              >
-                Deny
-              </button>
-            </buttons>
-          </col>
-        </card>
+        <tool
+          key={key}
+          name={isCmd ? "bash" : undefined}
+          title={isCmd ? "Run" : "Approval"}
+          target={headerTarget}
+          targetKind={isCmd && !isLongOrMultilineCmd ? "command" : undefined}
+          status="ask"
+          confirm="card"
+          ask={{
+            text: askText,
+            allow: "Allow once",
+            always: "Allow session",
+            deny: "Deny",
+          }}
+          onAction={{
+            allow: () => cb.onApprovalDecision(item.requestId, "accept"),
+            always: () => cb.onApprovalDecision(item.requestId, "acceptForSession"),
+            deny: () => cb.onApprovalDecision(item.requestId, "decline"),
+          }}
+        >
+          {isLongOrMultilineCmd && rawCmd ? (
+            <code key="ask_cmd" lang="bash">
+              {ctx.truncateText(rawCmd, 2000)}
+            </code>
+          ) : null}
+        </tool>
       );
     }
 
@@ -113,77 +116,204 @@ export function renderInteractiveTurnItem(
       if (isPending && cb.deferPendingRequestsToDock) {
         return null;
       }
-      const questions: Question[] = item.questions.map((q) => ({
-        id: q.id,
-        prompt: q.question,
-        description: q.header,
-        multi: q.multiSelect === true,
-        choices: q.options.map((opt) => ({
-          value: opt.label,
-          label: opt.label,
-          detail: opt.description,
-        })),
-      }));
       const draftAnswers = cb.questionDrafts.get(item.requestId) ?? {};
       if (!isPending) {
+        const resolvedAnswers = item.answers ?? {};
+        const qaItems = item.questions.map((q) => {
+          const raw = resolvedAnswers[q.id];
+          const val = Array.isArray(raw) ? raw.join(", ") : typeof raw === "string" ? raw : "—";
+          return { k: q.header || q.question, v: val };
+        });
+        const firstAns = qaItems[0]?.v && qaItems[0].v !== "—" ? qaItems[0].v : undefined;
+        const collapsed = cb.collapsedOverrides.get(key) ?? true;
         return (
           <tool
             key={key}
             title="Questions"
-            meta={[`${questions.length} answered`]}
+            target={firstAns ? compactSingleLineTarget(firstAns, 60) : undefined}
+            meta={[`${item.questions.length} answered`]}
             status={ctx.mapToolStatus(item.status)}
-            frame="inline"
-          />
+            frame={qaItems.length > 0 ? "card" : "inline"}
+            collapsible={qaItems.length > 0}
+            collapsed={collapsed}
+            onToggle={(ev) => cb.onToggleCollapse(key, ev.collapsed ?? !collapsed)}
+          >
+            {qaItems.length > 0 ? <kv key="qa" items={qaItems} /> : null}
+          </tool>
         );
       }
+      if (item.questions.length === 0) return null;
+      const currentStep = Math.max(
+        0,
+        Math.min(item.questions.length - 1, cb.questionSteps?.get(item.requestId) ?? 0),
+      );
+      const activeQuestion = item.questions[currentStep]!;
       const isPrimaryQ =
         typeof cb.primaryPendingAskId === "string" &&
         cb.primaryPendingAskId.startsWith(`${item.requestId}:`);
-      const firstChoiceCount = Math.min(9, questions[0]?.choices?.length ?? 0);
+      const composerText = isPrimaryQ ? (cb.composerDraftText ?? "").trim() : "";
+      const hasComposerCustom = composerText.length > 0 && !/^[1-9]$/.test(composerText);
+      const isMulti = activeQuestion.multiSelect === true;
+      const rawSelected = draftAnswers[activeQuestion.id];
+      const selectedValues: readonly string[] = Array.isArray(rawSelected)
+        ? rawSelected.map((entry) => String(entry))
+        : typeof rawSelected === "string" && rawSelected.length > 0
+          ? [rawSelected]
+          : [];
+      const headerLabel =
+        activeQuestion.header && activeQuestion.header.trim().length > 0
+          ? activeQuestion.header.trim()
+          : item.questions.length > 1
+            ? `Question ${currentStep + 1}`
+            : "Question";
+      const collapseKey = `q_panel:${item.requestId}:${activeQuestion.id}`;
+      const collapsed = cb.collapsedOverrides.get(collapseKey) ?? false;
+
       return (
-        <col key={key} gap="xs">
-          <questions
-            key="q"
-            variant={questions.length === 1 ? "inline" : "steps"}
-            items={questions}
-            answers={draftAnswers}
-            submit="Submit answers"
-            onChange={(ev) => {
-              if (!ev.item) return;
-              const val = ev.value;
-              if (typeof val === "string") {
-                cb.onQuestionChange(item.requestId, ev.item, val);
-              } else if (Array.isArray(val)) {
-                cb.onQuestionChange(
-                  item.requestId,
-                  ev.item,
-                  val.map((entry) => String(entry)),
-                );
-              }
-            }}
-            onAction={{
-              submit: (ev) => {
-                const raw =
-                  ev.value && typeof ev.value === "object" && !Array.isArray(ev.value)
-                    ? (ev.value as Record<string, unknown>)
-                    : draftAnswers;
-                const answers: Record<string, string | string[]> = {};
-                for (const q of item.questions) {
-                  const picked = raw[q.id] ?? draftAnswers[q.id];
-                  if (typeof picked === "string") {
-                    answers[q.id] = picked;
-                  } else if (Array.isArray(picked)) {
-                    answers[q.id] = picked.map((entry) => String(entry));
-                  }
-                }
-                cb.onQuestionSubmit(item.requestId, answers);
-              },
-            }}
-          />
-          {isPrimaryQ && firstChoiceCount > 0 ? (
-            <text key="qhint" tone="muted">
-              {`Ctrl+1${firstChoiceCount > 1 ? `–${firstChoiceCount}` : ""} pick option · or type option number / answer and press Enter`}
-            </text>
+        <col key={key} role="t3.q.panel" gap="none">
+          <row key="head" role="t3.q.head" gap="xs" align="center">
+            <row
+              key="toggle"
+              role="t3.q.head_toggle"
+              gap="xs"
+              align="center"
+              grow={1}
+              onClick={() => cb.onToggleCollapse(collapseKey, !collapsed)}
+            >
+              <text key="hdr" role="t3.q.hdr" tone="muted">
+                {headerLabel}
+              </text>
+              {collapsed ? (
+                <>
+                  <text key="sep" role="t3.q.sep" tone="muted">
+                    ·
+                  </text>
+                  <text key="snip" role="t3.q.snip" tone="muted" grow={1} truncate="end">
+                    {activeQuestion.question}
+                  </text>
+                </>
+              ) : (
+                <spacer key="sp" grow={1} />
+              )}
+              {item.questions.length > 1 ? (
+                <text key="cnt" role="t3.q.cnt" tone="muted">
+                  {`${currentStep + 1}/${item.questions.length}`}
+                </text>
+              ) : null}
+              <icon key="chev" name={collapsed ? "chev-r" : "chev"} />
+            </row>
+            {item.dismissible && cb.onQuestionDismiss ? (
+              <button
+                key="dismiss"
+                role="t3.q.dismiss"
+                size="sm"
+                variant="quiet"
+                icon="x"
+                title="Dismiss question without answering"
+                onClick={() => cb.onQuestionDismiss?.(item.requestId)}
+              />
+            ) : null}
+          </row>
+          {!collapsed ? (
+            <col key="body" role="t3.q.body" gap="xs">
+              <text key="prompt" role="t3.q.prompt" wrap="word">
+                {activeQuestion.question}
+              </text>
+              {activeQuestion.options.length > 0 ? (
+                <col key="opts" role="t3.q.options" gap="none">
+                  {activeQuestion.options.map((opt, idx) => {
+                    const optValue = opt.value ?? opt.label;
+                    const isSelected =
+                      (isMulti || !hasComposerCustom) && selectedValues.includes(optValue);
+                    const cleanDesc =
+                      opt.description &&
+                      opt.description.trim().length > 0 &&
+                      opt.description.trim() !== opt.label.trim()
+                        ? opt.description.trim()
+                        : undefined;
+                    const cleanPreview =
+                      opt.preview && opt.preview.trim().length > 0 ? opt.preview.trim() : undefined;
+                    return (
+                      <row
+                        key={`opt_${idx}`}
+                        role={isSelected ? "t3.q.opt-on" : "t3.q.opt"}
+                        gap="sm"
+                        align="start"
+                        onClick={() => {
+                          if (hasComposerCustom) {
+                            cb.onConsumeComposerDraft?.();
+                          }
+                          if (isMulti) {
+                            const next = isSelected
+                              ? selectedValues.filter((v) => v !== optValue)
+                              : [...selectedValues, optValue];
+                            cb.onQuestionChange(item.requestId, activeQuestion.id, next);
+                          } else {
+                            cb.onQuestionChange(item.requestId, activeQuestion.id, optValue);
+                            if (currentStep + 1 < item.questions.length) {
+                              cb.onQuestionStep?.(item.requestId, currentStep + 1);
+                            } else {
+                              cb.onQuestionSubmit(item.requestId, {
+                                ...draftAnswers,
+                                [activeQuestion.id]: optValue,
+                              });
+                            }
+                          }
+                        }}
+                      >
+                        <row
+                          key="mk"
+                          role={
+                            isMulti
+                              ? isSelected
+                                ? "t3.q.check-on"
+                                : "t3.q.check"
+                              : isSelected
+                                ? "t3.q.radio-on"
+                                : "t3.q.radio"
+                          }
+                          align="center"
+                        >
+                          {isMulti ? (
+                            isSelected ? (
+                              <icon key="ic" name="check" />
+                            ) : (
+                              <text key="sp" role="t3.q.mk_sp">
+                                {"\u00a0"}
+                              </text>
+                            )
+                          ) : (
+                            <text key="dot" role={isSelected ? "t3.q.dot" : "t3.q.mk_sp"}>
+                              {"\u00a0"}
+                            </text>
+                          )}
+                        </row>
+                        <col key="txt" role="t3.q.text" grow={1} gap="none">
+                          <text key="lbl" role="t3.q.label" wrap="word">
+                            {opt.label}
+                          </text>
+                          {cleanDesc ? (
+                            <text key="desc" role="t3.q.desc" tone="muted" wrap="word">
+                              {cleanDesc}
+                            </text>
+                          ) : null}
+                          {cleanPreview ? (
+                            <text key="prev" role="t3.q.preview" tone="muted" wrap="word">
+                              {cleanPreview}
+                            </text>
+                          ) : null}
+                        </col>
+                        {idx < 9 ? (
+                          <row key="kwrap" role="t3.q.key" align="center">
+                            <kbd key="k" keys={[String(idx + 1)]} />
+                          </row>
+                        ) : null}
+                      </row>
+                    );
+                  })}
+                </col>
+              ) : null}
+            </col>
           ) : null}
         </col>
       );
@@ -325,57 +455,43 @@ export function renderInteractiveTurnItem(
         return (
           <tool
             key={key}
-            title={`Secret · ${item.label}`}
+            name="secret"
+            title="Secret"
+            target={item.label}
             meta={[item.secretStatus]}
             status={item.secretStatus === "saved" ? "done" : "cancelled"}
+            approved={item.secretStatus === "saved" ? "once" : "denied"}
             frame="inline"
           />
         );
       }
 
-      const isPrimarySecret = cb.primaryPendingAskId === item.id;
       const fieldCount = item.fields?.length ?? 1;
+      const askReason = item.reason?.trim()
+        ? `${item.reason.trim()} — saved encrypted in OS keyring (${fieldCount} field${fieldCount === 1 ? "" : "s"}).`
+        : `Opens a masked sheet (${fieldCount} field${fieldCount === 1 ? "" : "s"}) — never typed into chat.`;
+      const hasSafeUrl = Boolean(item.url && /^https?:\/\//i.test(item.url) && cb.onOpenUrl);
       return (
-        <card key={key} head={`Secret requested · ${item.label}`} tone="warn">
-          <col key="sc" gap="sm">
-            {item.reason ? <text key="sr">{item.reason}</text> : null}
-            <text key="snote" tone="muted">
-              {`Opens a masked sheet (${fieldCount} field${fieldCount === 1 ? "" : "s"}) — never typed into chat.`}
-            </text>
-            <buttons key="sbtns">
-              <button
-                key="enter_secret"
-                size="sm"
-                variant="primary"
-                icon="key"
-                keys={isPrimarySecret ? ["ctrl", "1"] : undefined}
-                onClick={() => cb.onOpenSecretSheet?.(item.id)}
-              >
-                Enter secret…
-              </button>
-              <button
-                key="decline"
-                size="sm"
-                variant="danger"
-                keys={isPrimarySecret ? ["ctrl", "2"] : undefined}
-                onClick={() => cb.onAnswerSecretRequest?.(item.id, { type: "decline" })}
-              >
-                Decline
-              </button>
-              {item.url && /^https?:\/\//i.test(item.url) && cb.onOpenUrl ? (
-                <button
-                  key="open_url"
-                  size="sm"
-                  variant="quiet"
-                  icon="external-link"
-                  onClick={() => cb.onOpenUrl?.(item.url!)}
-                >
-                  Open page
-                </button>
-              ) : null}
-            </buttons>
-          </col>
-        </card>
+        <tool
+          key={key}
+          name="secret"
+          title="Secret"
+          target={item.label}
+          status="ask"
+          confirm="card"
+          ask={{
+            text: askReason,
+            allow: "Enter secret…",
+            always: false,
+            deny: "Decline",
+          }}
+          tools={hasSafeUrl ? [{ id: "open-url", label: "Open page" }] : undefined}
+          onAction={{
+            allow: () => cb.onOpenSecretSheet?.(item.id),
+            deny: () => cb.onAnswerSecretRequest?.(item.id, { type: "decline" }),
+            ...(hasSafeUrl ? { "open-url": () => cb.onOpenUrl?.(item.url!) } : {}),
+          }}
+        />
       );
     }
 
@@ -418,19 +534,40 @@ export function renderInteractiveTurnItem(
 
     case "handoff_request": {
       const target = item.acceptedLabel ?? item.label ?? item.environmentId ?? "Remote machine";
+      const isPending = item.handoffStatus === "pending";
+      if (isPending && cb.onHandoffDecision) {
+        const canStart = Boolean(item.environmentId);
+        return (
+          <tool
+            key={key}
+            name="handoff"
+            title="Handoff"
+            target={target}
+            status="ask"
+            confirm="strip"
+            ask={{
+              text: item.continuationPrompt?.trim() || `Continue this thread on ${target}?`,
+              allow: canStart ? "Handoff" : "Cancel",
+              deny: "Cancel",
+            }}
+            onAction={{
+              allow: () =>
+                canStart
+                  ? cb.onHandoffDecision?.(item.id, "start", item.environmentId, item.projectId)
+                  : cb.onHandoffDecision?.(item.id, "cancel"),
+              deny: () => cb.onHandoffDecision?.(item.id, "cancel"),
+            }}
+          />
+        );
+      }
       return (
         <tool
           key={key}
+          name="handoff"
           title="Thread handoff"
           target={target}
           meta={[item.handoffStatus]}
-          status={
-            item.handoffStatus === "accepted"
-              ? "done"
-              : item.handoffStatus === "pending"
-                ? "running"
-                : "cancelled"
-          }
+          status={item.handoffStatus === "accepted" ? "done" : isPending ? "running" : "cancelled"}
           frame="inline"
         >
           {item.failure ? (
@@ -476,37 +613,81 @@ export function renderInteractiveTurnItem(
 
     case "link_request": {
       const target = item.linkedLabel ?? item.label ?? item.hint ?? item.url ?? "Remote machine";
+      const isPending = item.linkStatus === "pending";
+      if (isPending && cb.onLinkDecision) {
+        const canUseExisting = Boolean(item.environmentId);
+        return (
+          <tool
+            key={key}
+            name="link"
+            title="Link machine"
+            target={target}
+            status="ask"
+            confirm="strip"
+            ask={{
+              text:
+                item.reason?.trim() ||
+                (canUseExisting
+                  ? `Link ${target} to this environment?`
+                  : `Link ${target} (use t3-tern env add to pair a new host, or decline here)`),
+              allow: canUseExisting ? "Link" : "Decline",
+              deny: "Decline",
+            }}
+            onAction={{
+              allow: () =>
+                canUseExisting
+                  ? cb.onLinkDecision?.(item.id, "use-existing", item.environmentId)
+                  : cb.onLinkDecision?.(item.id, "decline"),
+              deny: () => cb.onLinkDecision?.(item.id, "decline"),
+            }}
+          />
+        );
+      }
       return (
         <tool
           key={key}
+          name="link"
           title="Environment link"
           target={target}
           meta={[item.linkStatus]}
-          status={
-            item.linkStatus === "linked"
-              ? "done"
-              : item.linkStatus === "pending"
-                ? "running"
-                : "cancelled"
-          }
+          status={item.linkStatus === "linked" ? "done" : isPending ? "running" : "cancelled"}
           frame="inline"
         />
       );
     }
 
     case "feedback_request": {
+      const isPending = item.feedbackStatus === "pending";
+      if (isPending && cb.onAnswerFeedbackRequest) {
+        const subject = item.preview?.subject?.trim();
+        return (
+          <tool
+            key={key}
+            name="feedback"
+            title="Feedback"
+            target="T3 team"
+            status="ask"
+            confirm="strip"
+            ask={{
+              text: subject || "Send feedback report to the T3 team?",
+              allow: "Send",
+              deny: "Decline",
+            }}
+            onAction={{
+              allow: () => cb.onAnswerFeedbackRequest?.(item.id, "send"),
+              deny: () => cb.onAnswerFeedbackRequest?.(item.id, "decline"),
+            }}
+          />
+        );
+      }
       return (
         <tool
           key={key}
-          title="Feedback request"
+          name="feedback"
+          title="Feedback"
+          target="T3 team"
           meta={[item.feedbackStatus]}
-          status={
-            item.feedbackStatus === "sent"
-              ? "done"
-              : item.feedbackStatus === "pending"
-                ? "running"
-                : "cancelled"
-          }
+          status={item.feedbackStatus === "sent" ? "done" : isPending ? "running" : "cancelled"}
           frame="inline"
         />
       );

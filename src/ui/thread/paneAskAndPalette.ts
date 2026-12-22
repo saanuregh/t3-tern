@@ -1,4 +1,4 @@
-import type { T3Backend } from "../../t3/backend.ts";
+import type { PendingChatAttachment, T3Backend } from "../../t3/backend.ts";
 import type {
   OrchestrationV2ThreadShell,
   ProviderApprovalDecision,
@@ -41,6 +41,8 @@ export interface PaneAskAndPaletteDeps {
   readonly notify: (message: string) => void;
   readonly setError: (err: unknown) => void;
   readonly actionHandlers: () => ThreadActionHandlers;
+  readonly hasPendingAttachments?: () => boolean;
+  readonly consumePendingAttachments?: () => readonly PendingChatAttachment[];
 }
 
 export interface PaneAskAndPaletteController {
@@ -51,6 +53,10 @@ export interface PaneAskAndPaletteController {
   readonly handleAskOption: (optionIndex: number) => void;
   readonly handleAskSubmitText: (text: string) => void;
   readonly handleAskSubmitMulti: () => void;
+  readonly handleAskDeclineFeedback: (text: string) => void;
+  readonly stepQuestion: (delta: -1 | 1) => void;
+  readonly advanceOrSubmitQuestion: () => void;
+  readonly canAdvanceOrSubmitQuestion: () => boolean;
   readonly openSecretSheet: (turnItemId: TurnItemId) => void;
   readonly getSecretSlice: () => SecretSheetSlice;
   readonly getSecretSheetView: () => {
@@ -74,7 +80,7 @@ export interface PaneAskAndPaletteController {
 
 export function createPaneAskAndPalette(deps: PaneAskAndPaletteDeps): PaneAskAndPaletteController {
   const { client, state, actions } = deps;
-  const questionStepIndex = new Map<RuntimeRequestId, number>();
+  const questionStepIndex = state.questionSteps;
 
   let trackedAskId: string | null = null;
   let trackedAskChangedAtMs = 0;
@@ -92,6 +98,7 @@ export function createPaneAskAndPalette(deps: PaneAskAndPaletteDeps): PaneAskAnd
       visibleItems,
       pendingRuntimeRequestIds,
       hasActionableProposedPlan: Boolean(deps.getActiveShellThread()?.hasActionableProposedPlan),
+      questionDrafts: state.questionDrafts,
       questionStepIndex,
       planComments: state.planComments,
       isRunning: deps.isCurrentThreadRunning(),
@@ -197,17 +204,34 @@ export function createPaneAskAndPalette(deps: PaneAskAndPaletteDeps): PaneAskAnd
       });
   };
 
+  const captureQuestionAttachments = (requestId: RuntimeRequestId, qId?: string): void => {
+    if (!qId || !deps.consumePendingAttachments) return;
+    const staged = deps.consumePendingAttachments();
+    if (staged.length === 0) return;
+    const existing = state.questionAttachments?.get(requestId) ?? {};
+    const prev = existing[qId] ?? [];
+    state.questionAttachments?.set(requestId, {
+      ...existing,
+      [qId]: [...prev, ...staged],
+    });
+  };
+
   const submitQuestionAnswers = (
     requestId: RuntimeRequestId,
     answers: ProviderUserInputAnswers,
   ): void => {
     const tid = state.activeThreadId;
     if (!tid) return;
+    const attachmentsByQuestionId = state.questionAttachments?.get(requestId);
+    const hasAtts =
+      attachmentsByQuestionId !== undefined &&
+      Object.values(attachmentsByQuestionId).some((list) => list.length > 0);
     void client
-      .respondUserInput(tid, requestId, answers)
+      .respondUserInput(tid, requestId, answers, hasAtts ? attachmentsByQuestionId : undefined)
       .then(() => {
         state.questionDrafts.delete(requestId);
         questionStepIndex.delete(requestId);
+        state.questionAttachments?.delete(requestId);
         deps.notify("Submitted answer");
       })
       .catch((err) => {
@@ -232,7 +256,15 @@ export function createPaneAskAndPalette(deps: PaneAskAndPaletteDeps): PaneAskAnd
     qId: string,
     value: string,
   ): void => {
-    const existing = { ...(state.questionDrafts.get(requestId) ?? {}), [qId]: value };
+    captureQuestionAttachments(requestId, qId);
+    const prev = state.questionDrafts.get(requestId)?.[qId];
+    const nextValue: string | readonly string[] =
+      ask.multiSelect && Array.isArray(prev) && prev.length > 0
+        ? prev.includes(value)
+          ? [...prev]
+          : [...prev, value]
+        : value;
+    const existing = { ...(state.questionDrafts.get(requestId) ?? {}), [qId]: nextValue };
     state.questionDrafts.set(requestId, existing);
     const qCount = ask.questionCount ?? 1;
     const qIdx = ask.questionIndex ?? 0;
@@ -253,8 +285,9 @@ export function createPaneAskAndPalette(deps: PaneAskAndPaletteDeps): PaneAskAnd
 
     if (ask.kind === "approval") {
       const decision = (opt.value ?? "accept") as ProviderApprovalDecision;
+      const reqId = (ask.requestId ?? ask.id) as RuntimeRequestId;
       void client
-        .respondApproval(tid, ask.id as RuntimeRequestId, decision)
+        .respondApproval(tid, reqId, decision)
         .then(() => deps.notify(`Approval: ${opt.label}`))
         .catch((err) => {
           deps.setError(err);
@@ -318,8 +351,7 @@ export function createPaneAskAndPalette(deps: PaneAskAndPaletteDeps): PaneAskAnd
     }
 
     if (ask.kind === "question") {
-      const [rawReqId] = ask.id.split(":");
-      const requestId = rawReqId as RuntimeRequestId;
+      const requestId = ask.requestId;
       const qId = ask.questionId;
       if (!requestId || !qId) return;
       if (/^[1-9]$/.test(state.draft.text.trim())) {
@@ -344,8 +376,7 @@ export function createPaneAskAndPalette(deps: PaneAskAndPaletteDeps): PaneAskAnd
   const handleAskSubmitText = (text: string): void => {
     const ask = getCurrentPendingAsk();
     if (!ask || ask.kind !== "question") return;
-    const [rawReqId] = ask.id.split(":");
-    const requestId = rawReqId as RuntimeRequestId;
+    const requestId = ask.requestId;
     const qId = ask.questionId;
     if (!requestId || !qId) return;
     clearDraft(state.draft);
@@ -355,11 +386,98 @@ export function createPaneAskAndPalette(deps: PaneAskAndPaletteDeps): PaneAskAnd
   const handleAskSubmitMulti = (): void => {
     const ask = getCurrentPendingAsk();
     if (!ask || ask.kind !== "question") return;
-    const [rawReqId] = ask.id.split(":");
-    const requestId = rawReqId as RuntimeRequestId;
-    const answers = toAnswersRecord(state.questionDrafts.get(requestId) ?? {});
-    if (Object.keys(answers).length === 0) return;
+    const requestId = ask.requestId;
+    if (!requestId) return;
+    const qCount = ask.questionCount ?? 1;
+    const qIdx = ask.questionIndex ?? 0;
+    const qId = ask.questionId;
+    const hadPendingAtts = Boolean(deps.hasPendingAttachments?.());
+    if (hadPendingAtts) {
+      captureQuestionAttachments(requestId, qId);
+    }
+    const existing = { ...(state.questionDrafts.get(requestId) ?? {}) };
+    const curVal = qId ? existing[qId] : undefined;
+    const savedAttCount = qId ? (state.questionAttachments?.get(requestId)?.[qId]?.length ?? 0) : 0;
+    const hasCurrent =
+      (typeof curVal === "string"
+        ? curVal.trim().length > 0
+        : Array.isArray(curVal)
+          ? curVal.length > 0
+          : false) || savedAttCount > 0;
+    if (qId && !curVal && savedAttCount > 0) {
+      existing[qId] = "";
+      state.questionDrafts.set(requestId, existing);
+    }
+    if (qIdx + 1 < qCount) {
+      if (!hasCurrent) return;
+      questionStepIndex.set(requestId, qIdx + 1);
+      deps.render();
+      return;
+    }
+    const answers = toAnswersRecord(existing);
+    if (Object.keys(answers).length === 0 && !hadPendingAtts && savedAttCount === 0) return;
     submitQuestionAnswers(requestId, answers);
+  };
+
+  const stepQuestion = (delta: -1 | 1): void => {
+    const ask = getCurrentPendingAsk();
+    if (!ask || ask.kind !== "question" || !ask.requestId) return;
+    const qCount = ask.questionCount ?? 1;
+    const cur = ask.questionIndex ?? 0;
+    const next = Math.max(0, Math.min(qCount - 1, cur + delta));
+    if (next !== cur) {
+      questionStepIndex.set(ask.requestId, next);
+      deps.render();
+    }
+  };
+
+  const canAdvanceOrSubmitQuestion = (): boolean => {
+    const ask = getCurrentPendingAsk();
+    if (!ask || ask.kind !== "question" || !ask.requestId) return false;
+    if (state.draft.text.trim().length > 0) return true;
+    if (deps.hasPendingAttachments?.()) return true;
+    if (ask.hasSelectedAnswer) return true;
+    if (
+      ask.questionId &&
+      (state.questionAttachments?.get(ask.requestId)?.[ask.questionId]?.length ?? 0) > 0
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const advanceOrSubmitQuestion = (): void => {
+    const ask = getCurrentPendingAsk();
+    if (!ask || ask.kind !== "question" || !ask.requestId) return;
+    const trimmed = state.draft.text.trim();
+    if (trimmed.length > 0) {
+      if (/^[1-9]$/.test(trimmed)) {
+        const option = Number(trimmed);
+        if (option >= 1 && option <= ask.options.length) {
+          handleAskOption(option);
+          return;
+        }
+      }
+      handleAskSubmitText(trimmed);
+      return;
+    }
+    handleAskSubmitMulti();
+  };
+
+  const handleAskDeclineFeedback = (text: string): void => {
+    const ask = getCurrentPendingAsk();
+    const tid = state.activeThreadId;
+    if (!ask || ask.kind !== "approval" || !tid) return;
+    const reqId = (ask.requestId ?? ask.id) as RuntimeRequestId;
+    clearDraft(state.draft);
+    deps.render();
+    void client
+      .respondApproval(tid, reqId, "decline", text)
+      .then(() => deps.notify("Declined with feedback"))
+      .catch((err) => {
+        deps.setError(err);
+        deps.render();
+      });
   };
 
   const isActionAvailable = (id: ThreadActionId): boolean => {
@@ -494,6 +612,10 @@ export function createPaneAskAndPalette(deps: PaneAskAndPaletteDeps): PaneAskAnd
     handleAskOption,
     handleAskSubmitText,
     handleAskSubmitMulti,
+    handleAskDeclineFeedback,
+    stepQuestion,
+    advanceOrSubmitQuestion,
+    canAdvanceOrSubmitQuestion,
     openSecretSheet,
     getSecretSlice: (): SecretSheetSlice => {
       const item = findSecretItem(state.ui.secretItemId);

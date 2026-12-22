@@ -671,7 +671,7 @@ async function muxOneShot(
 }
 
 async function pingMux(socketPath: string): Promise<boolean> {
-  const reply = await muxOneShot(socketPath, { id: 1, op: "ping" }, 400);
+  const reply = await muxOneShot(socketPath, { id: 1, op: "ping" }, 1_200);
   if (!reply?.ok) return false;
   const res = reply.result as { version?: number; buildStamp?: string } | null;
   const expectedStamp = computeMuxBuildStamp();

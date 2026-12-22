@@ -4,7 +4,12 @@ import { join } from "node:path";
 import type { Key } from "@stencil-hq/tern";
 import pluginKeymap from "../plugin/keymap.json";
 import { createDraft } from "../src/ui/composer/draft.ts";
-import { CARD_SWAP_GUARD_MS, isCardGuardActive, type PendingAsk } from "../src/ui/keys/ask.ts";
+import {
+  CARD_SWAP_GUARD_MS,
+  derivePendingAsk,
+  isCardGuardActive,
+  type PendingAsk,
+} from "../src/ui/keys/ask.ts";
 import { parseChord } from "../src/ui/keys/chord.ts";
 import { resolveThreadKey } from "../src/ui/keys/dispatch.ts";
 import {
@@ -17,6 +22,8 @@ import {
 import { THREAD_ACTION_LIST } from "../src/ui/keys/threadActions.ts";
 import { createDiffPanelState } from "../src/ui/overlays/diffSheet.tsx";
 import { dispatchThreadGlobalKey, type ThreadGlobalKeyContext } from "../src/ui/thread/keys.ts";
+import { createPaneAskAndPalette } from "../src/ui/thread/paneAskAndPalette.ts";
+import type { ThreadPaneState } from "../src/ui/thread/state.ts";
 import appleKeymapFixture from "./fixtures/tern-keymap-apple.json";
 import pcKeymapFixture from "./fixtures/tern-keymap-pc.json";
 
@@ -272,6 +279,28 @@ describe("Thread Tab keymap invariants & safety", () => {
       mode: "auto",
     });
 
+    // Typing non-digit feedback + Enter on an APPROVAL declines with feedback (only when draft was empty at arrival)
+    expect(
+      resolveThreadKey(makeKey({ name: "enter" }), {
+        ...baseState,
+        draftText: "use rm -rf ./build instead",
+        draftEmptyWhenAskArrived: true,
+      }),
+    ).toEqual({
+      kind: "ask-decline-feedback",
+      text: "use rm -rf ./build instead",
+    });
+    expect(
+      resolveThreadKey(makeKey({ name: "enter" }), {
+        ...baseState,
+        draftText: "already typing before approval arrived",
+        draftEmptyWhenAskArrived: false,
+      }),
+    ).toEqual({
+      kind: "submit",
+      mode: "auto",
+    });
+
     // Ctrl+1..3 answers approval when unguarded
     expect(resolveThreadKey(makeKey({ name: "1", ctrl: true }), baseState)).toEqual({
       kind: "ask-option",
@@ -479,6 +508,116 @@ describe("Thread Tab keymap invariants & safety", () => {
       "runtime",
       "secret",
       "tape",
+    ]);
+  });
+
+  test("preserves full colon-separated RuntimeRequestId and advances multi-question multi-select before submitting", () => {
+    const fullRequestId = "runtime-request:provider:claudeAgent:req-9876" as never;
+    const questionItem = {
+      position: 0,
+      sourceItemId: "item-q1",
+      visibility: "local",
+      item: {
+        id: "item-q1",
+        type: "user_input_request",
+        status: "waiting",
+        requestId: fullRequestId,
+        questions: [
+          {
+            id: "features",
+            header: "Features",
+            question: "Which features?",
+            multiSelect: true,
+            options: [
+              { label: "Dark mode", description: "" },
+              { label: "Sync", description: "" },
+            ],
+          },
+          {
+            id: "target",
+            header: "Target",
+            question: "Which target?",
+            options: [
+              { label: "Linux", description: "" },
+              { label: "macOS", description: "" },
+            ],
+          },
+        ],
+      },
+    } as never;
+
+    const submitted: Array<{ threadId: string; requestId: string; answers: unknown }> = [];
+    const state = {
+      activeThreadId: "th_1",
+      draftMode: false,
+      draft: createDraft(""),
+      questionDrafts: new Map(),
+      questionSteps: new Map(),
+      secretDrafts: new Map(),
+      planComments: new Map(),
+      threadState: {
+        projection: {
+          thread: { id: "th_1", interactionMode: "default" },
+          visibleTurnItems: [questionItem],
+          runtimeRequests: [{ id: fullRequestId, status: "pending" }],
+        },
+      },
+    } as unknown as ThreadPaneState;
+
+    const ctrl = createPaneAskAndPalette({
+      client: {
+        respondUserInput: async (
+          threadId: string,
+          requestId: string,
+          answers: Record<string, unknown>,
+        ) => {
+          submitted.push({ threadId, requestId, answers });
+        },
+      } as never,
+      state,
+      actions: {} as never,
+      getActiveShellThread: () => undefined,
+      isCurrentThreadRunning: () => false,
+      getCurrentCwd: () => null,
+      openThreadShell: () => {},
+      setModal: () => {},
+      render: () => {},
+      notify: () => {},
+      setError: () => {},
+      actionHandlers: () => ({}) as never,
+    });
+
+    // Step 0: derivePendingAsk preserves unmodified colon-separated requestId
+    const ask0 = derivePendingAsk({
+      visibleItems: [questionItem],
+      pendingRuntimeRequestIds: new Set([fullRequestId]),
+      questionDrafts: state.questionDrafts,
+      questionStepIndex: state.questionSteps,
+    });
+    expect(ask0?.requestId).toBe(fullRequestId);
+    expect(ask0?.questionIndex).toBe(0);
+    expect(ask0?.multiSelect).toBe(true);
+
+    // Toggle option 1 on multi-select question 0 -> does NOT submit yet
+    ctrl.handleAskOption(1);
+    expect(submitted.length).toBe(0);
+
+    // Press Enter (handleAskSubmitMulti) -> advances from step 0 to step 1 instead of submitting early
+    ctrl.handleAskSubmitMulti();
+    expect(submitted.length).toBe(0);
+    expect(state.questionSteps.get(fullRequestId)).toBe(1);
+
+    // Step 1: pick option 2 ("macOS") -> now submits BOTH answers under full colon-separated requestId
+    ctrl.handleAskOption(2);
+    expect(submitted).toEqual([
+      {
+        threadId: "th_1",
+        requestId: fullRequestId,
+        answers: {
+          features: ["Dark mode"],
+          target: "macOS",
+        },
+      },
     ]);
   });
 });

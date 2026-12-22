@@ -81,6 +81,11 @@ export interface RenderThreadSurfaceInput {
   readonly openDiffFileInEditor: (relPath: string) => void;
   readonly askAboutDiffFile: (relPath: string) => void;
   readonly openSecretSheet: (turnItemId: import("../../t3/contracts.ts").TurnItemId) => void;
+  readonly consumePendingAttachments?: () => readonly import("../../t3/backend.ts").PendingChatAttachment[];
+  readonly handleQuestionComposerSubmit?: (text: string) => boolean;
+  readonly onQuestionPrevious?: () => void;
+  readonly onQuestionAdvanceOrSubmit?: () => void;
+  readonly canAdvanceOrSubmitQuestion?: () => boolean;
   readonly getPaletteTitle?: () => string | undefined;
   readonly getPaletteItems: () => readonly PaletteItem[];
   readonly getSecretSheetView: () => {
@@ -189,6 +194,8 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
     visibleItems,
     pendingRuntimeRequestIds,
     hasActionableProposedPlan: Boolean(shellThread?.hasActionableProposedPlan),
+    questionDrafts: state.questionDrafts,
+    questionStepIndex: state.questionSteps,
     planComments: state.planComments,
     isRunning: running,
   });
@@ -214,6 +221,9 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
     onOpenSecretSheet: (turnItemId) => ctx.openSecretSheet(turnItemId),
     collapsedOverrides: state.collapsedOverrides,
     questionDrafts: state.questionDrafts,
+    questionAttachments: state.questionAttachments,
+    questionSteps: state.questionSteps,
+    consumePendingAttachments: ctx.consumePendingAttachments,
     secretDrafts: state.secretDrafts,
     draft,
     diffState: workspaceSheets.diffState,
@@ -388,6 +398,29 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
     parentThreadId && shellSnapshot
       ? (shellSnapshot.threads.find((t) => t.id === parentThreadId)?.title ?? "Parent thread")
       : "Parent thread";
+  const waitingChildren =
+    activeThreadId && shellSnapshot && pendingRequestNodes.length === 0
+      ? shellSnapshot.threads.filter(
+          (t) =>
+            t.deletedAt === null &&
+            t.archivedAt === null &&
+            t.lineage?.parentThreadId === activeThreadId &&
+            t.pendingRuntimeRequest !== null,
+        )
+      : [];
+  const firstWaitingChild = waitingChildren[0];
+  const waitingChildThread = firstWaitingChild
+    ? {
+        id: firstWaitingChild.id,
+        title: firstWaitingChild.title,
+        kind:
+          firstWaitingChild.pendingRuntimeRequest?.kind === "user_input"
+            ? ("question" as const)
+            : ("approval" as const),
+        model: firstWaitingChild.modelSelection?.model,
+        count: waitingChildren.length,
+      }
+    : null;
 
   surface.render({
     main: <col key="root">{mainBlocks}</col>,
@@ -414,6 +447,7 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
       childShellsById,
       pendingRequestNodes,
       pendingAsk,
+      waitingChildThread,
       parentThreadId,
       parentThreadTitle,
       pendingAttachments,
@@ -510,6 +544,9 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
               return;
             }
           }
+          if (ctx.handleQuestionComposerSubmit?.(text)) {
+            return;
+          }
         }
         void actions.submitText(text, mode);
       },
@@ -522,6 +559,9 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
       onOpenPrefs: () => ctx.setModal("prefs"),
       onOpenShell: (cwd) => ctx.openThreadShell(cwd),
       onOpenBranchSheet: () => workspaceSheets.openBranchSheet("branches"),
+      onQuestionPrevious: ctx.onQuestionPrevious,
+      onQuestionAdvanceOrSubmit: ctx.onQuestionAdvanceOrSubmit,
+      canAdvanceOrSubmitQuestion: ctx.canAdvanceOrSubmitQuestion?.(),
     }),
     layer: layerContent,
   });

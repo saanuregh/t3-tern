@@ -12,6 +12,7 @@ export interface ResolveThreadKeyState {
   readonly pendingAsk: PendingAsk | null;
   readonly askGuarded: boolean;
   readonly draftEmptyWhenAskArrived: boolean;
+  readonly hasPendingAttachments?: boolean;
   readonly canRecallHistory: boolean;
 }
 
@@ -20,6 +21,7 @@ export type ThreadKeyIntent =
   | { readonly kind: "ask-option"; readonly option: number }
   | { readonly kind: "ask-submit-text"; readonly text: string }
   | { readonly kind: "ask-submit-multi" }
+  | { readonly kind: "ask-decline-feedback"; readonly text: string }
   | { readonly kind: "action"; readonly id: ThreadActionId }
   | { readonly kind: "accept-suggestion" }
   | { readonly kind: "submit"; readonly mode: "auto" | "steer" | "queue" | "next" | "new" }
@@ -100,11 +102,26 @@ export function resolveThreadKey(key: Key, state: ResolveThreadKeyState): Thread
           return { kind: "ask-option", option };
         }
       }
-      if (trimmed.length === 0 && state.pendingAsk.multiSelect) {
+      if (
+        trimmed.length === 0 &&
+        (state.pendingAsk.multiSelect ||
+          state.pendingAsk.hasSelectedAnswer ||
+          state.hasPendingAttachments)
+      ) {
         return { kind: "ask-submit-multi" };
       }
       if (trimmed.length > 0 && state.draftEmptyWhenAskArrived) {
         return { kind: "ask-submit-text", text: trimmed };
+      }
+    }
+
+    // Bare Enter with a pending approval:
+    // Non-digit text typed after the approval arrived declines it with feedback (matching T3 Code).
+    // Digit-only text ("1".."9") NEVER approves or declines silently — falls through safely.
+    if (state.pendingAsk?.kind === "approval") {
+      const trimmed = state.draftText.trim();
+      if (trimmed.length > 0 && !/^[1-9]$/.test(trimmed) && state.draftEmptyWhenAskArrived) {
+        return { kind: "ask-decline-feedback", text: trimmed };
       }
     }
 

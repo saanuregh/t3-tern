@@ -1,4 +1,4 @@
-import type { ModelChoice } from "../../t3/backend.ts";
+import type { ModelChoice, PendingChatAttachment } from "../../t3/backend.ts";
 import type {
   ModelSelection,
   OrchestrationV2PromptSuggestion,
@@ -7,6 +7,7 @@ import type {
   ProjectId,
   ProviderInteractionMode,
   RuntimeMode,
+  RuntimeRequestId,
   ServerConfig,
   ThreadId,
   WorktreeSetupSnapshot,
@@ -77,6 +78,11 @@ export interface ThreadPaneState {
   readonly savedDrafts: ThreadDraftStore;
   readonly collapsedOverrides: Map<string, boolean>;
   readonly questionDrafts: Map<string, Record<string, string | readonly string[]>>;
+  readonly questionSteps: Map<RuntimeRequestId, number>;
+  readonly questionAttachments: Map<
+    RuntimeRequestId,
+    Record<string, readonly PendingChatAttachment[]>
+  >;
   readonly secretDrafts: Map<string, Record<string, string>>;
   readonly planComments: Map<string, PlanDocComment[]>;
   readonly turnItemCache: TurnItemRenderCache;

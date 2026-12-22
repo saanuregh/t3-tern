@@ -552,15 +552,15 @@ function M.register(api: PluginApi): PluginFlows
 		end)
 	end
 
-	-- Send arbitrary payload to active thread via live status-stream
+	-- Stage context payload into active thread's composer (and focus tab) via live status-stream
 	local function send_payload_to_thread(cx: any, payload: string, success_msg: string)
 		local function dispatch(target_id: string, ncx: any)
 			local meta = api.find_thread_meta(target_id)
 			local env_id = api.thread_env_id(meta)
 			local label = thread_name(meta, target_id)
-			local full_msg = string.format("%s → “%s”", success_msg, label)
+			local full_msg = string.format("%s → “%s” (composer)", success_msg, label)
 			local sent = api.send_stream_cmd({
-				cmd = "send",
+				cmd = "stage_context",
 				threadId = target_id,
 				environmentId = env_id,
 				text = payload,
@@ -647,17 +647,26 @@ function M.register(api: PluginApi): PluginFlows
 		if type(focused) ~= "number" then
 			return false
 		end
+		-- Never send a T3 thread or special tab's own surface back into itself
+		if api.get_thread_for_pane(focused) ~= nil or api.get_special_kind_for_pane(focused) ~= nil then
+			return false
+		end
 		local ok_read, data = pcall(function()
-			return cx.session:read(focused, { lines = 120, max_chars = 12000 })
+			return cx.session:read(focused, { as = "text", lines = 120, max_chars = 12000 })
 		end)
 		local text = ""
 		if ok_read then
 			if type(data) == "string" then
 				text = data
 			elseif type(data) == "table" then
-				text = tostring(data.text or data.screen or data.output or "")
+				if type(data.lines) == "table" then
+					text = table.concat(data.lines, "\n")
+				else
+					text = tostring(data.text or data.screen or data.output or "")
+				end
 			end
 		end
+		text = string.match(text, "^%s*(.-)%s*$") or ""
 		if text == "" then
 			return false
 		end
@@ -679,14 +688,14 @@ function M.register(api: PluginApi): PluginFlows
 
 	-- Global link routing
 	local function parse_t3_thread_url(url: string): string?
-		local tid = string.match(url, "^t3://threads?/([%w%-%._]+)")
-			or string.match(url, "^conversation://([%w%-%._]+)")
+		local tid = string.match(url, "^t3://threads?/([^%s%?#]+)")
+			or string.match(url, "^conversation://([^%s%?#]+)")
 		if tid then
 			return tid
 		end
 		local srv = api.get_status().serverUrl
 		if type(srv) == "string" and srv ~= "" and string.sub(url, 1, #srv) == srv then
-			return string.match(string.sub(url, #srv + 1), "^/threads?/([%w%-%._]+)")
+			return string.match(string.sub(url, #srv + 1), "^/threads?/([^%s%?#]+)")
 		end
 		return nil
 	end

@@ -71,6 +71,8 @@ export function createThreadDraftStore(options?: {
   for (const e of entries.values()) {
     if (e.updatedAt > lastUpdatedAt) lastUpdatedAt = e.updatedAt;
   }
+  const dirtyKeys = new Set<string>();
+  const deletedKeys = new Set<string>();
   let dirty = false;
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -82,18 +84,21 @@ export function createThreadDraftStore(options?: {
     if (!dirty) return;
     dirty = false;
     try {
-      // Merge with any drafts written by sibling tabs before persisting
+      // Merge ONLY keys modified or deleted by THIS tab into the fresh disk snapshot
+      // so a sibling tab's deletion is never resurrected by stale in-memory entries.
       const disk = readDraftFile(filePath);
-      for (const [id, entry] of entries) {
+      for (const id of dirtyKeys) {
+        const entry = entries.get(id);
+        if (!entry) continue;
         const existing = disk.get(id);
         if (!existing || entry.updatedAt >= existing.updatedAt) {
           disk.set(id, entry);
         }
       }
-      // Remove keys explicitly deleted locally
       for (const id of deletedKeys) {
         disk.delete(id);
       }
+      dirtyKeys.clear();
       deletedKeys.clear();
       pruneDrafts(disk, maxEntries);
 
@@ -110,8 +115,6 @@ export function createThreadDraftStore(options?: {
     }
   };
 
-  const deletedKeys = new Set<string>();
-
   const scheduleFlush = (): void => {
     dirty = true;
     if (flushTimer !== null) return;
@@ -120,11 +123,11 @@ export function createThreadDraftStore(options?: {
 
   return {
     get(threadId: string): PersistedDraft | undefined {
-      const cached = entries.get(threadId);
-      if (cached) return cached;
+      if (dirtyKeys.has(threadId)) return entries.get(threadId);
       if (deletedKeys.has(threadId)) return undefined;
       const fresh = readDraftFile(filePath).get(threadId);
       if (fresh) entries.set(threadId, fresh);
+      else entries.delete(threadId);
       return fresh;
     },
 
@@ -134,6 +137,7 @@ export function createThreadDraftStore(options?: {
         return;
       }
       deletedKeys.delete(threadId);
+      dirtyKeys.add(threadId);
       lastUpdatedAt = Math.max(Date.now(), lastUpdatedAt + 1);
       entries.set(threadId, {
         text,
@@ -146,6 +150,7 @@ export function createThreadDraftStore(options?: {
 
     delete(threadId: string): void {
       const had = entries.delete(threadId);
+      dirtyKeys.delete(threadId);
       deletedKeys.add(threadId);
       if (had || readDraftFile(filePath).has(threadId)) {
         scheduleFlush();

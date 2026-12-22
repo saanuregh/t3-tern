@@ -766,7 +766,7 @@ export class T3Client implements T3Backend {
       runtimeMode: options.runtimeMode ?? "auto-accept-edits",
       interactionMode: options.interactionMode ?? "default",
       branch: options.branch?.trim() || null,
-      worktreePath: null,
+      worktreePath: options.worktreePath?.trim() || null,
     });
     return threadId;
   }
@@ -789,12 +789,40 @@ export class T3Client implements T3Backend {
     });
   }
 
-  respondUserInput(
+  async respondUserInput(
     threadId: ThreadId,
     requestId: RuntimeRequestId,
     answers: ProviderUserInputAnswers,
+    attachmentsByQuestionId?: Readonly<Record<string, readonly PendingChatAttachment[]>>,
   ) {
-    return this.#cmd("runtime-request.respond", { threadId, requestId, answers });
+    let persistedByQuestionId: Record<string, readonly ChatAttachment[]> | undefined;
+    if (attachmentsByQuestionId) {
+      const entries = Object.entries(attachmentsByQuestionId).filter(
+        ([, list]) => Array.isArray(list) && list.length > 0,
+      );
+      if (entries.length > 0) {
+        persistedByQuestionId = {};
+        for (const [qId, list] of entries) {
+          const persisted = await this.#prepareChatAttachments(threadId, makeMessageId(), list);
+          if (persisted.length > 0) {
+            persistedByQuestionId[qId] = persisted;
+          }
+        }
+        if (Object.keys(persistedByQuestionId).length === 0) {
+          persistedByQuestionId = undefined;
+        }
+      }
+    }
+    return await this.#cmd("runtime-request.respond", {
+      threadId,
+      requestId,
+      answers,
+      ...(persistedByQuestionId ? { attachmentsByQuestionId: persistedByQuestionId } : {}),
+    });
+  }
+
+  dismissUserInput(threadId: ThreadId, requestId: RuntimeRequestId) {
+    return this.#cmd("thread.user-input.dismiss", { threadId, requestId });
   }
 
   async answerSecretRequest(
@@ -803,6 +831,53 @@ export class T3Client implements T3Backend {
     answer: SecretRequestAnswerPayload,
   ): Promise<void> {
     await this.#socket.call(WS_METHODS.secretsAnswerRequest, { threadId, turnItemId, answer });
+  }
+
+  async answerFeedbackRequest(
+    threadId: ThreadId,
+    turnItemId: TurnItemId,
+    answer: "send" | "decline",
+  ): Promise<void> {
+    await this.#socket.call(WS_METHODS.agentFeedbackAnswerRequest, {
+      threadId,
+      turnItemId,
+      answer,
+    });
+  }
+
+  async startThreadHandoff(
+    threadId: ThreadId,
+    environmentId: string,
+    projectId?: string,
+    turnItemId?: TurnItemId,
+  ): Promise<unknown> {
+    return await this.#socket.call(WS_METHODS.threadHandoffStart, {
+      threadId,
+      environmentId,
+      ...(projectId ? { projectId } : {}),
+      ...(turnItemId ? { turnItemId } : {}),
+    });
+  }
+
+  async cancelThreadHandoff(threadId: ThreadId, turnItemId?: TurnItemId): Promise<void> {
+    await this.#socket.call(WS_METHODS.threadHandoffCancel, {
+      threadId,
+      ...(turnItemId ? { turnItemId } : {}),
+    });
+  }
+
+  async answerLinkRequest(
+    threadId: ThreadId,
+    turnItemId: TurnItemId,
+    answer:
+      | { readonly type: "decline" }
+      | { readonly type: "use-existing"; readonly environmentId: string },
+  ): Promise<void> {
+    await this.#socket.call(WS_METHODS.peerLinksAnswerRequest, {
+      threadId,
+      turnItemId,
+      answer,
+    });
   }
 
   setModelSelection(threadId: ThreadId, modelSelection: ModelSelection) {

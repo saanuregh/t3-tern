@@ -322,6 +322,7 @@ export function createWorkspaceSheetsController(
           interactionMode: "default",
           workspaceMode: ctrl.prMode === "worktree" ? "worktree" : "root",
           branch: prepared.branch,
+          worktreePath: prepared.worktreePath ?? null,
         });
         ctrl.prReference = "";
         prPreparing = false;
