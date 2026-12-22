@@ -423,20 +423,49 @@
 }
 
 .t3p-prov {
+	position: relative;
 	display: inline-flex;
 	align-items: center;
-	gap: 2px;
+	justify-content: center;
+	width: 17px;
+	height: 17px;
+	flex: none;
 	color: var(--t3);
 }
 
-.t3p-prov-claude { color: var(--warn); }
-.t3p-prov-google { color: var(--accent); }
-.t3p-prov-openai { color: var(--ok); }
+.t3p-prov-marked {
+	margin-right: 5px;
+}
+
+.t3p-prov-ico {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 16px;
+	height: 16px;
+	flex: none;
+}
+
+.t3p-prov-ico svg {
+	width: 16px;
+	height: 16px;
+	display: block;
+}
 
 .t3p-pmark {
-	font-size: 9.5px;
+	position: absolute;
+	right: -6px;
+	bottom: -3px;
+	padding: 0.5px 2.5px;
+	border-radius: 3px;
+	font-size: 7.5px;
+	line-height: 1.15;
 	font-weight: 700;
-	color: var(--t2);
+	letter-spacing: 0.02em;
+	background: var(--bg-1);
+	color: var(--t1);
+	border: 1px solid var(--l2);
+	pointer-events: none;
 }
 
 /* Status badges & spinner */
@@ -452,6 +481,7 @@
 
 .t3p-done { color: var(--ok); }
 .t3p-work { color: var(--accent); }
+.t3p-woke { color: var(--accent); }
 .t3p-wait { color: var(--t3); font-weight: 500; }
 
 .t3p-spin {

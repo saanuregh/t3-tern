@@ -1,5 +1,6 @@
 import type { Surface } from "@stencil-hq/tern";
 import { isActiveRunStatus, type T3Backend } from "../../t3/backend.ts";
+import { resolveProviderVisual } from "../../t3/inbox.ts";
 import {
   toEpochMs,
   type ModelSelection,
@@ -137,6 +138,14 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
     : (thread?.title ?? shellThread?.title ?? "Select a thread");
   const currentSel = ctx.getCurrentModelSelection();
   const modelLabel = resolveModelDisplayLabel(liveServerConfig, currentSel);
+  const activeProvider = liveServerConfig?.providers.find(
+    (p) => p.instanceId === currentSel?.instanceId,
+  );
+  const modelIcon = currentSel
+    ? resolveProviderVisual(activeProvider?.driver ?? currentSel.instanceId, {
+        model: currentSel.model,
+      }).icon
+    : "sparkles";
   const branchLabel = isDraft
     ? (draftBranch ?? resolvedGitBranch ?? "main")
     : (thread?.branch ?? shellThread?.branch ?? resolvedGitBranch ?? undefined);
@@ -348,6 +357,7 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
       interactionMode,
       runtimeMode,
       modelLabel,
+      modelIcon,
       effortControl,
       fastModeControl,
       isRemoteEnv,

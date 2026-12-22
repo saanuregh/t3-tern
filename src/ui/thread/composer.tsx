@@ -63,6 +63,7 @@ export interface ThreadComposerDockProps {
   readonly interactionMode: ProviderInteractionMode;
   readonly runtimeMode: RuntimeMode;
   readonly modelLabel: string;
+  readonly modelIcon?: string;
   readonly effortControl: ResolvedEffortControl | null;
   readonly fastModeControl: ResolvedFastModeControl | null;
   readonly isRemoteEnv: boolean;
@@ -138,6 +139,7 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
     interactionMode,
     runtimeMode,
     modelLabel,
+    modelIcon,
     effortControl,
     fastModeControl,
     isRemoteEnv,
@@ -462,7 +464,7 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
                       title="Model, effort, speed & permissions (Ctrl+M)"
                       onClick={() => props.onOpenModelPicker()}
                     >
-                      <icon key="mic" name="sparkles" />
+                      <icon key="mic" name={modelIcon ?? "sparkles"} />
                       <text key="mlbl" role="t3.composer.model_lbl">
                         {modelLabel}
                       </text>
