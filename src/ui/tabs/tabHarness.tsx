@@ -46,7 +46,7 @@ export async function openScreenTab(options: {
 }): Promise<{ readonly session: Session; readonly surface: Surface } | null> {
   const session = await connect({
     app: "t3-tern",
-    version: "0.4.0",
+    version: "0.5.0",
     features: options.features,
   });
   if (!session) {
