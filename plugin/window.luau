@@ -69,7 +69,13 @@ local function build_cli_argv(subargs: { string }): { string }
 		table.insert(out, "run")
 		table.insert(out, cli_path)
 	else
-		table.insert(out, "t3-tern")
+		local home = tern.getenv("HOME") or ""
+		local local_bin = if home ~= "" then (home .. "/.local/bin/t3-tern") else ""
+		if local_bin ~= "" and tern.fs.exists(local_bin) then
+			table.insert(out, local_bin)
+		else
+			table.insert(out, "t3-tern")
+		end
 	end
 	for _, a in subargs do
 		table.insert(out, a)

@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Format, Typecheck, Lint & Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+
+      - run: bun install --frozen-lockfile
+      - run: bun run fmt:check
+      - run: bun run typecheck
+      - run: bun run lint
+      - run: bun run test
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: check
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x64
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+          - os: macos-latest
+            target: darwin-arm64
+          - os: macos-15-intel
+            target: darwin-x64
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+
+      - run: bun install --frozen-lockfile
+
+      - name: Build standalone binary
+        run: bun run build:standalone
+
+      - name: Smoke-test binary
+        run: ./dist/t3-tern --help
+
+      - name: Package binary and Tern plugin
+        run: |
+          STAGE="dist/pkg/t3-tern-${{ matrix.target }}"
+          mkdir -p "$STAGE"
+          cp dist/t3-tern "$STAGE/t3-tern"
+          cp -R plugin "$STAGE/plugin"
+          rm -f "$STAGE/plugin/tern.d.luau"
+          tar -C dist/pkg -czf "dist/t3-tern-${{ matrix.target }}.tar.gz" "t3-tern-${{ matrix.target }}"
+          ls -lh "dist/t3-tern-${{ matrix.target }}.tar.gz"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: t3-tern-${{ matrix.target }}
+          path: dist/t3-tern-${{ matrix.target }}.tar.gz
+          retention-days: 14

@@ -1,8 +1,30 @@
 # t3-tern
 
-Native [Tern](https://github.com/stencil-hq/tern) UI (via the Tern Surface Protocol, `@stencil-hq/tern`, and companion Luau plugin) for the [T3 Code](https://github.com/pingdotgg/t3code) server, powered by a zero-dependency pure-TypeScript WebSocket JSON-RPC client (`@stencil-hq/tern` is the sole runtime dependency).
+Native [Tern](https://github.com/stencil-hq/tern) UI (via the Tern Surface Protocol, `@stencil-hq/tern`, and companion Luau plugin) for the [T3 Code](https://github.com/pingdotgg/t3code) server, shipped as a standalone native `t3-tern` binary with no runtime dependencies.
 
 ![t3-tern inside Tern with the persistent T3 Code Inbox sidebar, active thread transcript, checkpoint actions, and composer](docs/screenshot.png)
+
+## Install
+
+Install the prebuilt standalone `t3-tern` binary and link the companion Tern plugin (Linux `x64`/`arm64`, macOS `arm64`/`x64` — no Bun or Node.js required):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/saanuregh/t3-tern/main/scripts/install.sh | sh
+```
+
+Or download an archive directly from [GitHub Releases](https://github.com/saanuregh/t3-tern/releases):
+
+```sh
+tar -xzf t3-tern-<os>-<arch>.tar.gz
+install -m 755 t3-tern-<os>-<arch>/t3-tern ~/.local/bin/t3-tern
+tern plugin link ./t3-tern-<os>-<arch>/plugin
+```
+
+Verify your connection to T3 Code:
+
+```sh
+t3-tern check
+```
 
 ## Thread-as-Tabs Workflow
 
@@ -14,61 +36,56 @@ Native [Tern](https://github.com/stencil-hq/tern) UI (via the Tern Surface Proto
 
 ## CLI Usage
 
-Build with Bun 1.5's **Ahead-of-Time (AOT) compiler** for ~11ms cold startup. The Tern plugin automatically prefers `dist/t3-tern` (standalone native executable) → `dist/t3-tern.aot` (compact ~5.8 MB AOT program) → `dist/t3-tern.js` → `src/cli.tsx`:
-
-```sh
-bun install
-bun run build             # ~5.8 MB native AOT program (dist/t3-tern.aot, ~11ms cold start)
-bun run build:standalone  # self-contained native binary (dist/t3-tern)
-bun run build:js          # JS bundle fallback (dist/t3-tern.js)
-```
-
-Run inside Tern for native StencilKit GPU rendering (outside Tern, `ls` and `check` fall back to plain text):
+Run `t3-tern` inside Tern for native StencilKit GPU rendering (outside Tern, `ls` and `check` fall back to plain text):
 
 ```sh
 # Open a thread tab or jump straight to a thread
-bun --aot-program-file dist/t3-tern.aot
-bun --aot-program-file dist/t3-tern.aot thread <thread-id|latest> [--pinned]
+t3-tern
+t3-tern thread <thread-id|latest> [--pinned]
 
 # Open a Draft Thread tab (no server thread created until first message)
-bun --aot-program-file dist/t3-tern.aot new [--project <id>] [--worktree|--local] [--branch <name>] [--pinned]
+t3-tern new [--project <id>] [--worktree|--local] [--branch <name>] [--pinned]
 
 # Dedicated Workflows and Limits & Usage tabs
-bun --aot-program-file dist/t3-tern.aot workflows
-bun --aot-program-file dist/t3-tern.aot limits
+t3-tern workflows
+t3-tern limits
 
 # Native Tern flow table of threads & health diagnostics
-bun --aot-program-file dist/t3-tern.aot ls [--all]
-bun --aot-program-file dist/t3-tern.aot check [thread-id]
+t3-tern ls [--all]
+t3-tern check [thread-id]
 
 # Multi-environment / multi-host management (tokens stored in OS secret store)
-bun --aot-program-file dist/t3-tern.aot env ls
-bun --aot-program-file dist/t3-tern.aot env add https://my-vps.ts.net:3774 --pair <pairing-code> [--label prod-vps] [--ssh my-vps]
-bun --aot-program-file dist/t3-tern.aot env sync
-bun --aot-program-file dist/t3-tern.aot env remove <id|label>
+t3-tern env ls
+t3-tern env add https://my-vps.ts.net:3774 --pair <pairing-code> [--label prod-vps] [--ssh my-vps]
+t3-tern env sync
+t3-tern env remove <id|label>
 
 # Target a specific host with --env / -e
-bun --aot-program-file dist/t3-tern.aot --env prod-vps thread <thread-id|latest>
-bun --aot-program-file dist/t3-tern.aot --env prod-vps ls
+t3-tern --env prod-vps thread <thread-id|latest>
+t3-tern --env prod-vps ls
 
 # Send a message / review note to a thread (used by the Tern plugin)
-bun --aot-program-file dist/t3-tern.aot send latest "Please review this diff"
+t3-tern send latest "Please review this diff"
+
+# Manage the shared local Unix-socket mux daemon
+t3-tern daemon status
+t3-tern daemon restart
 ```
 
 ### Shared Local Connection Mux
 
-By default, `t3-tern` auto-starts a lightweight local Unix-socket daemon (`t3-tern daemon`) so all open Tern thread tabs, the sidebar, and the footer widgets share **one** WebSocket connection and shell cache per T3 Code server (including remote hosts). The daemon embeds a build fingerprint so clients automatically restart a stale daemon after `bun run build`, and open `MuxT3Client` tabs auto-reconnect with subscription replay (showing a pinned reconnecting banner in the composer dock) if the daemon or upstream socket ever drops. Set `T3_TERN_DEBUG=1` to write rolling diagnostics to `~/.cache/t3-tern/mux.log`, or pass `--direct` to bypass the mux.
+By default, `t3-tern` auto-starts a lightweight local Unix-socket daemon (`t3-tern daemon`) so all open Tern thread tabs, the sidebar, and the footer widgets share **one** WebSocket connection and shell cache per T3 Code server (including remote hosts). The daemon embeds a build fingerprint so clients automatically restart a stale daemon after an upgrade, and open `MuxT3Client` tabs auto-reconnect with subscription replay (showing a pinned reconnecting banner in the composer dock) if the daemon or upstream socket ever drops. Set `T3_TERN_DEBUG=1` to write rolling diagnostics to `~/.cache/t3-tern/mux.log`, or pass `--direct` to bypass the mux.
 
 ### Multi-Host, Peer Sync & OS Secret Store
 
 - **Local discovery**: Auto-discovered read-only from `~/.t3/userdata/server-runtime.json` with a scoped token issued via `t3 auth session issue`.
 - **Remote hosts**: Pair with `t3-tern env add <url> --pair <code>` (or `--token <tok>`) or auto-sync machines linked in T3 Code via `t3-tern env sync` (pairs newly linked peers and prunes removed `peer-link` entries while keeping `manual` entries intact).
-- **OS secret store**: Remote bearer tokens are stored in your OS keyring (`Bun.secrets` on macOS Keychain / Windows Credential Manager / Linux `libsecret`, plus a zero-dependency Linux Freedesktop Secret Service D-Bus client for KeePassXC, GNOME Keyring, KWallet, and `oo7`). Only non-secret metadata is written to `~/.config/t3-tern/environments.json`; headless hosts fall back to `0600` file storage and auto-migrate whenever a keyring becomes available.
+- **OS secret store**: Remote bearer tokens are stored in your OS keyring (macOS Keychain / Windows Credential Manager / Linux `libsecret`, plus a zero-dependency Linux Freedesktop Secret Service D-Bus client for KeePassXC, GNOME Keyring, KWallet, and `oo7`). Only non-secret metadata is written to `~/.config/t3-tern/environments.json`; headless hosts fall back to `0600` file storage and auto-migrate whenever a keyring becomes available.
 - **Auto-reconnect & remote actions**: Offline remote hosts reconnect automatically with exponential backoff (or click an offline host pill in the sidebar to retry immediately). Remote worktree shells and file/stacktrace clicks open over SSH in Tern splits when `--ssh <host>` is set, or route to T3's RPC-backed Diff Sheet (`Ctrl+D`).
 - **One-off remote URL**:
 
 ```sh
-bun --aot-program-file dist/t3-tern.aot --url https://your-t3-host --token <bearer-token>
+t3-tern --url https://your-t3-host --token <bearer-token>
 ```
 
 ## Native Tern Features & Shortcuts
@@ -77,7 +94,7 @@ bun --aot-program-file dist/t3-tern.aot --url https://your-t3-host --token <bear
 
 - **Rich Tern Surface Protocol elements**:
   - **Native Model & Effort sheet (`Ctrl+M` / `Ctrl+E`)**: Composer-anchored `<picker>` with provider icon rail, GPU-shaded Thinking Effort slider (`←`/`→`), and toggle chips (`Plan`, `Fast`, `Ultracode`, `Ask`/`Auto`/`Full`).
-  - **Composer polish & draft persistence**: Native `editor.ghost` prompt suggestions (`Tab` to accept), atomic `@file` / `$skill` / `/command` chip decorations, prompt history (`↑`/`↓`), draft preservation on RPC failure, persistent per-thread unsent drafts (`~/.cache/t3-tern/drafts.json`), pinned connection/error banners right above the composer, and interactive **Undo** toasts on Settle and Pin.
+  - **Composer polish & draft persistence**: Native `editor.ghost` prompt suggestions (`Tab` to accept), provider brand icons, atomic `@file` / `$skill` / `/command` chip decorations, prompt history (`↑`/`↓`), draft preservation on RPC failure, persistent per-thread unsent drafts (`~/.cache/t3-tern/drafts.json`), pinned connection/error banners right above the composer, and interactive **Undo** toasts on Settle and Pin.
   - **Interactive plan review (`<doc>`)**: Proposed plans render as Tern `<doc>` blocks where you can select text to add margin comments and send them back to the agent alongside **Implement plan**.
   - **Live HTML visuals & MCP Apps (`<web>`)**: `html_render` charts/diagrams and MCP App frames embed live inside the transcript with **Open beside** and **PiP** actions.
   - **Interactive tools & diagnostics**: Structured tool payloads render as expandable `<json>` trees, bash commands carry `lang: "bash"` + live streaming tail preview + start timestamps, `file_change` items and `error` stacktraces include one-click **Ask agent** / **Ask agent to fix** actions, and checkpoints show **Diff** / **Restore** buttons right on the transcript hairline.
@@ -108,38 +125,32 @@ bun --aot-program-file dist/t3-tern.aot --url https://your-t3-host --token <bear
   - `/` / `Esc` — focus / clear search
   - Drag right border (or double-click to reset to `272px`) — resize sidebar width (`200px–480px`, persisted in `tern.kv`)
 
-## Install & Companion Tern Plugin
+See [plugin/README.md](plugin/README.md) for plugin commands, Inbox Zero hotkeys, widgets, and Carly exports.
 
-One-command local install (builds the AOT binary, symlinks `bin/t3-tern` into `~/.local/bin/t3-tern`, and links `./plugin` into Tern):
+## Build from Source & Development
+
+Requires [Bun](https://bun.sh) 1.5+ (`@stencil-hq/tern` is the sole runtime dependency):
 
 ```sh
 bun install
-bun run install:global
+bun run build:standalone  # self-contained native binary -> dist/t3-tern
+bun run install:global    # build, link ~/.local/bin/t3-tern, and link ./plugin
 ```
 
-Or link the plugin alone from the repository root:
+Other build targets and developer checks (`bun fmt` and `bun lint` are built into Bun 1.5):
 
 ```sh
-tern plugin link ./plugin
+bun run build             # compact ~5.8 MB Bun AOT program -> dist/t3-tern.aot
+bun run build:js          # JS bundle fallback -> dist/t3-tern.js
+bun run check             # typecheck (TS + Luau) + lint + test
+bun run fmt               # format src/ and test/
+bun run fmt:check         # verify formatting
 ```
 
-See [plugin/README.md](plugin/README.md) for plugin commands, Inbox Zero hotkeys, widgets, and Carly exports.
-
-## Project Structure
+### Project Structure
 
 - `src/t3/` — Pure-TS WebSocket JSON-RPC client, contracts, reducers, helpers, inbox projection, multi-host discovery/sync, and OS secret store
 - `src/daemon/` — Shared Unix-socket mux daemon (`mux.ts`, `client.ts`, `protocol.ts`), unified multi-host `statusStream.ts`, and debug logger
 - `src/ui/` — Structured Tern Surface Protocol UI (`thread/`, `turn/`, `overlays/`, `composer/`, `tabs/`, `tern/`)
-- `plugin/` — Native Tern companion plugin (`window.luau`, `commands.luau`, `chrome.luau`, `integrations.luau`, `types.luau`, `inbox_panel.luau`, `chrome.css`, `inbox_panel.css`)
-
-## Development
-
-Uses Bun 1.5's built-in bundler, test runner, formatter (`bun fmt`), and linter (`bun lint`):
-
-```sh
-bun install
-bun run build
-bun run check        # typecheck (TS + Luau) + lint + test
-bun run fmt          # format src/ and test/
-bun run fmt:check    # verify formatting
-```
+- `plugin/` — Native Tern companion plugin (`window.luau`, `commands.luau`, `chrome.luau`, `integrations.luau`, `types.luau`, `inbox_panel.luau`, `chrome.css`, `inbox_panel.css`, `icons/`)
+- `.github/workflows/` — CI (`ci.yml`) and multi-platform binary release (`release.yml`) workflows

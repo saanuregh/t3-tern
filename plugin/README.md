@@ -28,13 +28,16 @@ Integrates T3 Code into Tern's native chrome with a **Thread-as-Tabs** workflow,
 
 ## Install / Link
 
-From the repository root:
+The one-line installer downloads the standalone `t3-tern` binary and links this plugin automatically:
 
 ```sh
-bun run install:global
-# or individually:
-bun run build
+curl -fsSL https://raw.githubusercontent.com/saanuregh/t3-tern/main/scripts/install.sh | sh
+```
+
+Or link the plugin manually after installing the `t3-tern` binary (or from a source checkout):
+
+```sh
 tern plugin link ./plugin
 ```
 
-When installed outside the source repo, the plugin resolves `T3_TERN_BIN` or `t3-tern` on `PATH` automatically.
+The plugin resolves `T3_TERN_BIN` → repo `dist/t3-tern` → `~/.local/bin/t3-tern` → `t3-tern` on `PATH` automatically.
