@@ -2,11 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { Node, plain, type JSX } from "@stencil-hq/tern";
 import type { OrchestrationV2ProjectedTurnItem } from "../src/t3/contracts.ts";
 
-import {
-  renderBranchAndPrSheet,
-  renderRemoteFileSheet,
-  renderThreadPicker,
-} from "../src/ui/overlays/modals.tsx";
+import { renderBranchAndPrSheet, renderRemoteFileSheet } from "../src/ui/overlays/modals.tsx";
 import {
   extractMarkdownLocalMedia,
   extractPlanDocItemId,
@@ -122,16 +118,26 @@ describe("renderProjectedTurnItem", () => {
           reason: "Clean build output",
         }),
         makeCallbacks({
+          primaryPendingAskId: "req-1",
           onApprovalDecision: (_id, decision) => decisions.push(decision),
         }),
       ),
     );
     const json = node.toJSON();
-    expect(json.k).toBe("tool");
-    expect(json.p?.status).toBe("ask");
-    expect(json.p?.confirm).toBe("card");
-    expect(node.handlers?.onAction?.allow).toBeDefined();
-    node.handlers?.onAction?.allow?.({} as never);
+    expect(json.k).toBe("card");
+    expect(json.p?.tone).toBe("warn");
+    const serialized = JSON.stringify(json);
+    expect(serialized).toContain("Allow once");
+    expect(serialized).toContain('"keys":["ctrl","1"]');
+    expect(serialized).toContain('"keys":["ctrl","3"]');
+    const col = asNode(node.children[0] ?? null);
+    const btns = asNode(
+      col.children.find(
+        (c) => c !== null && typeof c === "object" && "kind" in c && c.kind === "buttons",
+      ) ?? null,
+    );
+    const allowBtn = asNode(btns.children[0] ?? null);
+    allowBtn.handlers?.onClick?.({} as never);
     expect(decisions).toEqual(["accept"]);
   });
 
@@ -240,8 +246,9 @@ describe("renderProjectedTurnItem", () => {
         ),
       );
       const json = node.toJSON();
-      expect(json.k).toBe("questions");
-      expect(json.p?.variant).toBe("inline");
+      expect(json.k).toBe("col");
+      expect(json.c?.[0]?.k).toBe("questions");
+      expect(json.c?.[0]?.p?.variant).toBe("inline");
     }
 
     const multiNode = asNode(
@@ -268,7 +275,7 @@ describe("renderProjectedTurnItem", () => {
         makeCallbacks(),
       ),
     );
-    expect(multiNode.toJSON().p?.variant).toBe("steps");
+    expect(multiNode.toJSON().c?.[0]?.p?.variant).toBe("steps");
 
     // When deferred to composer dock, transcript omits the pending request
     const deferred = renderProjectedTurnItem(
@@ -303,8 +310,8 @@ describe("renderProjectedTurnItem", () => {
         makeCallbacks(),
       ),
     );
-    expect(node.toJSON().k).toBe("tool");
-    expect(node.toJSON().p?.status).toBe("ask");
+    expect(node.toJSON().k).toBe("card");
+    expect(node.toJSON().p?.tone).toBe("warn");
   });
 
   test("extracts conversation:// and t3:// thread links and attaches tool duration", () => {
@@ -337,6 +344,7 @@ describe("renderProjectedTurnItem", () => {
           secretStatus: "pending",
         }),
         makeCallbacks({
+          primaryPendingAskId: "ti-secret-1",
           secretDrafts: new Map([["ti-secret-1", { __single__: "hunter2" }]]),
         }),
       ),
@@ -344,7 +352,10 @@ describe("renderProjectedTurnItem", () => {
     const sJson = secretNode.toJSON();
     expect(sJson.k).toBe("card");
     expect(sJson.p?.tone).toBe("warn");
-    expect(JSON.stringify(sJson)).toContain('"secret":true');
+    // Secret card must NEVER embed an inline <input> (typing would leak into composer draft)
+    expect(JSON.stringify(sJson)).not.toContain('"k":"input"');
+    expect(JSON.stringify(sJson)).toContain("Enter secret");
+    expect(JSON.stringify(sJson)).toContain('"keys":["ctrl","1"]');
 
     const resolvedSecret = asNode(
       renderProjectedTurnItem(
@@ -555,7 +566,7 @@ describe("renderProjectedTurnItem", () => {
     );
     expect(JSON.stringify(jsonTool.toJSON())).toContain('"k":"json"');
 
-    // 3. Actionable checkpoint <rule variant="pin"> with end buttons
+    // 3. Actionable checkpoint <rule variant="line"> (omits "0 files" & Diff when empty)
     const cpTabs: string[] = [];
     const cpNode = asNode(
       renderProjectedTurnItem(
@@ -569,10 +580,257 @@ describe("renderProjectedTurnItem", () => {
       ),
     );
     const cpJson = JSON.stringify(cpNode.toJSON());
-    expect(cpJson).toContain('"variant":"pin"');
+    expect(cpJson).toContain('"variant":"line"');
+    expect(cpJson).toContain("1 file");
     expect(cpJson).toContain("Diff");
     expect(cpJson).toContain("Restore");
     expect(cpTabs).toEqual([]);
+
+    const emptyCpNode = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "checkpoint",
+          files: [],
+        }),
+        makeCallbacks({
+          onOpenCheckpointDiffs: (tab) => cpTabs.push(tab),
+        }),
+      ),
+    );
+    const emptyCpJson = JSON.stringify(emptyCpNode.toJSON());
+    expect(emptyCpJson).not.toContain("0 files");
+    expect(emptyCpJson).not.toContain("Diff");
+    expect(emptyCpJson).toContain("Restore");
+
+    // 3b. Compaction item: live running spinner tool vs completed token-delta hairline
+    const liveComp = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "compaction",
+          status: "running",
+        }),
+        makeCallbacks(),
+      ),
+    );
+    expect(liveComp.toJSON().k).toBe("tool");
+    expect(liveComp.toJSON().p?.title).toBe("Compacting context…");
+    expect(liveComp.toJSON().p?.status).toBe("running");
+
+    const doneComp = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "compaction",
+          status: "completed",
+          beforeTokenCount: 148_000,
+          afterTokenCount: 34_000,
+        }),
+        makeCallbacks(),
+      ),
+    );
+    const doneCompJson = JSON.stringify(doneComp.toJSON());
+    expect(doneComp.toJSON().k).toBe("rule");
+    expect(doneCompJson).toContain("Context compacted");
+    expect(doneCompJson).toContain("148k → 34k");
+
+    // 3c. /compact & idleCompaction user_message renders as compaction marker & suppresses duplicates
+    const autoComp = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "user_message",
+          messageId: "m_comp",
+          runId: "run_c",
+          text: "/compact",
+          idleCompaction: "beforeCacheExpires",
+        }),
+        makeCallbacks(),
+      ),
+    );
+    expect(autoComp.toJSON().k).toBe("rule");
+    expect(JSON.stringify(autoComp.toJSON())).toContain("Auto-compacted before cache expiry");
+    expect(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "user_message",
+          messageId: "m_comp2",
+          runId: "run_c",
+          text: "/compact",
+        }),
+        makeCallbacks({ compactionRunIds: new Set(["run_c" as never]) }),
+      ),
+    ).toBeNull();
+
+    // 3d. handoff (live + completed), system_notice, interrupt dedupe, and file_read
+    const liveHandoff = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "handoff",
+          status: "running",
+          title: "Recovered context",
+          toModel: "claude-opus-5-5",
+          toProviderInstanceId: "claude_main",
+        }),
+        makeCallbacks(),
+      ),
+    );
+    expect(liveHandoff.toJSON().k).toBe("tool");
+    expect(liveHandoff.toJSON().p?.title).toBe("Recovering context…");
+
+    const noticeNode = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "system_notice",
+          level: "warn",
+          message: "Claude usage limit reached.",
+        }),
+        makeCallbacks(),
+      ),
+    );
+    expect(noticeNode.toJSON().k).toBe("rule");
+    expect(noticeNode.toJSON().p?.icon).toBe("warn");
+    expect(noticeNode.toJSON().p?.variant).toBe("line");
+
+    expect(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "run_interrupt_request",
+          runId: "run_stop",
+          status: "completed",
+          message: "Stopped by user",
+        }),
+        makeCallbacks({ interruptResultRunIds: new Set(["run_stop" as never]) }),
+      ),
+    ).toBeNull();
+
+    const readNode = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "file_read",
+          fileName: "src/cli.tsx",
+          startLine: 1,
+          endLine: 40,
+        }),
+        makeCallbacks(),
+      ),
+    );
+    expect(readNode.toJSON().k).toBe("tool");
+    expect(readNode.toJSON().p?.target).toBe("src/cli.tsx");
+
+    // 3e. Long command with description keeps header single-line and moves script to bash code block
+    const longCmd =
+      "f=/tmp/out.log; for i in $(seq 1 19); do grep -q exit= $f && break; sleep 30; done; cat $f; tail -2 /tmp/ci.log";
+    const longCmdNode = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "command_execution",
+          status: "running",
+          description: "Wait for the 26.11 local run to finish",
+          input: longCmd,
+        }),
+        makeCallbacks(),
+      ),
+    );
+    const longCmdJson = longCmdNode.toJSON();
+    expect(longCmdJson.p?.title).toBe("Wait for the 26.11 local run to finish");
+    expect(longCmdJson.p?.target).toBeUndefined();
+    expect(longCmdJson.p?.collapsed).toBe(true);
+    expect(JSON.stringify(longCmdJson)).toContain('"lang":"bash"');
+    expect(JSON.stringify(longCmdJson)).toContain("for i in $(seq 1 19)");
+
+    // 3f. Dynamic bash tool + multiline web_search + approval_request + notification keep headers single-line
+    const dynBash = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "dynamic_tool",
+          toolName: "run_command",
+          input: {
+            toolSummary: "Verify flake checks",
+            CommandLine: longCmd,
+          },
+        }),
+        makeCallbacks(),
+      ),
+    );
+    expect(dynBash.toJSON().p?.title).toBe("Verify flake checks");
+    expect(dynBash.toJSON().p?.target).toBeUndefined();
+    expect(JSON.stringify(dynBash.toJSON())).toContain('"lang":"bash"');
+
+    const webNode = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "web_search",
+          query: "first line\nsecond line very long query ".repeat(4),
+          results: [{ title: "Tern docs", url: "https://docs.stencil.so" }],
+        }),
+        makeCallbacks(),
+      ),
+    );
+    expect(String(webNode.toJSON().p?.target ?? "")).not.toContain("\n");
+    expect(String(webNode.toJSON().p?.target ?? "").length).toBeLessThanOrEqual(76);
+    expect(JSON.stringify(webNode.toJSON())).toContain("Tern docs");
+
+    // 3g. Deferred work fold, home-widget, and scheduled/cross-thread user_message attribution
+    let expandedCursor = "";
+    const foldNode = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "command_execution",
+          deferredWork: { cursor: "cur_9", itemCount: 6, deferredTurn: false },
+        }),
+        makeCallbacks({
+          onExpandDeferredWork: (c) => {
+            expandedCursor = c;
+          },
+        }),
+      ),
+    );
+    expect(foldNode.toJSON().k).toBe("rule");
+    expect(JSON.stringify(foldNode.toJSON())).toContain("6 folded steps");
+    expect(JSON.stringify(foldNode.toJSON())).toContain("Expand");
+    expect(expandedCursor).toBe("");
+
+    const hwNode = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "dynamic_tool",
+          toolName: "mcp__t3-code__t3_widget_set",
+          input: { title: "Deploy status", summary: "v2.4 live on prod" },
+          output: { structuredContent: { homeWidgetId: "deploy-status" } },
+        }),
+        makeCallbacks(),
+      ),
+    );
+    expect(hwNode.toJSON().k).toBe("card");
+    expect(JSON.stringify(hwNode.toJSON())).toContain("Deploy status");
+    expect(JSON.stringify(hwNode.toJSON())).toContain("deploy-status");
+
+    const schedNode = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "user_message",
+          messageId: "m_sched",
+          scheduledTaskId: "task_1",
+          text: "[Triggered by schedule task: Nightly audit]\n\nRun checks now.",
+        }),
+        makeCallbacks(),
+      ),
+    );
+    const schedJson = JSON.stringify(schedNode.toJSON());
+    expect(schedJson).toContain("Scheduled task");
+    expect(schedJson).toContain("Nightly audit");
+    expect(schedJson).not.toContain("[Triggered by schedule task:");
+
+    const senderNode = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "user_message",
+          messageId: "m_sender",
+          senderThreadId: "th_parent",
+          text: "Follow up on PR",
+        }),
+        makeCallbacks({ onOpenThreadLink: () => {} }),
+      ),
+    );
+    expect(JSON.stringify(senderNode.toJSON())).toContain("Open sender");
 
     // 4. Stacktrace parsing for JS/TS, Python, and Rust + error/command rendering
     const jsTrace = parseStacktrace(
@@ -681,55 +939,6 @@ describe("renderProjectedTurnItem", () => {
       ),
     );
     expect(remoteEdit.toJSON().p?.href).toBeUndefined();
-
-    // Thread picker surfaces server-side message matches and older-settled pagination button
-    const picker = asNode(
-      renderThreadPicker({
-        environmentLabel: "rk-sr-p16v",
-        allThreads: [],
-        serverThreads: [
-          {
-            id: "t-old-1",
-            title: "Deploy pipeline",
-            projectId: "p1",
-            modelSelection: { instanceId: "claude-1", model: "claude-opus-4-6" },
-            runtimeMode: "auto-accept-edits",
-            interactionMode: "default",
-            status: "idle",
-            updatedAt: "2026-12-01T00:00:00.000Z",
-            settledAt: "2026-12-01T00:00:00.000Z",
-            pendingRuntimeRequest: null,
-          } as never,
-        ],
-        serverMatches: [
-          {
-            threadId: "t-old-1" as never,
-            projectId: "p1" as never,
-            source: "message" as never,
-            snippet: "Configured KeepassXC D-Bus secret store",
-            messageCreatedAt: null,
-            score: 1,
-          } as never,
-        ],
-        projectsById: new Map([["p1", "infra"]]),
-        query: "keepass",
-        tab: "all",
-        selectedId: "t-old-1",
-        activeThreadId: null,
-        loading: false,
-        hasMoreSettled: true,
-        onLoadOlderSettled: () => {},
-        onSelect: () => {},
-        onActivate: () => {},
-        onTab: () => {},
-        onClear: () => {},
-        onNewThread: () => {},
-        onClose: () => {},
-      }),
-    );
-    const pickerStr = JSON.stringify(picker.toJSON());
-    expect(pickerStr).toContain("Configured KeepassXC D-Bus secret store");
-    expect(pickerStr).toContain("Load older settled");
 
     // Zero-SSH remote file viewer sheet & Git branch/PR sheet render valid TSP trees
     const fileSheet = asNode(

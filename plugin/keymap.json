@@ -1,0 +1,521 @@
+{
+  "version": 1,
+  "defaultLeader": "alt+space",
+  "leaderPresets": [
+    {
+      "chord": "alt+space",
+      "label": "Alt+Space",
+      "detail": "Thumb-friendly default (free in all Tern presets; on GNOME/KDE/Windows use Alt+; if OS claims Alt+Space)"
+    },
+    {
+      "chord": "alt+;",
+      "label": "Alt+;",
+      "detail": "Home-row leader (safe on GNOME, KDE, Windows, and all Tern presets)"
+    },
+    {
+      "chord": "alt+x",
+      "label": "Alt+X",
+      "detail": "Emacs-style command leader (free across all Tern presets)"
+    }
+  ],
+  "commands": [
+    {
+      "id": "leader_menu",
+      "title": "T3 Code Leader Menu (Which-Key)",
+      "description": "Open the interactive Which-Key leader overlay showing grouped single-key T3 commands and live 1–9 thread jumps",
+      "icon": "sparkle",
+      "group": "T3 Code",
+      "isLeaderTrigger": true,
+      "category": "Find"
+    },
+    {
+      "id": "quick_switch",
+      "title": "T3 Hub: Threads & Commands…",
+      "description": "Search every T3 Code thread (including settled) and every T3 command with its live shortcut",
+      "icon": "sparkle",
+      "group": "T3 Code",
+      "direct": ["alt>alt"],
+      "leader": "space",
+      "leaderRepeat": true,
+      "category": "Find"
+    },
+    {
+      "id": "hub_commands",
+      "title": "T3 Keybinds & Commands…",
+      "description": "Open the T3 Hub with commands and live keybinds listed first",
+      "icon": "list",
+      "group": "T3 Code",
+      "leader": "?",
+      "category": "Find"
+    },
+    {
+      "id": "next_waiting_thread",
+      "title": "Jump to Next Thread Needing You",
+      "description": "Inbox Zero triage: jump to the next approval, unread Done thread, workflow question, or Inbox item",
+      "icon": "bell",
+      "group": "T3 Code",
+      "direct": ["alt+j"],
+      "category": "Navigate"
+    },
+    {
+      "id": "prev_thread",
+      "title": "Previous T3 Thread",
+      "description": "Jump to the previous visible thread in the T3 Code sidebar",
+      "icon": "arrow-up",
+      "group": "T3 Code",
+      "direct": ["alt+["],
+      "category": "Navigate"
+    },
+    {
+      "id": "next_thread",
+      "title": "Next T3 Thread",
+      "description": "Jump to the next visible thread in the T3 Code sidebar",
+      "icon": "arrow-down",
+      "group": "T3 Code",
+      "direct": ["alt+]"],
+      "category": "Navigate"
+    },
+    {
+      "id": "recent_prev_thread",
+      "title": "Previous Recent T3 Thread",
+      "description": "Go back to the previously visited T3 Code thread",
+      "icon": "arrow-left",
+      "group": "T3 Code",
+      "direct": ["alt+-"],
+      "category": "Navigate"
+    },
+    {
+      "id": "recent_next_thread",
+      "title": "Next Recent T3 Thread",
+      "description": "Go forward to the next visited T3 Code thread",
+      "icon": "arrow-right",
+      "group": "T3 Code",
+      "direct": ["alt+="],
+      "category": "Navigate"
+    },
+    {
+      "id": "jump_thread_1",
+      "title": "Jump to T3 Thread 1",
+      "description": "Focus or open the #1 visible thread in the T3 Code sidebar",
+      "icon": "sparkle",
+      "group": "T3 Code",
+      "leader": "digit_1",
+      "category": "Find"
+    },
+    {
+      "id": "jump_thread_2",
+      "title": "Jump to T3 Thread 2",
+      "description": "Focus or open the #2 visible thread in the T3 Code sidebar",
+      "icon": "sparkle",
+      "group": "T3 Code",
+      "leader": "digit_2",
+      "category": "Find"
+    },
+    {
+      "id": "jump_thread_3",
+      "title": "Jump to T3 Thread 3",
+      "description": "Focus or open the #3 visible thread in the T3 Code sidebar",
+      "icon": "sparkle",
+      "group": "T3 Code",
+      "leader": "digit_3",
+      "category": "Find"
+    },
+    {
+      "id": "jump_thread_4",
+      "title": "Jump to T3 Thread 4",
+      "description": "Focus or open the #4 visible thread in the T3 Code sidebar",
+      "icon": "sparkle",
+      "group": "T3 Code",
+      "leader": "digit_4",
+      "category": "Find"
+    },
+    {
+      "id": "jump_thread_5",
+      "title": "Jump to T3 Thread 5",
+      "description": "Focus or open the #5 visible thread in the T3 Code sidebar",
+      "icon": "sparkle",
+      "group": "T3 Code",
+      "leader": "digit_5",
+      "category": "Find"
+    },
+    {
+      "id": "jump_thread_6",
+      "title": "Jump to T3 Thread 6",
+      "description": "Focus or open the #6 visible thread in the T3 Code sidebar",
+      "icon": "sparkle",
+      "group": "T3 Code",
+      "leader": "digit_6",
+      "category": "Find"
+    },
+    {
+      "id": "jump_thread_7",
+      "title": "Jump to T3 Thread 7",
+      "description": "Focus or open the #7 visible thread in the T3 Code sidebar",
+      "icon": "sparkle",
+      "group": "T3 Code",
+      "leader": "digit_7",
+      "category": "Find"
+    },
+    {
+      "id": "jump_thread_8",
+      "title": "Jump to T3 Thread 8",
+      "description": "Focus or open the #8 visible thread in the T3 Code sidebar",
+      "icon": "sparkle",
+      "group": "T3 Code",
+      "leader": "digit_8",
+      "category": "Find"
+    },
+    {
+      "id": "jump_thread_9",
+      "title": "Jump to T3 Thread 9",
+      "description": "Focus or open the #9 visible thread in the T3 Code sidebar",
+      "icon": "sparkle",
+      "group": "T3 Code",
+      "leader": "digit_9",
+      "category": "Find"
+    },
+    {
+      "id": "new_thread_tab",
+      "title": "Open Thread Picker Tab",
+      "description": "Open a new Tern tab with the T3 Code thread picker",
+      "icon": "sparkle",
+      "group": "T3 Code",
+      "leader": "tab",
+      "category": "Find"
+    },
+    {
+      "id": "approve_pending",
+      "title": "Answer Pending T3 Request…",
+      "description": "Inspect and approve/deny pending T3 requests (request-id verified) or jump to waiting questions/plans",
+      "icon": "check",
+      "group": "T3 Code",
+      "leader": "a",
+      "category": "Triage"
+    },
+    {
+      "id": "settle_and_next",
+      "title": "Settle Active Thread & Jump to Next",
+      "description": "Inbox Zero triage: settle the active thread and jump to the next waiting or Inbox thread",
+      "icon": "check",
+      "group": "T3 Code",
+      "leader": "d",
+      "category": "Triage"
+    },
+    {
+      "id": "settle_thread",
+      "title": "Settle / Unsettle Active T3 Thread",
+      "description": "Toggle settled state on the active T3 Code thread",
+      "icon": "check",
+      "group": "T3 Code",
+      "leader": "s",
+      "category": "Triage"
+    },
+    {
+      "id": "snooze_thread",
+      "title": "Snooze / Unsnooze Active T3 Thread…",
+      "description": "Snooze the active thread (1h, tomorrow, forever) or unsnooze it",
+      "icon": "timer",
+      "group": "T3 Code",
+      "leader": "z",
+      "category": "Triage"
+    },
+    {
+      "id": "pin_thread",
+      "title": "Pin / Unpin Active T3 Thread",
+      "description": "Toggle pin state on the active T3 Code thread",
+      "icon": "pin",
+      "group": "T3 Code",
+      "leader": "p",
+      "category": "Triage"
+    },
+    {
+      "id": "toggle_read_thread",
+      "title": "Toggle Read / Unread on Active T3 Thread",
+      "description": "Mark the active T3 Code thread unread or read",
+      "icon": "inbox",
+      "group": "T3 Code",
+      "leader": "u",
+      "category": "Triage"
+    },
+    {
+      "id": "triage_inbox",
+      "title": "Triage Inbox Threads…",
+      "description": "Pick any thread and apply a triage action in a continuous loop until Esc",
+      "icon": "inbox",
+      "group": "T3 Code",
+      "leader": "i",
+      "category": "Triage"
+    },
+    {
+      "id": "undo_triage",
+      "title": "Undo Last T3 Triage Action",
+      "description": "Reverse the most recent settle, snooze, pin, or unread action across tabs and plugin",
+      "icon": "repeat",
+      "group": "T3 Code",
+      "leader": "backspace",
+      "category": "Triage"
+    },
+    {
+      "id": "new_thread",
+      "title": "New T3 Code Draft Thread…",
+      "description": "Pick a project and open a new T3 Code draft thread tab",
+      "icon": "pen",
+      "group": "T3 Code",
+      "leader": "n",
+      "category": "Thread"
+    },
+    {
+      "id": "thread_pane",
+      "title": "Open Thread in Split",
+      "description": "Open a T3 Code thread beside the current pane",
+      "icon": "message",
+      "group": "T3 Code",
+      "leader": "o",
+      "category": "Thread"
+    },
+    {
+      "id": "rename_thread",
+      "title": "Rename Active T3 Thread…",
+      "description": "Rename the active T3 Code thread inline",
+      "icon": "pen",
+      "group": "T3 Code",
+      "leader": "r",
+      "category": "Thread"
+    },
+    {
+      "id": "fork_thread",
+      "title": "Fork Active T3 Thread",
+      "description": "Create a forked branch of the active T3 Code thread",
+      "icon": "branch",
+      "group": "T3 Code",
+      "leader": "f",
+      "category": "Thread"
+    },
+    {
+      "id": "stop_thread",
+      "title": "Stop Active T3 Run",
+      "description": "Stop the running turn on the active T3 Code thread (confirms if unfocused)",
+      "icon": "x",
+      "group": "T3 Code",
+      "leader": "x",
+      "category": "Thread"
+    },
+    {
+      "id": "archive_thread",
+      "title": "Archive Active T3 Thread…",
+      "description": "Archive the active T3 Code thread after confirmation",
+      "icon": "inbox",
+      "group": "T3 Code",
+      "leader": "shift+a",
+      "category": "Thread"
+    },
+    {
+      "id": "open_workflows",
+      "title": "Open Workflows Tab",
+      "description": "Open or focus the T3 Code Workflows tab (questions, runs, definitions)",
+      "icon": "list",
+      "group": "T3 Code",
+      "leader": "w",
+      "category": "Views"
+    },
+    {
+      "id": "open_limits",
+      "title": "Open Limits & Usage Tab",
+      "description": "Open or focus the T3 Code Limits & Usage tab (rate limits and spend)",
+      "icon": "chart",
+      "group": "T3 Code",
+      "leader": "l",
+      "category": "Views"
+    },
+    {
+      "id": "git_block",
+      "title": "Open Git Block for Active Thread",
+      "description": "Open Tern's native Git block beside the focused thread",
+      "icon": "branch",
+      "group": "T3 Code",
+      "leader": "g",
+      "category": "Views"
+    },
+    {
+      "id": "review_changes",
+      "title": "Review Active Thread Changes",
+      "description": "Open Tern's native Review Changes diff overlay for the focused checkout",
+      "icon": "diff",
+      "group": "T3 Code",
+      "leader": "v",
+      "category": "Views"
+    },
+    {
+      "id": "open_worktree_shell",
+      "title": "Open Active Thread Worktree Shell",
+      "description": "Split a native Tern shell in the active T3 Code thread's worktree",
+      "icon": "terminal",
+      "group": "T3 Code",
+      "leader": "t",
+      "category": "Views"
+    },
+    {
+      "id": "board_block",
+      "title": "Open Project Board (TODO.md)",
+      "description": "Open Tern's native Kanban Board block for the active checkout",
+      "icon": "kanban",
+      "group": "T3 Code",
+      "leader": "k",
+      "category": "Views"
+    },
+    {
+      "id": "send_context",
+      "title": "Send Context from Focused Pane to T3 Thread",
+      "description": "Smart send: forwards active selection, else terminal output, browser snapshot, or notebook cell",
+      "icon": "send",
+      "group": "T3 Code",
+      "leader": "c",
+      "category": "Send"
+    },
+    {
+      "id": "pick_browser_element_to_thread",
+      "title": "Pick Browser Element for Active T3 Thread",
+      "description": "Click an element in Tern Browser and send its selector and text to T3 Code",
+      "icon": "globe",
+      "group": "T3 Code",
+      "leader": "e",
+      "category": "Send"
+    },
+    {
+      "id": "toggle_sidebar_panel",
+      "title": "Toggle T3 Code Sidebar",
+      "description": "Collapse or expand the persistent T3 Code Inbox sidebar",
+      "icon": "sidebar",
+      "group": "T3 Code",
+      "leader": "b",
+      "category": "Layout"
+    },
+    {
+      "id": "narrow_sidebar",
+      "title": "Narrow T3 Code Sidebar",
+      "description": "Decrease the persistent T3 Code sidebar width by 24px",
+      "icon": "sidebar",
+      "group": "T3 Code",
+      "leader": "[",
+      "category": "Layout"
+    },
+    {
+      "id": "widen_sidebar",
+      "title": "Widen T3 Code Sidebar",
+      "description": "Increase the persistent T3 Code sidebar width by 24px",
+      "icon": "sidebar",
+      "group": "T3 Code",
+      "leader": "]",
+      "category": "Layout"
+    },
+    {
+      "id": "reset_sidebar_width",
+      "title": "Reset T3 Code Sidebar Width",
+      "description": "Reset the persistent T3 Code sidebar width to 272px",
+      "icon": "sidebar",
+      "group": "T3 Code",
+      "leader": "=",
+      "category": "Layout"
+    },
+    {
+      "id": "float_thread",
+      "title": "Float / Dock Active T3 Thread",
+      "description": "Toggle PiP floating overlay for the focused T3 Code thread pane",
+      "icon": "sidebar",
+      "group": "T3 Code",
+      "leader": "m",
+      "category": "Layout"
+    },
+    {
+      "id": "park_settled_tabs",
+      "title": "Park Settled T3 Code Tabs",
+      "description": "Park open tabs whose T3 Code thread is settled into Tern's session deck",
+      "icon": "inbox",
+      "group": "T3 Code",
+      "leader": "q",
+      "category": "Layout"
+    },
+    {
+      "id": "connect_host",
+      "title": "Connect Remote T3 Code Host…",
+      "description": "Pair and connect a remote T3 Code server by URL and pairing code or bearer token",
+      "icon": "server",
+      "group": "T3 Code",
+      "leader": "h",
+      "category": "Setup"
+    },
+    {
+      "id": "change_leader",
+      "title": "Change T3 Leader Key…",
+      "description": "Switch the global T3 Code leader prefix (pre-checked against Tern's active keymap)",
+      "icon": "sliders",
+      "group": "T3 Code",
+      "leader": ",",
+      "category": "Setup"
+    },
+    {
+      "id": "check_keybinds",
+      "title": "Check T3 Keybinds",
+      "description": "Compare T3 Code's registered shortcuts against Tern's live keymap for conflicts",
+      "icon": "check",
+      "group": "T3 Code",
+      "category": "Setup"
+    },
+    {
+      "id": "sync_peers",
+      "title": "Sync Linked Peer Environments",
+      "description": "Auto-pair all reachable peer-linked T3 Code machines from your local server",
+      "icon": "repeat",
+      "group": "T3 Code",
+      "category": "Setup"
+    },
+    {
+      "id": "send_last_command",
+      "title": "Send Last Terminal Output to T3 Thread",
+      "description": "Forward the focused terminal pane's recent command and output to the active T3 thread",
+      "icon": "terminal",
+      "group": "T3 Code",
+      "category": "Send"
+    },
+    {
+      "id": "send_selection",
+      "title": "Send Selection to Active T3 Thread",
+      "description": "Forward the current Tern editor/diff selection to your active T3 Code thread",
+      "icon": "send",
+      "group": "T3 Code",
+      "category": "Send"
+    },
+    {
+      "id": "send_browser_to_thread",
+      "title": "Send Browser Snapshot to Active T3 Thread",
+      "description": "Capture the active Tern Browser page URL and DOM snapshot and send to T3 Code",
+      "icon": "globe",
+      "group": "T3 Code",
+      "category": "Send"
+    },
+    {
+      "id": "send_notebook_to_thread",
+      "title": "Send Notebook Cell / Error to Active T3 Thread",
+      "description": "Read cells and error tracebacks from the focused Tern Notebook and send to T3 Code",
+      "icon": "terminal",
+      "group": "T3 Code",
+      "category": "Send"
+    },
+    {
+      "id": "board_card_to_thread",
+      "title": "Start T3 Thread from Board Card…",
+      "description": "Pick a card from a Tern Markdown task board and launch a T3 worktree thread",
+      "icon": "check",
+      "group": "T3 Code",
+      "category": "Thread"
+    },
+    {
+      "id": "canvas_block",
+      "title": "Open Whiteboard Canvas Beside Thread",
+      "description": "Open Tern's native Canvas block beside the focused thread",
+      "icon": "canvas",
+      "group": "T3 Code",
+      "category": "Views"
+    }
+  ]
+}

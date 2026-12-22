@@ -1177,6 +1177,61 @@ export function applyThreadHistoryPage(
   return prependThreadHistory(state, page, page.hasMoreHistory ? page.nextCursor : null);
 }
 
+/**
+ * Expands a single deferred-work fold (`item.deferredWork.cursor === cursor`) by splicing the
+ * fetched items into `visibleTurnItems` in ordinal order and dropping/clearing the fold marker.
+ */
+export function mergeDeferredHistoryPage(
+  state: ThreadStreamState,
+  cursor: string,
+  page: OrchestrationV2ThreadHistoryPage,
+): ThreadStreamState {
+  if (state.projection === null) return state;
+  const proj = state.projection;
+  const incomingById = new Map(page.items.map((r) => [r.sourceItemId, r]));
+  const kept: OrchestrationV2ProjectedTurnItem[] = [];
+  const seenIds = new Set<string>();
+
+  for (const row of proj.visibleTurnItems) {
+    if (row.item.deferredWork?.cursor === cursor) {
+      const replacement = incomingById.get(row.sourceItemId);
+      if (replacement) {
+        kept.push(replacement);
+        seenIds.add(replacement.sourceItemId);
+        incomingById.delete(row.sourceItemId);
+      } else {
+        // Clear deferredWork marker on the anchor row if the server returned sibling items instead
+        const { deferredWork: _dw, ...restItem } = row.item;
+        kept.push({ ...row, item: restItem as OrchestrationV2TurnItem });
+        seenIds.add(row.sourceItemId);
+      }
+      continue;
+    }
+    kept.push(row);
+    seenIds.add(row.sourceItemId);
+  }
+
+  for (const row of incomingById.values()) {
+    if (!seenIds.has(row.sourceItemId)) {
+      kept.push(row);
+      seenIds.add(row.sourceItemId);
+    }
+  }
+
+  kept.sort((a, b) => a.item.ordinal - b.item.ordinal || a.position - b.position);
+  const newItems = page.items.map((r) => r.item);
+  return {
+    ...state,
+    projection: {
+      ...proj,
+      visibleTurnItems: renumberVisibleItems(kept),
+      turnItems: prependUnique(proj.turnItems, newItems),
+      subagents: prependUnique(proj.subagents, page.subagents),
+      messages: prependUnique(proj.messages, page.messages),
+    },
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Workflow runs reducer
 // ---------------------------------------------------------------------------

@@ -2,6 +2,7 @@ import { node, type Json, type JSX } from "@stencil-hq/tern";
 import type { OrchestrationV2TurnItem, ThreadId } from "../../t3/contracts.ts";
 import {
   compactDynamicToolOutput,
+  homeWidgetFromToolItem,
   HTML_RENDER_COLUMN_WIDTH,
   htmlRenderFrameHeight,
   htmlRenderFromToolItem,
@@ -16,6 +17,7 @@ import type { TurnItemRenderCallbacks } from "./renderTurnItem.tsx";
 import { toFileHref } from "../tern/ternBlocks.ts";
 import { withTspProps } from "../tern/tspProps.ts";
 import {
+  compactSingleLineTarget,
   inferDynamicToolDisplay,
   isMediaFilePath,
   renderInteractiveImage,
@@ -205,7 +207,31 @@ export function renderDynamicToolItem(
     );
   }
 
-  // 4. `preview_recording_stop` browser recordings
+  // 4. `t3_widget_set` Home Screen widgets
+  const homeWidget = homeWidgetFromToolItem(item);
+  if (homeWidget) {
+    return (
+      <card
+        key={key}
+        head={homeWidget.title ?? "Home widget"}
+        meta={homeWidget.kind ?? homeWidget.id}
+        icon="box"
+        tone="neutral"
+      >
+        <row key="hw_row" gap="sm" align="center">
+          <text key="hw_txt" tone="muted">
+            {homeWidget.summary ?? `Updated Home Screen widget (${homeWidget.id})`}
+          </text>
+          <spacer key="hw_sp" grow={1} />
+          <badge key="hw_id" tone="accent">
+            {homeWidget.id}
+          </badge>
+        </row>
+      </card>
+    );
+  }
+
+  // 5. `preview_recording_stop` browser recordings
   const recordingId = previewRecordingIdFromToolItem(item);
   if (recordingId) {
     const recUrl = cb.assetUrls?.get(`rec:${recordingId}`);
@@ -274,7 +300,12 @@ export function renderDynamicToolItem(
 
   const toolTitle = friendly ? friendly.title : display.title;
   const toolName = friendly ? friendly.name : display.name;
-  const toolTarget = friendly && compact?.thread?.title ? compact.thread.title : display.target;
+  const rawTarget = friendly && compact?.thread?.title ? compact.thread.title : display.target;
+  const toolTarget =
+    display.targetKind === "path" ? rawTarget : compactSingleLineTarget(rawTarget, 72);
+  const showCmdInBody = Boolean(
+    display.rawCommand && display.rawCommand !== toolTarget && display.rawCommand.length > 0,
+  );
 
   return (
     <tool
@@ -333,6 +364,7 @@ export function renderDynamicToolItem(
                 cb.onOpenFile?.(filePath, { line: display.startLine, placement: "beside" }),
               "open-file-tab": () =>
                 cb.onOpenFile?.(filePath, { line: display.startLine, placement: "tab" }),
+              ...(cb.onCopyText ? { copy: () => cb.onCopyText?.(filePath) } : {}),
             }
           : linkedThreadId
             ? {
@@ -341,6 +373,7 @@ export function renderDynamicToolItem(
             : canOpenUrl && display.url
               ? {
                   "open-url": () => cb.onOpenUrl?.(display.url!),
+                  ...(cb.onCopyText ? { copy: () => cb.onCopyText?.(display.url!) } : {}),
                 }
               : undefined
       }
@@ -361,7 +394,13 @@ export function renderDynamicToolItem(
         <media key="media" path={filePath} />
       ) : (
         <>
-          {cb.supportsJsonNode !== false && ctx.isInteractiveJsonValue(item.input) ? (
+          {showCmdInBody ? (
+            <code key="cmd" lang="bash">
+              {display.rawCommand!.length > 4000
+                ? `${display.rawCommand!.slice(0, 4000)}…`
+                : display.rawCommand!}
+            </code>
+          ) : cb.supportsJsonNode !== false && ctx.isInteractiveJsonValue(item.input) ? (
             <json key="in" value={item.input} open={1} />
           ) : inputStr.length > 0 ? (
             <code key="in" lang="json">

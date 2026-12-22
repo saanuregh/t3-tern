@@ -2,6 +2,8 @@
 
 Native [Tern](https://github.com/stencil-hq/tern) UI (via the Tern Surface Protocol, `@stencil-hq/tern`, and companion Luau plugin) for the [T3 Code](https://github.com/pingdotgg/t3code) server, shipped as a standalone native `t3-tern` binary with no runtime dependencies.
 
+> **Compatibility**: Targets **T3 Code `0.1.17`** (Orchestration Protocol v2) and **Tern `1.0+`** (`@stencil-hq/tern ^0.2.0`; [Tern docs](https://docs.stencil.so/tern/)).
+
 ![t3-tern inside Tern with the persistent T3 Code Inbox sidebar, active thread transcript, checkpoint actions, and composer](docs/screenshot.png)
 
 ## Install
@@ -28,11 +30,11 @@ t3-tern check
 
 ## Thread-as-Tabs Workflow
 
-- **Persistent T3 Code Inbox sidebar**: Mounted directly into Tern's native left sidebar (drag the right edge `200px–480px` with double-click reset, toggle **Group by project**, swipe cards left/right to settle or pin, or collapse to a single top-left button via click or `Alt+Shift+B`), keeping Tern's horizontal tabs on top and aligning with Tern's Files pane at any UI zoom.
-- **One Tern tab per thread**: Clicking a thread in the sidebar focuses its existing Tern tab (never duplicating it) or opens a dedicated pinned `omp.session` tab for it. Switching top tabs syncs the sidebar selection and marks visited threads read automatically.
-- **T3-style Draft Threads**: Pressing `Alt+Shift+N`, `Ctrl+N`, or the sidebar **New** button picks a project and immediately opens a Draft Thread tab (`t3-tern new`) with the real composer (model, thinking effort, Local checkout vs New worktree via `Ctrl+W`, attachments). No thread is created on the server until you send the first message.
-- **Inbox Zero Triage & Direct Jump**: Sidebar rows show `1`–`9` badges (`Alt+Shift+1..9`) and unsent-draft indicators (`pen`), `Alt+[` / `Alt+]` step threads, `Alt+-` / `Alt+=` walk recent thread history, `Alt+Shift+J` jumps to the next waiting/unread thread, `Alt+Shift+D` settles & jumps immediately, and `Alt+Shift+A` approves or denies pending T3 requests from any Tern tab.
-- **Workflows & Limits tabs (multi-host)**: Dedicated native Tern screens aggregating questions/runs (`t3-tern workflows` — supports `1..9` choices, custom free-text answers, and `Enter` to jump to the agent thread) and live provider rate-limit meters, pace ticks, ticking reset countdowns, per-host spend breakdown, and daily spend charts (`t3-tern limits`) across all connected hosts (press `h` to filter by host).
+- **Persistent T3 Code Inbox sidebar**: Mounted directly into Tern's native left sidebar (drag the right edge `200px–480px` with double-click reset, toggle **Group by project**, swipe cards left/right to settle or pin, or collapse to a single top-left button via click or `Alt+Space B`), keeping Tern's horizontal tabs on top and aligning with Tern's Files pane at any UI zoom. You never need to click or focus the sidebar from the keyboard — `Alt Alt` opens the unified T3 Hub from anywhere.
+- **One Tern tab per thread**: Clicking a thread in the sidebar (or picking it in `Alt Alt`) focuses its existing Tern tab (never duplicating it) or opens a dedicated pinned `omp.session` tab for it. Switching top tabs syncs the sidebar selection and marks visited threads read automatically.
+- **T3-style Draft Threads**: Pressing `Alt+Space N`, `Ctrl+N`, or the sidebar **New** button picks a project and immediately opens a Draft Thread tab (`t3-tern new`) with the real composer (model, thinking effort, Local checkout vs New worktree via `Alt+W`, attachments via `Alt+A`). No thread is created on the server until you send the first message.
+- **Keyboard-First Inbox Zero & Direct Jump**: `Alt Alt` opens the unified T3 Hub (Needs you → Recent → Inbox → Working → Commands with live shortcuts → Snoozed → Settled); `Alt+J` jumps to the next thread needing you; `Alt+[` / `Alt+]` step threads in exact sidebar order; `Alt+-` / `Alt+=` walk recent history; `Alt+Space 1–9` jumps to sidebar badges `1`–`9`; `Alt+Space D` settles & jumps; `Alt+Space A` inspects & approves/denies pending requests (request-id verified) from any tab; `Alt+Space Backspace` undoes the last triage action across tabs and plugin. *(On GNOME, KDE, or Windows where the OS claims `Alt+Space`, run `Alt Alt` → **Change T3 Leader Key…** or `Alt+Space ,` to switch to `Alt+;` or `Alt+X` live.)*
+- **Workflows & Limits tabs (multi-host)**: Dedicated native Tern screens aggregating questions/runs (`t3-tern workflows` — supports `1..9` / `Ctrl+1..9` choices, `/` custom answer, `j`/`k`, `p` resume, `x` cancel, and `Enter` to jump to the agent thread) and live provider rate-limit meters, pace ticks, ticking reset countdowns, per-host spend breakdown, and daily spend charts (`t3-tern limits`) across all connected hosts (`h` cycles host).
 
 ## CLI Usage
 
@@ -46,9 +48,10 @@ t3-tern thread <thread-id|latest> [--pinned]
 # Open a Draft Thread tab (no server thread created until first message)
 t3-tern new [--project <id>] [--worktree|--local] [--branch <name>] [--pinned]
 
-# Dedicated Workflows and Limits & Usage tabs
+# Dedicated Workflows, Limits & Usage tabs, and live shortcut cheat sheet
 t3-tern workflows
 t3-tern limits
+t3-tern keys
 
 # Native Tern flow table of threads & health diagnostics
 t3-tern ls [--all]
@@ -93,39 +96,38 @@ t3-tern --url https://your-t3-host --token <bearer-token>
 ![Composer-anchored Model & Effort sheet with provider icon rail, GPU-shaded Thinking slider, and permission/mode strip](docs/screenshot-model-picker.png)
 
 - **Rich Tern Surface Protocol elements**:
-  - **Native Model & Effort sheet (`Ctrl+M` / `Ctrl+E`)**: Composer-anchored `<picker>` with provider icon rail, GPU-shaded Thinking Effort slider (`←`/`→`), and toggle chips (`Plan`, `Fast`, `Ultracode`, `Ask`/`Auto`/`Full`).
-  - **Composer polish & draft persistence**: Native `editor.ghost` prompt suggestions (`Tab` to accept), provider brand icons, atomic `@file` / `$skill` / `/command` chip decorations, prompt history (`↑`/`↓`), draft preservation on RPC failure, persistent per-thread unsent drafts (`~/.cache/t3-tern/drafts.json`), pinned connection/error banners right above the composer, and interactive **Undo** toasts on Settle and Pin.
-  - **Interactive plan review (`<doc>`)**: Proposed plans render as Tern `<doc>` blocks where you can select text to add margin comments and send them back to the agent alongside **Implement plan**.
+  - **Native Model & Effort sheet (`Ctrl+M`)**: Composer-anchored `<picker>` with provider icon rail, GPU-shaded Thinking Effort slider (`←`/`→`), and toggle chips (`Plan`, `Fast`, `Ultracode`, `Ask`/`Auto`/`Full`).
+  - **Composer polish & draft persistence**: Native `editor.ghost` prompt suggestions (`Tab` to accept), provider brand icons, atomic `@file` / `$skill` / `/command` chip decorations, full readline editing (`Ctrl+A`/`E`/`U`/`W`/`Z`, `Ctrl+←/→`, `Alt+B`/`F`/`D`), prompt history (`↑`/`↓`), draft preservation on RPC failure, persistent per-thread unsent drafts (`~/.cache/t3-tern/drafts.json`), pinned connection/error banners right above the composer, and interactive **Undo** toasts on Settle and Pin.
+  - **Interactive plan review (`<doc>`)**: Proposed plans render as Tern `<doc>` blocks where you can select text to add margin comments and send them back to the agent alongside **Implement plan** (`Ctrl+1` / `Ctrl+2`).
   - **Live HTML visuals & MCP Apps (`<web>`)**: `html_render` charts/diagrams and MCP App frames embed live inside the transcript with **Open beside** and **PiP** actions.
   - **Interactive tools & diagnostics**: Structured tool payloads render as expandable `<json>` trees, bash commands carry `lang: "bash"` + live streaming tail preview + start timestamps, `file_change` items and `error` stacktraces include one-click **Ask agent** / **Ask agent to fix** actions, and checkpoints show **Diff** / **Restore** buttons right on the transcript hairline.
-  - **Native attachments & Image Annotator**: `+` opens the native OS file picker (XDG Desktop Portal on Linux/Wayland, `osascript` on macOS, or Tern picker fallback); paste screenshots via `Ctrl+V` (`OSC 5522`) or right-click any inline image → **Annotate**.
-  - **Waiting HUD & Minimal Subagents view**: Running turns and idle threads with pending background tasks tick live every second (`Waiting · <task> <elapsed>` with Details & Stop); delegated child threads show a quiet single-line strip above the composer (`N agents`) and open a slide-over drawer (`/agents` or click) with status filters, Open thread, and Stop.
-  - **Zero-SSH remote file viewer & Git branch/PR switcher**: Clicking a file on a remote host previews it immediately over T3 RPC (with one-click **Open via SSH**), and clicking the branch in the composer footer (or `/branch`, `/pr`) switches git refs or prepares a worktree thread straight from a GitHub PR URL / `#number`.
-- **Thread Tab**:
-  - `Enter` / `Ctrl+Enter` / `Ctrl+Alt+Enter` / `Alt+Enter` / `Shift+Enter` — send (or steer when running) / send & jump to next waiting thread (or steer when running) / send & open new Draft Thread / queue for next turn / newline
-  - `↑` / `↓` (when empty / cycling) — recall previously sent prompts
-  - `@<query>` / `/<cmd>` / `$<skill>` — caret-anchored fuzzy completion (includes built-in `/plan`, `/model`, `/diff`, `/agents`, `/find`, `/fold`, `/branch`, `/pr`, `/fork`, `/pin`, `/settle`, `/stop`, `/unread`)
-  - `Tab` (when idle & empty) — accept T3 Code's predicted next-prompt suggestion
-  - `Ctrl+K` — Thread switcher (`Active` / `Needs you` / `All`) with server-side full-text message search, inline triage (`Ctrl+E` settle, `Alt+P` pin, `Alt+S` snooze 1h), and **Load older settled** pagination
-  - `Ctrl+F` — In-thread server search bar (`Enter` / `Shift+Enter` to step matches)
-  - `Ctrl+Shift+O` — Fold or expand all tool & reasoning blocks in the thread
-  - `Ctrl+N` — Open a new Draft Thread tab (and `Ctrl+W` inside Draft mode toggles Local checkout vs New worktree)
-  - `Ctrl+M` / `Ctrl+E` — Composer-anchored Model, Thinking Effort, Speed & Provider Options picker
-  - `Ctrl+R` — Runtime permission mode picker
-  - `Ctrl+D` — T3 Checkpoints & turn-diff sheet (`j`/`k` files, `o` open in Tern, `a` ask agent about file)
-  - `Shift+Tab` / `Ctrl+P` — Toggle `plan` / `default` interaction mode
-  - `Ctrl+X` — Stop active run (press again to **Force stop** a stuck process)
-  - `Ctrl+S` — Settle / unsettle thread (with Undo toast)
-  - `Ctrl+,` — Native Tern `<prefs>` settings sheet
-  - Right-click any message — **Copy Markdown**, **Quote into composer**, **Fork thread from here**
-- **Inbox Sidebar** (when focused):
-  - `↑`/`↓` (`j`/`k`) — navigate threads (also registered in Tern Command Palette / Keymap)
-  - `Enter` — open / focus thread tab
-  - `e` / `s` / `p` / `r` — settle / snooze / pin / rename (or swipe card left/right to settle/pin)
-  - `/` / `Esc` — focus / clear search
-  - Drag right border (or double-click to reset to `272px`) — resize sidebar width (`200px–480px`, persisted in `tern.kv`)
+  - **Native attachments & Image Annotator**: `Alt+A` or `+` opens the native OS file picker (XDG Desktop Portal on Linux/Wayland, `osascript` on macOS, or Tern picker fallback); paste screenshots via `Ctrl+V` (`OSC 5522`) or right-click any inline image → **Annotate**.
+  - **Waiting HUD & Minimal Subagents view**: Running turns and idle threads with pending background tasks tick live every second (`Waiting · <task> <elapsed>` with Details & Stop); delegated child threads show a quiet single-line strip above the composer (`N agents`) and open a slide-over drawer (`Alt+G`, `/agents`, or click) with `Tab` filters, `Enter` open, `Space` expand, `Ctrl+X` stop, and `t` timeline.
+  - **Zero-SSH remote file viewer & Git branch/PR switcher**: Clicking a file on a remote host previews it immediately over T3 RPC (`Enter`/`o` open, `y` copy path, `c` copy contents), and `Ctrl+B` (or `/branch`, `/pr`) switches git refs or prepares a worktree thread straight from a pasted GitHub PR URL / `#number`.
+- **Keyboard-First Shortcuts** (run `t3-tern keys` anytime; verified conflict-free against Tern 1.0.1 across all 5 PC presets):
+  - **Global (any Tern pane)**:
+    - `Alt Alt` — Unified T3 Hub (Needs you → Recent → Inbox → Working → Commands with live keys → Snoozed → Settled)
+    - `Alt+J` — Jump to next thread needing you
+    - `Alt+[` / `Alt+]` — Previous / next visible sidebar thread · `Alt+-` / `Alt+=` — Back / forward in recent history
+    - `Alt+Space` **Which-Key leader overlay** + 1 key (opens a native bottom-docked popup showing the active thread, grouped single-key commands, and live `1`–`9` jump targets; held-`Alt` also works; change leader live via `Alt+Space ,` to `Alt+;` or `Alt+X` on GNOME/KDE/Windows):
+      - `Space` Hub · `?` Commands & keybinds · `1`–`9` jump to sidebar thread · `Tab` picker tab
+      - `A` answer pending (request-id verified) · `D` done (settle & next) · `S` settle · `Z` snooze · `P` pin · `U` unread · `I` continuous triage loop · `Backspace` undo last triage
+      - `N` new draft · `O` open in split · `R` rename · `F` fork · `X` stop run · `Shift+A` archive (confirms)
+      - `W` Workflows · `L` Limits · `G` Git block · `V` Review changes · `T` Worktree shell · `K` Kanban board · `C` send context from focused pane · `E` pick browser element
+      - `B` toggle sidebar · `[` `]` `=` sidebar width · `M` float/dock PiP · `Q` park settled tabs · `H` connect host · `,` change leader
+  - **Thread Tab (modeless — typing always edits; readline `Ctrl+A`/`E`/`U`/`W`/`Z`, `Alt+B`/`F`/`D`, `Ctrl+←/→` preserved)**:
+    - `Enter` / `Shift+Enter` / `Alt+Enter` — send (or steer) / newline / queue · `Ctrl+Enter` — steer or send & jump to next waiting · `Ctrl+Alt+Enter` — send & open new Draft Thread
+    - `Ctrl+1`–`Ctrl+9` — answer the active waiting card (Approval: `Ctrl+1` Allow once, `Ctrl+2` Allow session, `Ctrl+3` Deny; Question: pick/toggle option, or type digit + `Enter`; Plan: Implement / Send comments; Secret: `Ctrl+1` opens masked Secret Sheet, `Ctrl+2` Decline; 400ms swap guard prevents accidental hits)
+    - `Ctrl+P` — **Action Palette** (fuzzy search every thread action + shortcuts; inside sheets, opens selected row actions)
+    - `Shift+Tab` — Toggle `plan` / `default` mode · `Tab` (idle & empty) — accept prompt suggestion
+    - `Ctrl+K` T3 Hub (unified with `Alt Alt`) · `Ctrl+N` new draft · `Ctrl+M` model & effort · `Ctrl+R` runtime permissions · `Ctrl+B` branch & PR · `Ctrl+D` checkpoints & diffs (`v` Tern review · `g` Git block) · `Ctrl+O` fold/expand all · `Ctrl+S` settle · `Ctrl+X` stop / force-stop · `Ctrl+C` close pane · Tern native `Ctrl+Shift+F` (`⌘F`) scrollback search (auto-unfolds & highlights matches)
+    - `Alt+G` subagents · `Alt+W` toggle Local/Worktree (Draft) · `Alt+A` attach file · `Alt+,` preferences (all also in `Ctrl+P` palette)
+    - **Unified Sheet Keys**: `↑`/`↓` move · `Enter` primary action · `Tab`/`Shift+Tab` cycle tabs/scopes · `←`/`→` adjust value · `Ctrl+S` settle (threads) · `Ctrl+P` row actions · paste supported in filters/PR URL/secret sheet · `Esc` or pressing the opener again closes
+  - **Workflows Tab (`t3-tern workflows`)**: `Tab` filter · `↑`/`↓` or `j`/`k` move · `1`–`9` / `Ctrl+1`–`9` answer · `/` custom answer (`Esc` leaves) · `Enter` open thread/submit · `p` resume paused · `x` (twice) cancel · `h` host · `q` / `Ctrl+C` close
+  - **Limits Tab (`t3-tern limits`)**: `1`/`2`/`3` range (`Today`/`7d`/`30d`) · `u` used/left % · `r` refresh · `h` host · `q` / `Ctrl+C` close
+  - **Inbox Sidebar** (optional — never needed from the keyboard; when Search is focused: type to filter, `↑`/`↓` or `Ctrl+J`/`K` move, `Enter` open, `Ctrl+S` settle, `Esc` clear)
 
-See [plugin/README.md](plugin/README.md) for plugin commands, Inbox Zero hotkeys, widgets, and Carly exports.
+See [plugin/README.md](plugin/README.md) for all global Tern plugin keybinds, commands, widgets, and Carly exports.
 
 ## Build from Source & Development
 

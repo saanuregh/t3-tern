@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const MUX_PROTOCOL_VERSION = 6 as const;
+export const MUX_PROTOCOL_VERSION = 7 as const;
 
 export const MUX_CALL_METHODS = [
   "sendMessage",
@@ -24,6 +24,8 @@ export const MUX_CALL_METHODS = [
   "markThreadUnread",
   "pinThread",
   "unpinThread",
+  "undoLastTriage",
+  "getLastTriageUndo",
   "renameThread",
   "forkThread",
   "promoteQueuedToSteer",
@@ -51,6 +53,7 @@ export const MUX_CALL_METHODS = [
   "listVcsRefs",
   "switchVcsRef",
   "preparePullRequestThread",
+  "cancelWorktreeSetup",
 ] as const;
 
 let cachedBuildStamp: string | null = null;
@@ -135,7 +138,14 @@ export type MuxClientRequest =
       readonly op: "subscribe";
       readonly subId: string;
       readonly kind:
-        "shell" | "thread" | "workflows" | "status" | "nav" | "commandOutput" | "promptSuggestion";
+        | "shell"
+        | "thread"
+        | "workflows"
+        | "status"
+        | "nav"
+        | "commandOutput"
+        | "promptSuggestion"
+        | "worktreeSetup";
       readonly threadId?: string;
       readonly itemId?: string;
     }
@@ -171,6 +181,7 @@ export type MuxServerMessage =
         | "nav"
         | "commandOutput"
         | "promptSuggestion"
+        | "worktreeSetup"
         | "error";
       readonly data: unknown;
     };

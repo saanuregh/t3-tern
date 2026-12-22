@@ -1,5 +1,9 @@
 --!strict
--- Shared structural types between `window.luau`, `commands.luau`, and `chrome.luau`.
+-- Shared structural types between `window.luau`, `commands.luau`, `integrations.luau`, `keymap.luau`, and `chrome.luau`.
+
+local keymap_mod = require("./keymap")
+
+export type KeymapRuntime = keymap_mod.KeymapRuntime
 
 export type LastCmdInfo = {
 	command: string,
@@ -13,22 +17,28 @@ export type WaitingTarget = {
 }
 
 export type PluginFlows = {
-	run_quick_switch: (cx: any) -> (),
+	run_quick_switch: (cx: any, commands_first: boolean?) -> (),
 	run_quick_new_thread: (cx: any, preset_project_id: string?, preset_env_id: string?) -> (),
 	run_connect_remote_host: (cx: any) -> (),
 	prompt_rename_thread: (cx: any, tid: string) -> (),
+	send_payload_to_thread: (cx: any, payload: string, success_msg: string) -> (),
+	send_last_terminal_output: (cx: any) -> boolean,
+	send_selection_to_thread: (cx: any) -> boolean,
 }
 
 export type PluginApi = {
+	keymap: KeymapRuntime,
 	build_cli_argv: (subargs: { string }) -> { string },
 	get_status: () -> { [string]: any },
 	get_thread_for_pane: (pane_id: number) -> string?,
 	get_special_kind_for_pane: (pane_id: number) -> string?,
 	get_last_cmd: (pane_id: number) -> LastCmdInfo?,
+	recent_thread_ids: () -> { string },
 	all_listed_threads: () -> { any },
 	sidebar_jump_list: () -> { any },
 	find_thread_meta: (tid: string) -> any,
 	find_active_thread_id: (cx: any) -> string?,
+	is_thread_focused: (cx: any, tid: string) -> boolean,
 	thread_local_cwd: (meta: any) -> string?,
 	thread_env_id: (meta: any) -> string?,
 	open_in_tab: (cx: any, subargs: { string }, cwd: string?) -> number?,
@@ -45,6 +55,7 @@ export type PluginApi = {
 	send_stream_cmd: (payload: { [string]: any }) -> boolean,
 	toggle_sidebar_panel: () -> (),
 	adjust_sidebar_width: (delta: number?) -> number,
+	on_leader_changed: () -> (),
 }
 
 return {}

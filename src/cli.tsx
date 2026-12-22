@@ -1,7 +1,10 @@
 #!/usr/bin/env bun
 /** @jsxImportSource @stencil-hq/tern */
 import { print } from "@stencil-hq/tern";
+import pluginKeymap from "../plugin/keymap.json";
 import type { ProjectId, ThreadId } from "./t3/contracts.ts";
+import { formatChord } from "./ui/keys/chord.ts";
+import { THREAD_ACTION_LIST } from "./ui/keys/threadActions.ts";
 
 import {
   connectBackend,
@@ -33,6 +36,7 @@ type CliCommand =
   | "new"
   | "workflows"
   | "limits"
+  | "keys"
   | "env"
   | "ls"
   | "check"
@@ -95,6 +99,8 @@ const COMMAND_ALIASES: Readonly<Record<string, CliCommand>> = {
   wf: "workflows",
   limits: "limits",
   usage: "limits",
+  keys: "keys",
+  keybinds: "keys",
   env: "env",
   envs: "env",
   host: "env",
@@ -182,6 +188,7 @@ Usage:
   t3-tern thread <id|latest>      Open a T3 Code thread in a native Tern tab
   t3-tern workflows               Open the T3 Code Workflows tab (questions, runs, definitions)
   t3-tern limits                  Open the T3 Code Limits & Usage tab (provider quotas, spend)
+  t3-tern keys                    Print all global and Thread Tab keyboard shortcuts
   t3-tern env ls                  List local, saved remote, and peer-linked T3 Code hosts
   t3-tern env add <url>           Pair & save a remote host (--pair <code> or --token <tok>)
   t3-tern env remove <id|label>   Remove a saved remote host
@@ -555,10 +562,108 @@ async function runSend(client: T3Backend, args: CliArgs): Promise<void> {
   console.log(`Sent to ${targetId} (seq=${receipt.sequence})`);
 }
 
+async function runKeysCommand(): Promise<void> {
+  const leader = pluginKeymap.defaultLeader;
+  const globalRows = pluginKeymap.commands.map((cmd) => {
+    const keys: string[] = [];
+    if ("isLeaderTrigger" in cmd && cmd.isLeaderTrigger === true) {
+      keys.push(formatChord(leader));
+    }
+    if (Array.isArray(cmd.direct)) {
+      for (const d of cmd.direct) keys.push(formatChord(d));
+    }
+    if (typeof cmd.leader === "string" && cmd.leader.length > 0) {
+      keys.push(formatChord(`${leader}>${cmd.leader}`));
+    }
+    return {
+      id: cmd.id,
+      group: cmd.category ?? "General",
+      keys: keys.length > 0 ? keys.join(" / ") : "Hub / Palette",
+      title: cmd.title,
+    };
+  });
+
+  const threadRows = THREAD_ACTION_LIST.map((act) => ({
+    id: act.id,
+    group: act.group,
+    keys: act.shortcutLabel ?? (act.slash ? `/${act.slash} · Palette` : "Palette"),
+    title: act.title,
+  }));
+
+  if (!isTernTty()) {
+    console.log(
+      `T3 Code Global Shortcuts (default leader: ${formatChord(leader)}, change via <leader> ,)\n`,
+    );
+    console.log(
+      formatPlainTable(
+        ["Group", "Shortcut", "Command"],
+        globalRows.map((r) => [r.group, r.keys, r.title]),
+      ),
+    );
+    console.log("\nThread Tab Shortcuts (modeless; Ctrl+1..9 answers waiting cards)\n");
+    console.log(
+      formatPlainTable(
+        ["Group", "Shortcut", "Action"],
+        threadRows.map((r) => [r.group, r.keys, r.title]),
+      ),
+    );
+    return;
+  }
+
+  await print(
+    <col gap="sm">
+      <row key="kh1" gap="sm" align="center">
+        <text key="kt1" tone="accent">
+          T3 Code Global Shortcuts
+        </text>
+        <badge key="kl1" tone="muted">
+          {`Leader: ${formatChord(leader)} (change via ${formatChord(`${leader}>,`)})`}
+        </badge>
+      </row>
+      <table
+        key="gtbl"
+        cols={[
+          { id: "group", head: "Group" },
+          { id: "keys", head: "Shortcut", mono: true },
+          { id: "title", head: "Command", grow: 1 },
+        ]}
+        rows={globalRows.map((r) => ({
+          id: r.id,
+          cells: { group: r.group, keys: r.keys, title: r.title },
+        }))}
+      />
+      <row key="kh2" gap="sm" align="center">
+        <text key="kt2" tone="accent">
+          Thread Tab Shortcuts
+        </text>
+        <badge key="kl2" tone="muted">
+          Modeless · Ctrl+1..9 answers waiting cards · Ctrl+P palette
+        </badge>
+      </row>
+      <table
+        key="ttbl"
+        cols={[
+          { id: "group", head: "Group" },
+          { id: "keys", head: "Shortcut", mono: true },
+          { id: "title", head: "Action", grow: 1 },
+        ]}
+        rows={threadRows.map((r) => ({
+          id: r.id,
+          cells: { group: r.group, keys: r.keys, title: r.title },
+        }))}
+      />
+    </col>,
+  );
+}
+
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   if (args.command === "help") {
     printHelp();
+    return;
+  }
+  if (args.command === "keys") {
+    await runKeysCommand();
     return;
   }
 

@@ -38,6 +38,72 @@ describe("Tern native omp dock and prefs components", () => {
     const json = (el as unknown as Node).toJSON();
     expect(json.k).toBe("row");
     expect(json.p?.role).toBe("omp.hud.activity");
+
+    const compactingEl = renderOmpActivityRow({
+      running: false,
+      startedAtMs: Date.now() - 2000,
+      projection: {
+        thread: { status: "idle" },
+        runs: [],
+        plans: [],
+        providerThreads: [],
+        turnItems: [],
+        visibleTurnItems: [
+          {
+            sourceItemId: "comp_live",
+            item: { type: "compaction", status: "running", updatedAt: "2026-12-22T03:00:00Z" },
+          },
+        ],
+      } as never,
+      onStop: () => {},
+    });
+    expect(compactingEl).toBeInstanceOf(Node);
+    expect(JSON.stringify((compactingEl as unknown as Node).toJSON())).toContain(
+      "Compacting context…",
+    );
+
+    const prepEl = renderOmpActivityRow({
+      running: true,
+      startedAtMs: Date.now() - 1000,
+      projection: {
+        thread: { status: "preparing" },
+        runs: [{ id: "r1", status: "preparing", workspacePreparation: { type: "worktree" } }],
+        plans: [],
+        providerThreads: [],
+        turnItems: [],
+        visibleTurnItems: [],
+      } as never,
+      onStop: () => {},
+    });
+    expect(JSON.stringify((prepEl as unknown as Node).toJSON())).toContain("Setting up worktree…");
+
+    const idleCompEl = renderOmpActivityRow({
+      running: true,
+      startedAtMs: Date.now() - 1000,
+      projection: {
+        thread: { status: "running" },
+        runs: [{ id: "r2", status: "running" }],
+        plans: [],
+        providerThreads: [],
+        turnItems: [],
+        visibleTurnItems: [
+          {
+            sourceItemId: "u_comp",
+            item: {
+              type: "user_message",
+              runId: "r2",
+              text: "/compact",
+              idleCompaction: "beforeCacheExpires",
+              status: "completed",
+            },
+          },
+        ],
+      } as never,
+      onStop: () => {},
+    });
+    expect(JSON.stringify((idleCompEl as unknown as Node).toJSON())).toContain(
+      "Compacting before the cache expires…",
+    );
   });
 
   test("extractLatestTodoPhases hides stale todo lists from ended runs and maps running to active", () => {

@@ -3,11 +3,23 @@ import { describe, expect, test } from "bun:test";
 import type { ModelChoice } from "../src/t3/backend.ts";
 import type { OrchestrationProjectShell, ProjectId, RunId, ThreadId } from "../src/t3/contracts.ts";
 import { createDraft } from "../src/ui/composer/draft.ts";
-import { renderProjectPicker, renderUnifiedModelOverlay } from "../src/ui/overlays/modals.tsx";
+import {
+  renderProjectPicker,
+  renderSecretSheet,
+  renderUnifiedModelOverlay,
+} from "../src/ui/overlays/modals.tsx";
+import { formatOsc7501 } from "../src/ui/tern/ternBlocks.ts";
+import {
+  buildTernBrowserOpenPayload,
+  buildTernRemoteFileArgs,
+  buildTernRemoteShellArgs,
+  buildTernSplitShellArgs,
+} from "../src/ui/tern/ternBlocks.ts";
 import {
   renderThreadComposerDock,
   type ThreadComposerDockProps,
 } from "../src/ui/thread/composer.tsx";
+import { renderWorktreeSetupCard } from "../src/ui/thread/helpers.tsx";
 
 function findNode(
   root: unknown,
@@ -48,7 +60,6 @@ function makeBaseDockProps(overrides?: Partial<ThreadComposerDockProps>): Thread
     forceStopArmed: false,
     activeRunStartedAt: null,
     projection: null,
-    visibleItems: [],
     childShellsById: new Map(),
     pendingRequestNodes: [],
     parentThreadId: null,
@@ -69,13 +80,6 @@ function makeBaseDockProps(overrides?: Partial<ThreadComposerDockProps>): Thread
     checkoutKindLabel: "Local checkout",
     ctxMeter: null,
     lastToast: null,
-    findOpen: false,
-    findQuery: "",
-    findLoading: false,
-    findResult: null,
-    onClearFind: () => {},
-    onStepFind: () => {},
-    onCloseFind: () => {},
     onStopRun: () => {},
     onPromoteQueuedToSteer: () => {},
     onCancelQueuedRun: () => {},
@@ -96,7 +100,6 @@ function makeBaseDockProps(overrides?: Partial<ThreadComposerDockProps>): Thread
     onOpenThreadPicker: () => {},
     onOpenPrefs: () => {},
     onOpenShell: () => {},
-    onOpenUrl: () => {},
     onOpenBranchSheet: () => {},
     ...overrides,
   };
@@ -302,5 +305,206 @@ describe("native model picker, project picker, and composer dock", () => {
     expect(dismissBtn).not.toBeNull();
     ((dismissBtn?.handlers as Record<string, unknown>)?.onClick as (() => void) | undefined)?.();
     expect(dismissed).toBe(true);
+  });
+
+  test("renderThreadComposerDock shows PR CI/watch status alongside clickable linked issues", () => {
+    const dock = renderThreadComposerDock(
+      makeBaseDockProps({
+        primaryPr: {
+          number: 42,
+          url: "https://github.com/org/repo/pull/42",
+          snapshot: { state: "open", title: "Add feature", checksState: "failure" },
+          watch: { failedChecks: ["test", "lint"], passed: false },
+        },
+        linkedIssues: [
+          { displayKey: "ENG-12", title: "Fix bug", url: "https://linear.app/x/issue/ENG-12" },
+          { displayKey: "#99", title: "Track item", url: "https://github.com/org/repo/issues/99" },
+        ],
+      }),
+    );
+    const prSeg = findNode(
+      dock,
+      (n) => n.kind === "seg" && (n.props as Record<string, unknown>)?.key === "foot_pr",
+    );
+    const iss0 = findNode(
+      dock,
+      (n) => n.kind === "seg" && (n.props as Record<string, unknown>)?.key === "foot_iss_0",
+    );
+    const iss1 = findNode(
+      dock,
+      (n) => n.kind === "seg" && (n.props as Record<string, unknown>)?.key === "foot_iss_1",
+    );
+    expect(prSeg).not.toBeNull();
+    expect((prSeg?.props as Record<string, unknown>)?.tone).toBe("error");
+    expect((prSeg?.props as Record<string, unknown>)?.href).toBe(
+      "https://github.com/org/repo/pull/42",
+    );
+    expect((prSeg?.props as Record<string, unknown>)?.actions).toEqual({
+      click: "open",
+      menu: ["open", "copy"],
+    });
+    expect(JSON.stringify(prSeg)).toContain("✗ 2 failed");
+    expect(iss0).not.toBeNull();
+    expect((iss0?.props as Record<string, unknown>)?.href).toBe(
+      "https://linear.app/x/issue/ENG-12",
+    );
+    expect((iss0?.props as Record<string, unknown>)?.actions).toEqual({
+      click: "open",
+      menu: ["open", "copy"],
+    });
+    expect(iss1).not.toBeNull();
+
+    expect(buildTernBrowserOpenPayload("https://example.com", "beside", "1189705941044")).toEqual({
+      op: "open",
+      owner: 1189705941044,
+      url: "https://example.com",
+      how: "beside",
+    });
+    expect(buildTernBrowserOpenPayload("https://example.com", "pip", "not-a-number")).toEqual({
+      op: "open",
+      url: "https://example.com",
+    });
+    expect(buildTernSplitShellArgs("/repo/wt", "down", "1189705941044")).toEqual([
+      "tern",
+      "split",
+      "1189705941044",
+      "down",
+      "--cwd",
+      "/repo/wt",
+    ]);
+    expect(buildTernSplitShellArgs("/repo/wt", "right", "")).toEqual([
+      "tern",
+      "split",
+      "@focused",
+      "right",
+      "--cwd",
+      "/repo/wt",
+    ]);
+    expect(buildTernRemoteShellArgs("dev.ts.net", "/srv/app", "down", undefined)).toEqual([
+      "tern",
+      "split",
+      "@focused",
+      "down",
+      "--",
+      "ssh",
+      "-t",
+      "dev.ts.net",
+      "cd '/srv/app' && exec $SHELL -l",
+    ]);
+    expect(
+      buildTernRemoteFileArgs(
+        "dev.ts.net",
+        "src/app.ts",
+        { cwd: "/srv/app", line: 42, placement: "tab" },
+        "123",
+      ),
+    ).toEqual([
+      "tern",
+      "new",
+      "tab",
+      "--",
+      "ssh",
+      "-t",
+      "dev.ts.net",
+      "\"${EDITOR:-vi}\" +42 '/srv/app/src/app.ts'",
+    ]);
+  });
+
+  test("all clickable composer footer segments fire their expected handlers", () => {
+    const fired: string[] = [];
+    const threadDock = renderThreadComposerDock(
+      makeBaseDockProps({
+        currentCwd: "/repo/wt",
+        branchLabel: "feat/footer",
+        onOpenPrefs: () => fired.push("prefs"),
+        onOpenShell: (cwd) => fired.push(`shell:${cwd}`),
+        onOpenBranchSheet: () => fired.push("branch"),
+      }),
+    );
+    const clickSeg = (root: unknown, key: string) => {
+      const seg = findNode(
+        root,
+        (n) => n.kind === "seg" && (n.props as Record<string, unknown>)?.key === key,
+      );
+      expect(seg).not.toBeNull();
+      const onClick = (seg?.handlers as Record<string, unknown> | undefined)?.onClick as
+        (() => void) | undefined;
+      expect(typeof onClick).toBe("function");
+      onClick?.();
+    };
+    clickSeg(threadDock, "foot_env");
+    clickSeg(threadDock, "foot_co");
+    clickSeg(threadDock, "foot_br");
+    expect(fired).toEqual(["prefs", "shell:/repo/wt", "branch"]);
+
+    const draftFired: string[] = [];
+    const draftDock = renderThreadComposerDock(
+      makeBaseDockProps({
+        activeThreadId: null,
+        draftMode: true,
+        draftProjectTitle: "t3-tern",
+        draftWorkspaceMode: "root",
+        branchLabel: "main",
+        onOpenPrefs: () => draftFired.push("prefs"),
+        onOpenProjectPicker: () => draftFired.push("proj"),
+        onToggleDraftWorkspaceMode: () => draftFired.push("ws"),
+        onOpenBranchSheet: () => draftFired.push("branch"),
+      }),
+    );
+    clickSeg(draftDock, "foot_env");
+    clickSeg(draftDock, "foot_proj");
+    clickSeg(draftDock, "foot_ws");
+    clickSeg(draftDock, "foot_br");
+    expect(draftFired).toEqual(["prefs", "proj", "ws", "branch"]);
+  });
+
+  test("renderWorktreeSetupCard emits valid Tern tree", () => {
+    const wt = renderWorktreeSetupCard({
+      snapshot: {
+        threadId: "th_1" as ThreadId,
+        phase: "running",
+        startedAt: "2026-12-22T04:00:00Z",
+        branch: "feat/demo",
+        baseRef: "origin/main",
+        stages: [{ id: "worktree", status: "running", percent: 50, tail: ["Checking out files…"] }],
+        sequence: 1,
+      },
+      cancelling: false,
+      onCancel: () => {},
+    });
+    expect(JSON.stringify(wt)).toContain("Setting up worktree…");
+    expect(JSON.stringify(wt)).toContain("Cancel setup");
+    expect(JSON.stringify(wt)).toContain("Checking out files…");
+  });
+
+  test("renderSecretSheet uses native masked input and formatOsc7501 encodes Tern status fields", () => {
+    const sheet = renderSecretSheet({
+      label: "OPENAI_API_KEY",
+      reason: "Needed for eval script",
+      fields: [{ key: "apiKey", label: "API Key" }],
+      focusedFieldIdx: 0,
+      values: { apiKey: "sk-123" },
+      canSubmit: true,
+      onFocusField: () => {},
+      onChangeField: () => {},
+      onSubmit: () => {},
+      onDecline: () => {},
+      onClose: () => {},
+    });
+    const sheetJson = JSON.stringify(sheet);
+    expect(sheetJson).toContain('"secret":true');
+    expect(sheetJson).toContain("OPENAI_API_KEY");
+
+    const osc = formatOsc7501("blocked", {
+      id: "th_1",
+      kind: "permission",
+      title: "Fix build",
+      msg: "Run bun test",
+      progress: 40,
+    });
+    expect(osc).toContain("\x1b]7501;state=blocked:app=t3-tern:id=th_1:kind=permission:");
+    expect(osc).toContain(":progress=40\x1b\\");
+    expect(osc).toContain(`title=${Buffer.from("Fix build", "utf8").toString("base64")}`);
+    expect(osc).toContain(`msg=${Buffer.from("Run bun test", "utf8").toString("base64")}`);
   });
 });

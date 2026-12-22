@@ -880,6 +880,47 @@ export function sentMessageFromToolItem(item: {
   return output?.isError ? undefined : output?.sentMessage;
 }
 
+export interface HomeWidgetReference {
+  readonly id: string;
+  readonly title?: string;
+  readonly summary?: string;
+  readonly kind?: string;
+}
+
+export function homeWidgetFromToolItem(item: {
+  readonly toolName: string | null | undefined;
+  readonly input?: unknown;
+  readonly output?: unknown;
+}): HomeWidgetReference | undefined {
+  if (item.toolName !== "execute" && resolveT3McpToolId(item.toolName) !== "t3_widget_set") {
+    return undefined;
+  }
+  const compact = compactDynamicToolOutput(item.output);
+  if (compact?.isError || !compact?.homeWidgetId) return undefined;
+  const result = readResultEnvelope(item.output);
+  const widgetObj = isRecord(result.data?.widget) ? result.data.widget : undefined;
+  const inputObj = isRecord(item.input) ? item.input : undefined;
+  const pick = (...vals: readonly unknown[]): string | undefined => {
+    for (const v of vals) {
+      if (typeof v === "string" && v.trim().length > 0) return v.trim();
+    }
+    return undefined;
+  };
+  return {
+    id: compact.homeWidgetId,
+    title: pick(widgetObj?.title, inputObj?.title, inputObj?.name),
+    summary: pick(
+      widgetObj?.summary,
+      widgetObj?.subtitle,
+      widgetObj?.description,
+      inputObj?.summary,
+      inputObj?.subtitle,
+      inputObj?.description,
+    ),
+    kind: pick(widgetObj?.kind, widgetObj?.type, inputObj?.kind, inputObj?.type),
+  };
+}
+
 export function previewRecordingIdFromToolItem(item: {
   readonly toolName: string | null | undefined;
   readonly output?: unknown;

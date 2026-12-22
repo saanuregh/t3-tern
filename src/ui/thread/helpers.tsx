@@ -1,4 +1,5 @@
 /** @jsxImportSource @stencil-hq/tern */
+import { basename } from "node:path";
 import type { JSX } from "@stencil-hq/tern";
 import type {
   ModelSelection,
@@ -6,9 +7,10 @@ import type {
   OrchestrationV2ThreadProjection,
   ServerConfig,
   ThreadId,
+  WorktreeSetupSnapshot,
 } from "../../t3/contracts.ts";
 import { extractPlanDocItemId, type PlanDocComment } from "../turn/renderTurnItem.tsx";
-import { openShellInTern } from "../tern/ternBlocks.ts";
+import { openRemoteShellInTern, openShellInTern } from "../tern/ternBlocks.ts";
 
 export function resolveRemoteSshHost(
   httpBaseUrl: string,
@@ -34,34 +36,16 @@ export function openThreadShellForEnv(
   },
 ): void {
   if (!opts.isRemoteEnv) {
-    openShellInTern(cwd);
-    opts.onNotify("Opened worktree shell in Tern");
+    const ok = openShellInTern(cwd);
+    opts.onNotify(ok ? "Opened worktree shell in Tern" : `Failed to open shell in ${cwd}`);
     return;
   }
   if (!opts.remoteSshHost) {
     opts.onNotify(`Remote checkout: ${cwd} (configure --ssh <host> for remote shell)`);
     return;
   }
-  try {
-    const escaped = cwd.replace(/'/g, "'\\''");
-    const proc = Bun.spawn(
-      [
-        "tern",
-        "split",
-        "down",
-        "--",
-        "ssh",
-        "-t",
-        opts.remoteSshHost,
-        `cd '${escaped}' && exec $SHELL -l`,
-      ],
-      { stdin: "ignore", stdout: "ignore", stderr: "ignore" },
-    );
-    proc.unref();
-    opts.onNotify(`Opened SSH shell on ${opts.remoteSshHost}`);
-  } catch {
-    opts.onNotify(`Remote checkout: ${cwd}`);
-  }
+  const ok = openRemoteShellInTern(opts.remoteSshHost, cwd, "down");
+  opts.onNotify(ok ? `Opened SSH shell on ${opts.remoteSshHost}` : `Remote checkout: ${cwd}`);
 }
 
 export async function readGitBranchForCwd(cwd: string): Promise<string | null> {
@@ -157,6 +141,123 @@ export function applyPlanCommentRawEvent(
   return false;
 }
 
+const WORKTREE_STAGE_LABELS: Readonly<Record<string, string>> = {
+  prepare: "Prepare repository",
+  worktree: "Create worktree",
+  fetch: "Fetch remote refs",
+  checkout: "Checkout branch",
+  bootstrap: "Bootstrap workspace",
+  setup: "Run setup script",
+  script: "Run setup script",
+};
+
+function formatWorktreeStageLabel(id: string): string {
+  return (
+    WORKTREE_STAGE_LABELS[id] ??
+    id.replace(/[_-]+/g, " ").replace(/\b\w/g, (ch) => ch.toUpperCase())
+  );
+}
+
+export function renderWorktreeSetupCard(input: {
+  readonly snapshot: WorktreeSetupSnapshot;
+  readonly cancelling: boolean;
+  readonly onCancel?: () => void;
+}): JSX.Element {
+  const { snapshot, cancelling, onCancel } = input;
+  const isRunning = snapshot.phase === "running";
+  const isFailed = snapshot.phase === "failed";
+  const isCancelled = snapshot.phase === "cancelled";
+  const head = isRunning
+    ? "Setting up worktree…"
+    : isFailed
+      ? "Worktree setup failed"
+      : isCancelled
+        ? "Worktree setup cancelled"
+        : "Worktree ready";
+  const tone = isFailed ? "error" : isRunning ? "accent" : isCancelled ? "warn" : "ok";
+  const branchMeta = snapshot.branch
+    ? snapshot.baseRef
+      ? `${snapshot.branch} ← ${snapshot.baseRef}`
+      : snapshot.branch
+    : snapshot.worktreePath
+      ? basename(snapshot.worktreePath)
+      : undefined;
+
+  return (
+    <card key="wt_setup" head={head} meta={branchMeta} icon="git-branch" tone={tone}>
+      <col key="wt_col" gap="xs">
+        {snapshot.stages.map((st) => {
+          const stIcon =
+            st.status === "done"
+              ? "check"
+              : st.status === "running"
+                ? "activity"
+                : st.status === "failed"
+                  ? "x"
+                  : st.status === "warning"
+                    ? "warn"
+                    : "clock";
+          const stTone =
+            st.status === "done"
+              ? "ok"
+              : st.status === "running"
+                ? "accent"
+                : st.status === "failed"
+                  ? "error"
+                  : st.status === "warning"
+                    ? "warn"
+                    : "muted";
+          const detailParts = [
+            st.detail?.trim() || null,
+            typeof st.percent === "number" ? `${Math.round(st.percent)}%` : null,
+          ].filter((p): p is string => Boolean(p));
+          const tailText =
+            Array.isArray(st.tail) && st.tail.length > 0 ? st.tail.slice(-8).join("\n") : "";
+          return (
+            <col key={`wts_${st.id}`} gap="xs">
+              <row key="hd" gap="xs" align="center">
+                <icon key="ic" name={stIcon} tone={stTone} />
+                <text key="lb">{formatWorktreeStageLabel(st.id)}</text>
+                {detailParts.length > 0 ? (
+                  <text key="dt" tone="muted" truncate="end">
+                    {detailParts.join(" · ")}
+                  </text>
+                ) : null}
+              </row>
+              {tailText.length > 0 ? <ansi key="tl">{tailText}</ansi> : null}
+            </col>
+          );
+        })}
+        {snapshot.setupScript ? (
+          <code key="wt_cmd" lang="bash">
+            {snapshot.setupScript.command}
+          </code>
+        ) : null}
+        {snapshot.error ? (
+          <text key="wt_err" tone="error">
+            {snapshot.error}
+          </text>
+        ) : null}
+        {isRunning && onCancel ? (
+          <row key="wt_bar" gap="xs" align="center">
+            <spacer key="sp" grow={1} />
+            <button
+              key="wt_cancel"
+              size="sm"
+              variant="quiet"
+              icon="stop"
+              disabled={cancelling ? "Cancelling…" : undefined}
+              onClick={onCancel}
+            >
+              {cancelling ? "Cancelling…" : "Cancel setup"}
+            </button>
+          </row>
+        ) : null}
+      </col>
+    </card>
+  );
+}
+
 export function renderThreadMainBlocks(input: {
   readonly activeThreadId: ThreadId | null;
   readonly draftMode: boolean;
@@ -168,6 +269,9 @@ export function renderThreadMainBlocks(input: {
   readonly projectTitle: string;
   readonly branchLabel: string | undefined;
   readonly renderedItems: readonly JSX.Element[];
+  readonly worktreeSetup?: WorktreeSetupSnapshot | null;
+  readonly cancellingWorktreeSetup?: boolean;
+  readonly onCancelWorktreeSetup?: () => void;
   readonly hasEarlierHistory: boolean;
   readonly loadingEarlierHistory: boolean;
   readonly onOpenThreadPicker: () => void;
@@ -220,7 +324,21 @@ export function renderThreadMainBlocks(input: {
     return [<skeleton key="loading" shape="rows" rows={5} />];
   }
 
-  if (input.renderedItems.length === 0) {
+  const wtNode =
+    input.worktreeSetup &&
+    (input.worktreeSetup.phase === "running" ||
+      input.worktreeSetup.phase === "failed" ||
+      input.worktreeSetup.phase === "cancelled" ||
+      input.worktreeSetup.stages.length > 0 ||
+      Boolean(input.worktreeSetup.setupScript))
+      ? renderWorktreeSetupCard({
+          snapshot: input.worktreeSetup,
+          cancelling: Boolean(input.cancellingWorktreeSetup),
+          onCancel: input.onCancelWorktreeSetup,
+        })
+      : null;
+
+  if (input.renderedItems.length === 0 && !wtNode) {
     return [
       <col key="welcome_thread" gap="md" align="center">
         <empty
@@ -265,6 +383,7 @@ export function renderThreadMainBlocks(input: {
           </row>,
         ]
       : []),
+    ...(wtNode ? [wtNode] : []),
     ...input.renderedItems,
   ];
 }

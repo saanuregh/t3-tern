@@ -5,6 +5,7 @@
 -- commands/pickers/link routes to `commands.luau`.
 
 local types = require("./types")
+local keymap_mod = require("./keymap")
 local chrome_mod = require("./chrome")
 local commands_mod = require("./commands")
 local integrations_mod = require("./integrations")
@@ -13,6 +14,8 @@ type LastCmdInfo = types.LastCmdInfo
 type PluginApi = types.PluginApi
 type PluginFlows = types.PluginFlows
 type WaitingTarget = types.WaitingTarget
+
+local keymap = keymap_mod.create()
 
 -- ---------------------------------------------------------------------------
 -- CLI & Process Helpers
@@ -130,9 +133,12 @@ local function clamp_sidebar_width(raw: number): number
 end
 
 local sidebar_mounted = false
+local whichkey_mounted = false
 local sidebar_collapsed = false
 local sidebar_width = SIDEBAR_DEFAULT_W
 local sidebar_group_project = false
+local sidebar_needs_only = false
+local sidebar_env_filter: string? = nil
 local section_open = { working = true, snoozed = true, settled = false }
 do
 	local ok, saved = pcall(tern.kv.get, "sidebar_collapsed")
@@ -240,8 +246,81 @@ local function all_listed_threads(): { any }
 	return collect_threads({ latest_status.inbox, latest_status.working, latest_status.snoozed, latest_status.settled })
 end
 
+local function matches_sidebar_filters(t: any): boolean
+	if sidebar_needs_only and t.needsYou ~= true then
+		return false
+	end
+	if sidebar_env_filter ~= nil and sidebar_env_filter ~= "" then
+		local tid_env = t.environmentId or t.environment
+		if tid_env ~= sidebar_env_filter and t.environment ~= sidebar_env_filter then
+			return false
+		end
+	end
+	return true
+end
+
 local function sidebar_jump_list(): { any }
-	return collect_threads({ latest_status.inbox, latest_status.working })
+	local out: { any } = {}
+	local inbox_raw = if type(latest_status.inbox) == "table" then latest_status.inbox else {}
+	local inbox_filtered: { any } = {}
+	for _, t in ipairs(inbox_raw) do
+		if type(t) == "table" and type(t.id) == "string" and matches_sidebar_filters(t) then
+			table.insert(inbox_filtered, t)
+		end
+	end
+	if sidebar_group_project then
+		local order: { string } = {}
+		local groups: { [string]: { any } } = {}
+		for _, t in ipairs(inbox_filtered) do
+			local gname = if type(t.project) == "string" and t.project ~= "" then t.project else "No project"
+			if not groups[gname] then
+				groups[gname] = {}
+				table.insert(order, gname)
+			end
+			table.insert(groups[gname], t)
+		end
+		for _, gname in ipairs(order) do
+			for _, t in ipairs(groups[gname]) do
+				table.insert(out, t)
+			end
+		end
+	else
+		for _, t in ipairs(inbox_filtered) do
+			table.insert(out, t)
+		end
+	end
+	if section_open.working then
+		local working_raw = if type(latest_status.working) == "table" then latest_status.working else {}
+		for _, t in ipairs(working_raw) do
+			if type(t) == "table" and type(t.id) == "string" and matches_sidebar_filters(t) then
+				table.insert(out, t)
+			end
+		end
+	end
+	return out
+end
+
+local function recent_thread_ids(): { string }
+	local out: { string } = {}
+	local seen: { [string]: boolean } = {}
+	for i = #recent_thread_history, 1, -1 do
+		local tid = recent_thread_history[i]
+		if not seen[tid] then
+			seen[tid] = true
+			table.insert(out, tid)
+		end
+	end
+	return out
+end
+
+local function is_thread_focused(cx: any, tid: string): boolean
+	if not cx or not cx.session then
+		return false
+	end
+	local ok, focused = pcall(function()
+		return cx.session:focused()
+	end)
+	return ok and type(focused) == "number" and thread_by_pane[focused] == tid
 end
 
 local function thread_local_cwd(meta: any): string?
@@ -442,9 +521,22 @@ local function build_panel_model(): { [string]: any }
 	for k, v in pairs(latest_status) do
 		out[k] = v
 	end
+	local jump_ids: { string } = {}
+	for i, t in ipairs(sidebar_jump_list()) do
+		if i > 9 then
+			break
+		end
+		if type(t) == "table" and type(t.id) == "string" then
+			table.insert(jump_ids, t.id)
+		end
+	end
 	out.collapsed = sidebar_collapsed
 	out.sidebarWidth = sidebar_width
 	out.groupByProject = sidebar_group_project
+	out.needsOnly = sidebar_needs_only
+	out.envFilter = sidebar_env_filter
+	out.jumpOrder = jump_ids
+	out.leaderLabel = keymap.format_leader()
 	out.workingOpen = section_open.working
 	out.snoozedOpen = section_open.snoozed
 	out.settledOpen = section_open.settled
@@ -491,7 +583,7 @@ local function open_or_focus_thread(cx: any, tid: string, explicit_cwd: string?,
 		table.insert(subargs, env_id)
 	end
 	if not cx then
-		run_tern_spawn({ "tern", "tab", "new" }, subargs)
+		run_tern_spawn({ "tern", "new", "tab" }, subargs)
 		return
 	end
 	local existing = find_pane_for_thread(cx, tid)
@@ -517,7 +609,7 @@ end
 
 local function open_or_focus_special_tab(cx: any, kind: string, subcmd: string, expected_title: string)
 	if not cx or not cx.session then
-		run_tern_spawn({ "tern", "tab", "new" }, { subcmd })
+		run_tern_spawn({ "tern", "new", "tab" }, { subcmd })
 		return
 	end
 	local live_by_id = live_panes_by_id(cx)
@@ -815,6 +907,58 @@ local function start_window_stream()
 			elseif msg.event == "approval_error" then
 				toast_from_stream("error", tostring(msg.error or "Failed to send approval"))
 				return
+			elseif msg.event == "search_threads_result" then
+				local query_str = tostring(msg.query or "")
+				local raw_matches = if type(msg.matches) == "table" then msg.matches else {}
+				local err_str = if type(msg.error) == "string" then msg.error else nil
+				tern.timer(0, function(cx: any)
+					if not cx then
+						return
+					end
+					if err_str and err_str ~= "" then
+						cx:toast("error", "T3 Code", "Search failed: " .. err_str)
+						return
+					end
+					if #raw_matches == 0 then
+						cx:toast("info", "T3 Code", string.format("No message matches for “%s”", query_str))
+						return
+					end
+					local pick_items: { any } = {}
+					for _, m in ipairs(raw_matches) do
+						if type(m) == "table" and type(m.threadId) == "string" then
+							local proj = tostring(m.project or "")
+							local ttl = tostring(m.title or m.threadId)
+							local snip = string.gsub(tostring(m.snippet or ""), "%s+", " ")
+							if #snip > 90 then
+								snip = string.sub(snip, 1, 89) .. "…"
+							end
+							table.insert(pick_items, {
+								label = if proj ~= "" then (ttl .. " · " .. proj) else ttl,
+								detail = snip,
+								icon = "search",
+								threadId = m.threadId,
+								environmentId = m.environmentId,
+							})
+						end
+					end
+					cx:pick({
+						placeholder = string.format("Matches for “%s” (%d)…", query_str, #pick_items),
+						icon = "search",
+						action = "open",
+						items = pick_items,
+					}):next(function(choice: any, _cerr: any, ncx: any)
+						if type(choice) == "table" and type(choice.threadId) == "string" and ncx then
+							open_or_focus_thread(ncx, choice.threadId, nil, choice.environmentId)
+						end
+					end)
+				end)
+				return
+			elseif msg.event == "triage_undone" then
+				toast_from_stream("info", tostring(msg.label or "Undone"))
+				return
+			elseif msg.event == "triage_undo_error" then
+				toast_from_stream("info", tostring(msg.error or "Nothing to undo"))
+				return
 			elseif msg.event == "next_waiting_thread" then
 				local exclude_tid = if type(msg.excludeThreadId) == "string" then msg.excludeThreadId else nil
 				tern.timer(0, function(cx: any)
@@ -922,6 +1066,14 @@ local function handle_panel_event(ev: any, cx: any)
 			pcall(tern.kv.set, "sidebar_group_project", sidebar_group_project)
 			push_panel_updates()
 			return
+		elseif action == "toggle-needs-only" then
+			sidebar_needs_only = (value == "1")
+			push_panel_updates()
+			return
+		elseif action == "set-env-filter" then
+			sidebar_env_filter = if value ~= "" then value else nil
+			push_panel_updates()
+			return
 		elseif action == "section-toggle" then
 			if value == "working" then
 				section_open.working = not section_open.working
@@ -939,7 +1091,7 @@ local function handle_panel_event(ev: any, cx: any)
 			if cx and flows then
 				flows.run_quick_new_thread(cx)
 			else
-				run_tern_spawn({ "tern", "tab", "new" }, { "--pinned" })
+				run_tern_spawn({ "tern", "new", "tab" }, { "--pinned" })
 			end
 		elseif action == "open-workflows" then
 			open_or_focus_special_tab(cx, "workflows", "workflows", "T3 Code · Workflows")
@@ -986,7 +1138,7 @@ local function handle_panel_event(ev: any, cx: any)
 				bind_pane_thread(opened, value)
 			end
 		else
-			run_tern_spawn({ "tern", "split", "right" }, subargs)
+			run_tern_spawn({ "tern", "split", "@focused", "right" }, subargs)
 		end
 	elseif action == "rename" then
 		if flows then
@@ -1037,6 +1189,85 @@ local function adjust_sidebar_width(delta: number?)
 	end
 	push_panel_updates()
 	return sidebar_width
+end
+
+local function unmount_whichkey()
+	if whichkey_mounted then
+		whichkey_mounted = false
+		pcall(tern.ui.unmount, "t3_whichkey")
+	end
+end
+
+local function build_whichkey_model(cx: any): { [string]: any }
+	local wk_data = keymap.build_whichkey_data()
+	local active_tid = find_active_thread_id(cx)
+	local active_meta = if active_tid then find_thread_meta(active_tid) else nil
+	local jumps: { any } = {}
+	for i, t in ipairs(sidebar_jump_list()) do
+		if i > 9 then
+			break
+		end
+		if type(t) == "table" and type(t.id) == "string" then
+			table.insert(jumps, {
+				idx = i,
+				id = t.id,
+				title = tostring(t.title or t.id),
+				needsYou = t.needsYou == true,
+			})
+		end
+	end
+	return {
+		leaderChord = keymap.get_leader(),
+		leaderLabel = keymap.format_leader(),
+		activeThreadTitle = if type(active_meta) == "table" then active_meta.title else nil,
+		activeThreadProject = if type(active_meta) == "table" then active_meta.project else nil,
+		needsYouCount = tonumber(latest_status.needsYouThreads) or 0,
+		columns = wk_data.columns,
+		jumps = jumps,
+		keyMap = wk_data.keyMap,
+	}
+end
+
+local function open_whichkey(cx: any)
+	if whichkey_mounted then
+		unmount_whichkey()
+		-- Pressing the leader chord again while Which-Key is open jumps straight to T3 Hub
+		tern.timer(0, function(tcx: any)
+			if tcx then
+				keymap.run_command_by_id(tcx, "quick_switch")
+			end
+		end)
+		return
+	end
+	local ok = pcall(tern.ui.mount, "t3_whichkey", {
+		ui = "whichkey",
+		slot = "overlay.modal" :: "overlay.modal",
+		model = build_whichkey_model(cx),
+		event = function(ev: any, _ecx: any)
+			if type(ev) ~= "table" then
+				return
+			end
+			if ev.ev == "close" then
+				unmount_whichkey()
+				return
+			end
+			if ev.ev == "run" and type(ev.value) == "string" and ev.value ~= "" then
+				local cmd_id = ev.value
+				unmount_whichkey()
+				tern.timer(0, function(tcx: any)
+					if tcx then
+						keymap.run_command_by_id(tcx, cmd_id)
+					end
+				end)
+			end
+		end,
+		closed = function(_reason: any)
+			whichkey_mounted = false
+		end,
+	})
+	if ok then
+		whichkey_mounted = true
+	end
 end
 
 local function toggle_sidebar_panel()
@@ -1152,11 +1383,17 @@ tern.on("pane_closed", function(ev: any, _cx: any)
 	end
 end)
 
-tern.on("window_start", function(_cx)
+tern.on("window_start", function(cx)
 	mount_sidebar_panel()
+	tern.timer(400, function(tcx: any)
+		if tcx then
+			keymap.run_check_keybinds(tcx, true)
+		end
+	end)
 end)
 
 tern.on("unload", function()
+	unmount_whichkey()
 	if sidebar_mounted then
 		pcall(tern.ui.unmount, "t3_sidebar")
 		sidebar_mounted = false
@@ -1175,6 +1412,7 @@ end)
 -- ---------------------------------------------------------------------------
 
 local api: PluginApi = {
+	keymap = keymap,
 	build_cli_argv = build_cli_argv,
 	get_status = function()
 		return latest_status
@@ -1193,10 +1431,12 @@ local api: PluginApi = {
 	get_last_cmd = function(pane_id: number)
 		return last_cmd_by_pane[pane_id]
 	end,
+	recent_thread_ids = recent_thread_ids,
 	all_listed_threads = all_listed_threads,
 	sidebar_jump_list = sidebar_jump_list,
 	find_thread_meta = find_thread_meta,
 	find_active_thread_id = find_active_thread_id,
+	is_thread_focused = is_thread_focused,
 	thread_local_cwd = thread_local_cwd,
 	thread_env_id = thread_env_id,
 	open_in_tab = open_in_tab,
@@ -1213,11 +1453,16 @@ local api: PluginApi = {
 	send_stream_cmd = send_stream_cmd,
 	toggle_sidebar_panel = toggle_sidebar_panel,
 	adjust_sidebar_width = adjust_sidebar_width,
+	on_leader_changed = function()
+		push_panel_updates()
+	end,
 }
 
 local registered_flows = commands_mod.register(api)
 flows = registered_flows
-integrations_mod.register(api)
+integrations_mod.register(api, registered_flows)
+keymap.register_handler("leader_menu", open_whichkey)
+keymap.register_all()
 chrome_mod.register(api, registered_flows)
 
 start_window_stream()

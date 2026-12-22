@@ -62,6 +62,7 @@ import {
   type VcsSwitchRefResult,
   type WorkflowRunsSnapshot,
   type WorkflowRunsUpdate,
+  type WorktreeSetupSnapshot,
 } from "./contracts.ts";
 import {
   discoverT3Server,
@@ -1030,6 +1031,34 @@ export class T3Client implements T3Backend {
           },
         },
       ),
+    );
+  }
+
+  subscribeWorktreeSetup(
+    threadId: ThreadId,
+    handlers: {
+      readonly onSnapshot: (snapshot: WorktreeSetupSnapshot | null) => void;
+      readonly onError?: (error: unknown) => void;
+    },
+  ): T3SubscriptionHandle {
+    return this.#openTrackedStream((socket) =>
+      socket.stream<WorktreeSetupSnapshot | null>(
+        WS_METHODS.subscribeWorktreeSetup,
+        { threadId },
+        {
+          onChunk: (snapshot) => handlers.onSnapshot(snapshot ?? null),
+          onError: (err) => {
+            if (!this.#autoReconnect) handlers.onError?.(err);
+          },
+        },
+      ),
+    );
+  }
+
+  async cancelWorktreeSetup(threadId: ThreadId): Promise<{ readonly cancelled: boolean }> {
+    return await this.#socket.call<{ readonly cancelled: boolean }>(
+      WS_METHODS.worktreeSetupCancel,
+      { threadId },
     );
   }
 

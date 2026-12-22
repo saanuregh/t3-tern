@@ -1,5 +1,6 @@
 import { resolveDefaultModelSelection, type T3Backend } from "../../t3/backend.ts";
 import type {
+  CheckpointId,
   ModelSelection,
   ProjectEntry,
   ProjectReadFileResult,
@@ -33,6 +34,7 @@ export interface WorkspaceSheetsDeps {
 export interface WorkspaceSheetsController {
   // Diff & checkpoint sheet
   readonly diffState: DiffPanelState;
+  diffSelectedCheckpointId: CheckpointId | undefined;
   loadDiffs(tab?: DiffSourceTab): Promise<void>;
   openDiffSheet(): void;
 
@@ -99,6 +101,7 @@ export function createWorkspaceSheetsController(
 
   const ctrl: WorkspaceSheetsController = {
     diffState,
+    diffSelectedCheckpointId: undefined,
 
     async loadDiffs(tab: DiffSourceTab = diffState.tab) {
       diffState.tab = tab;

@@ -1,0 +1,238 @@
+/* Confined styles for T3 Code's native Which-Key leader overlay (`overlay.modal`).
+   Uses Tern's theme CSS variables exclusively for dark/light contrast parity. */
+
+.t3wk-backdrop {
+	position: fixed;
+	inset: 0;
+	display: flex;
+	align-items: flex-end;
+	justify-content: center;
+	padding: 0 20px 36px 20px;
+	background: var(--dim, light-dark(rgba(0, 0, 0, 0.12), rgba(0, 0, 0, 0.34)));
+	box-sizing: border-box;
+	outline: none;
+	font-family: var(--ui-font, sans-serif);
+	color: var(--t1);
+}
+
+.t3wk-card {
+	width: 100%;
+	max-width: 880px;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 12px 14px;
+	border-radius: 12px;
+	background: var(--modal-fill, var(--bg-2));
+	backdrop-filter: var(--modal-filter);
+	border: 1px solid var(--l2);
+	box-shadow: var(--sheet-drop, 0 14px 36px light-dark(rgba(0, 0, 0, 0.16), rgba(0, 0, 0, 0.55)));
+	box-sizing: border-box;
+}
+
+.t3wk-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	padding-bottom: 8px;
+	border-bottom: 1px solid var(--l1);
+}
+
+.t3wk-head-left {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+
+.t3wk-brand {
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--t1);
+	white-space: nowrap;
+}
+
+.t3wk-leader-cap {
+	display: inline-flex;
+	align-items: center;
+	padding: 1px 6px;
+	border-radius: 5px;
+	background: color-mix(in srgb, var(--accent) 16%, var(--bg-3));
+	border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--l2));
+	color: var(--accent);
+	font-family: var(--mono-font, monospace);
+	font-size: 11px;
+	font-weight: 600;
+	white-space: nowrap;
+}
+
+.t3wk-ctx {
+	font-size: 12px;
+	color: var(--t2);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.t3wk-ny-pill {
+	display: inline-flex;
+	align-items: center;
+	padding: 1px 6px;
+	border-radius: 999px;
+	background: color-mix(in srgb, var(--warn) 18%, transparent);
+	color: var(--warn);
+	font-size: 11px;
+	font-weight: 600;
+	white-space: nowrap;
+}
+
+.t3wk-head-right {
+	font-size: 11px;
+	color: var(--t3);
+	white-space: nowrap;
+}
+
+.t3wk-grid {
+	display: grid;
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+	gap: 12px;
+}
+
+.t3wk-col {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+
+.t3wk-col-title {
+	font-size: 10.5px;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	color: var(--t3);
+	padding: 0 5px 4px 5px;
+}
+
+.t3wk-item {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	width: 100%;
+	padding: 3px 5px;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--t1);
+	font-family: inherit;
+	font-size: 12px;
+	text-align: left;
+	cursor: pointer;
+	box-sizing: border-box;
+}
+
+.t3wk-item:hover,
+.t3wk-item:focus-visible {
+	background: var(--fill-2, var(--bg-3));
+	outline: none;
+}
+
+.t3wk-item-danger .t3wk-lbl {
+	color: var(--bad);
+}
+
+.t3wk-key {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 28px;
+	height: 20px;
+	padding: 0 5px;
+	border-radius: 5px;
+	background: var(--fill-1, var(--bg-3));
+	border: 1px solid var(--l2);
+	color: var(--accent);
+	font-family: var(--mono-font, monospace);
+	font-size: 11px;
+	font-weight: 600;
+	flex-shrink: 0;
+	box-sizing: border-box;
+}
+
+.t3wk-item-danger .t3wk-key {
+	color: var(--bad);
+	border-color: color-mix(in srgb, var(--bad) 38%, var(--l2));
+}
+
+.t3wk-lbl {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--t1);
+}
+
+.t3wk-jumps {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex-wrap: wrap;
+	padding-top: 8px;
+	border-top: 1px solid var(--l1);
+}
+
+.t3wk-jumps-lbl {
+	font-size: 10.5px;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	color: var(--t3);
+	margin-right: 2px;
+}
+
+.t3wk-jbtn {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	max-width: 175px;
+	padding: 2px 7px 2px 3px;
+	border-radius: 6px;
+	border: 1px solid var(--l1);
+	background: var(--fill-1, var(--bg-1));
+	color: var(--t1);
+	font-family: inherit;
+	font-size: 11.5px;
+	cursor: pointer;
+}
+
+.t3wk-jbtn:hover,
+.t3wk-jbtn:focus-visible {
+	background: var(--fill-2, var(--bg-3));
+	border-color: var(--l2);
+	outline: none;
+}
+
+.t3wk-jnum {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 17px;
+	height: 17px;
+	border-radius: 4px;
+	background: var(--fill-2, var(--bg-3));
+	color: var(--accent);
+	font-family: var(--mono-font, monospace);
+	font-size: 10.5px;
+	font-weight: 600;
+	flex-shrink: 0;
+}
+
+.t3wk-jttl {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.t3wk-jbtn-ny {
+	border-color: color-mix(in srgb, var(--warn) 45%, var(--l1));
+}

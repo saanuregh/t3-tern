@@ -115,15 +115,30 @@ export async function runTabEventLoop(
   handlers: {
     readonly onError: (msg: string) => void;
     readonly onKey: (key: Key) => void;
+    readonly isTextInputFocused?: () => boolean;
+    readonly onFocus?: (id: string) => void;
   },
 ): Promise<void> {
   for await (const input of session) {
     if (input.type === "event") {
       if (input.event.ev === "error") handlers.onError(`Tern TSP error: ${input.event.msg}`);
+      else if (input.event.ev === "focus" && typeof input.event.id === "string") {
+        handlers.onFocus?.(input.event.id);
+      }
       continue;
     }
     const { key } = input;
-    if ((key.ctrl && key.name === "c") || key.name === "q") break;
+    if (key.ctrl && key.name === "c") break;
+    if (
+      key.name === "q" &&
+      !key.ctrl &&
+      !key.alt &&
+      !key.meta &&
+      !key.shift &&
+      !handlers.isTextInputFocused?.()
+    ) {
+      break;
+    }
     handlers.onKey(key);
   }
 }

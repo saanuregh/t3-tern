@@ -305,6 +305,17 @@ export const T3_MCP_FRIENDLY_LABELS: Record<
   t3_widget_set: { title: "Home widget", name: "t3" },
 };
 
+export function compactSingleLineTarget(
+  raw: string | null | undefined,
+  maxLen = 72,
+): string | undefined {
+  if (!raw) return undefined;
+  const flat = raw.replace(/\s+/g, " ").trim();
+  if (flat.length === 0) return undefined;
+  if (flat.length <= maxLen) return flat;
+  return `${flat.slice(0, maxLen - 1)}…`;
+}
+
 export function inferDynamicToolDisplay(
   toolName: string | null | undefined,
   input: unknown,
@@ -313,6 +324,7 @@ export function inferDynamicToolDisplay(
   readonly title: string;
   readonly target?: string;
   readonly rawPath?: string;
+  readonly rawCommand?: string;
   readonly startLine?: number;
   readonly url?: string;
   readonly targetKind?: "command" | "path" | "pattern" | "query" | "text";
@@ -375,11 +387,18 @@ export function inferDynamicToolDisplay(
     lower.includes("command") ||
     lower === "run"
   ) {
+    const rawCmd = pickStr("CommandLine", "command", "cmd");
+    const desc = pickStr("toolSummary", "description");
+    const isLongCmd = rawCmd ? rawCmd.includes("\n") || rawCmd.length > 72 : false;
+    const inlineCmd =
+      rawCmd && !isLongCmd && (!desc || desc.length + rawCmd.length <= 84) ? rawCmd : undefined;
+    const target = inlineCmd ?? (desc ? undefined : compactSingleLineTarget(rawCmd, 72));
     return {
       name: "bash",
-      title: "Run",
-      target: pickStr("CommandLine", "command", "cmd"),
-      targetKind: "command",
+      title: desc ?? "Run",
+      target,
+      rawCommand: rawCmd,
+      ...(target ? { targetKind: "command" as const } : {}),
     };
   }
   if (
@@ -389,7 +408,7 @@ export function inferDynamicToolDisplay(
     lower.includes("browser")
   ) {
     const u = pickStr("url", "Url");
-    const q = pickStr("query", "Query") ?? u;
+    const q = compactSingleLineTarget(pickStr("query", "Query") ?? u, 72);
     return {
       name: "web",
       title: rawName,
@@ -407,14 +426,30 @@ export function inferDynamicToolDisplay(
     return {
       name: "search",
       title: rawName,
-      target: pickStr("pattern", "Pattern", "query", "Query", "path", "Path"),
+      target: compactSingleLineTarget(
+        pickStr("pattern", "Pattern", "query", "Query", "path", "Path"),
+        72,
+      ),
       targetKind: "pattern",
     };
   }
   return {
     name: "tools",
     title: rawName,
-    target: pickStr("path", "Path", "file_path", "query", "Query", "command", "url", "name"),
+    target: compactSingleLineTarget(
+      pickStr(
+        "toolSummary",
+        "path",
+        "Path",
+        "file_path",
+        "query",
+        "Query",
+        "command",
+        "url",
+        "name",
+      ),
+      72,
+    ),
     targetKind: "text",
   };
 }

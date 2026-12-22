@@ -19,6 +19,7 @@ import { toFileHref, type TernBlockPlacement } from "../tern/ternBlocks.ts";
 import { withTspProps } from "../tern/tspProps.ts";
 import { renderDynamicToolItem } from "./dynamicTool.tsx";
 import {
+  compactSingleLineTarget,
   extractMarkdownLocalMedia,
   extractThreadIdFromLink,
   isMediaFilePath,
@@ -97,6 +98,15 @@ export interface TurnItemRenderCallbacks {
   readonly pendingRuntimeRequestIds?: ReadonlySet<RuntimeRequestId>;
   /** When true, pending approval/question items are omitted from the transcript so the caller can pin them above the composer. */
   readonly deferPendingRequestsToDock?: boolean;
+  /** Run IDs that already emitted an explicit `compaction` item (suppresses duplicate `/compact` trigger rows). */
+  readonly compactionRunIds?: ReadonlySet<RunId>;
+  /** Run IDs that already emitted a `run_interrupt_result` (suppresses duplicate completed `run_interrupt_request`). */
+  readonly interruptResultRunIds?: ReadonlySet<RunId>;
+  /** Currently active run IDs, used to show live compacting state for `/compact` runs before completion. */
+  readonly activeRunIds?: ReadonlySet<RunId>;
+  /** Deferred-work cursors currently being expanded via `getThreadHistoryPage`. */
+  readonly expandingDeferredCursors?: ReadonlySet<string>;
+  readonly onExpandDeferredWork?: (cursor: string) => void;
   readonly collapsedOverrides: ReadonlyMap<string, boolean>;
   readonly questionDrafts: ReadonlyMap<string, Record<string, string | readonly string[]>>;
   readonly secretDrafts?: ReadonlyMap<string, Record<string, string>>;
@@ -114,6 +124,9 @@ export interface TurnItemRenderCallbacks {
     requestId: RuntimeRequestId,
     answers: ProviderUserInputAnswers,
   ) => void;
+  /** Active primary waiting-card ID so only the first waiting card displays Ctrl+1..9 keycaps. */
+  readonly primaryPendingAskId?: string | null;
+  readonly onOpenSecretSheet?: (turnItemId: TurnItemId) => void;
   readonly onSecretDraftChange?: (turnItemId: TurnItemId, fieldKey: string, value: string) => void;
   readonly onAnswerSecretRequest?: (
     turnItemId: TurnItemId,
@@ -139,6 +152,18 @@ export interface TurnItemRenderCallbacks {
   readonly onQuoteText?: (text: string) => void;
   readonly onAskAbout?: (promptText: string) => void;
   readonly onForkFromRun?: (runId: RunId) => void;
+}
+
+export type CompactionTriggerKind = "beforeCacheExpires" | "onReturn" | "manual";
+
+export function detectCompactionTriggerUserMessage(
+  item: Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }>,
+): CompactionTriggerKind | null {
+  if (item.idleCompaction === "beforeCacheExpires") return "beforeCacheExpires";
+  if (item.idleCompaction === "onReturn") return "onReturn";
+  const trimmed = item.text.trim();
+  if (trimmed === "/compact" || trimmed.startsWith("/compact ")) return "manual";
+  return null;
 }
 
 export function isRuntimeRequestTurnItemPending(
@@ -250,8 +275,75 @@ export function renderProjectedTurnItem(
   const time = formatShortTime(item.startedAt ?? item.updatedAt);
   const useOmp = (cb.skin ?? "omp") === "omp";
 
+  if (item.deferredWork && item.deferredWork.cursor && item.deferredWork.itemCount > 0) {
+    const dw = item.deferredWork;
+    const expanding = cb.expandingDeferredCursors?.has(dw.cursor) === true;
+    const noun = dw.deferredTurn ? "folded turn" : "folded step";
+    const countLabel = `${dw.itemCount} ${noun}${dw.itemCount === 1 ? "" : "s"}`;
+    return (
+      <rule
+        key={key}
+        variant="line"
+        icon="layers"
+        label={countLabel}
+        time={time}
+        end={
+          cb.onExpandDeferredWork ? (
+            <button
+              key="dw_exp"
+              size="sm"
+              variant="quiet"
+              icon="chev-d"
+              disabled={expanding ? "Expanding folded steps…" : undefined}
+              onClick={() => cb.onExpandDeferredWork?.(dw.cursor)}
+            >
+              {expanding ? "Loading…" : "Expand"}
+            </button>
+          ) : undefined
+        }
+      />
+    );
+  }
+
   switch (item.type) {
     case "user_message": {
+      const compactTrigger = detectCompactionTriggerUserMessage(item);
+      if (compactTrigger !== null) {
+        if (item.runId && cb.compactionRunIds?.has(item.runId)) {
+          return null;
+        }
+        const isLive =
+          item.status === "running" ||
+          item.status === "pending" ||
+          Boolean(item.runId && cb.activeRunIds?.has(item.runId));
+        if (isLive) {
+          const timing = computeToolTiming(item);
+          const title =
+            compactTrigger === "beforeCacheExpires"
+              ? "Compacting before the cache expires…"
+              : compactTrigger === "onReturn"
+                ? "Compacting context…"
+                : "Compacting context…";
+          return (
+            <tool
+              key={key}
+              name="compaction"
+              title={title}
+              status="running"
+              age={timing.age}
+              frame="inline"
+            />
+          );
+        }
+        const doneLabel =
+          compactTrigger === "beforeCacheExpires"
+            ? "Auto-compacted before cache expiry"
+            : compactTrigger === "onReturn"
+              ? "Context compacted before sending"
+              : "Context compacted";
+        return <rule key={key} variant="line" icon="compaction" label={doneLabel} time={time} />;
+      }
+
       const attachments = item.attachments ?? [];
       const renderedAttachments = renderMessageAttachments(
         attachments,
@@ -285,33 +377,140 @@ export function renderProjectedTurnItem(
             ...(item.runId ? { "fork-here": () => cb.onForkFromRun?.(item.runId!) } : {}),
           }
         : undefined;
-      if (useOmp) {
-        return withTspProps(
-          <card key={key} role="omp.user" actions={userMenu} onAction={userActionHandlers}>
-            {item.text.length > 0
+      const scheduledPrefixMatch = /^\[Triggered by schedule task:\s*([^\r\n\]]+)\]\r?\n\r?\n/.exec(
+        item.text,
+      );
+      const displayText = scheduledPrefixMatch
+        ? item.text.slice(scheduledPrefixMatch[0].length)
+        : item.text;
+      const scheduledLabel = scheduledPrefixMatch?.[1]?.trim();
+
+      const attributionRule: JSX.Element | null =
+        item.scheduledTaskId || scheduledLabel ? (
+          <rule
+            key="attr_sched"
+            variant="line"
+            icon="clock"
+            label={
+              scheduledLabel
+                ? ([
+                    "Scheduled task",
+                    { t: ` · ${scheduledLabel}`, s: ["muted"] },
+                  ] as unknown as string)
+                : "Scheduled task"
+            }
+            time={time}
+          />
+        ) : item.linkedSender ? (
+          <rule
+            key="attr_link"
+            variant="line"
+            icon="server"
+            label={
+              [
+                "From remote thread",
+                { t: ` · ${truncateText(item.linkedSender.title, 72)}`, s: ["muted"] },
+              ] as unknown as string
+            }
+            time={time}
+          />
+        ) : item.senderThreadId ? (
+          <rule
+            key="attr_sender"
+            variant="line"
+            icon="message"
+            label="From another thread"
+            time={time}
+            end={
+              cb.onOpenThreadLink ? (
+                <button
+                  key="open_sender"
+                  size="sm"
+                  variant="quiet"
+                  icon="open"
+                  onClick={() => cb.onOpenThreadLink?.(item.senderThreadId!)}
+                >
+                  Open sender
+                </button>
+              ) : undefined
+            }
+          />
+        ) : item.workflowScript ? (
+          <rule key="attr_wf" variant="line" icon="play" label="Workflow step" time={time} />
+        ) : null;
+
+      const modelSwitchRule =
+        item.modelSwitch?.to?.model &&
+        item.modelSwitch.from?.model &&
+        item.modelSwitch.from.model !== item.modelSwitch.to.model ? (
+          <rule
+            key="msw"
+            variant="line"
+            icon="sparkles"
+            label={
+              [
+                "Switched model",
+                {
+                  t: ` · ${item.modelSwitch.from.model} → ${item.modelSwitch.to.model}`,
+                  s: ["muted"],
+                },
+              ] as unknown as string
+            }
+            time={time}
+          />
+        ) : null;
+      const freshContextRule = item.freshContext ? (
+        <rule key="fctx" variant="line" icon="sparkles" label="Fresh context" time={time} />
+      ) : null;
+      const hasLeadingRule = Boolean(attributionRule || modelSwitchRule || freshContextRule);
+      const cardNode = useOmp ? (
+        withTspProps(
+          <card
+            key={hasLeadingRule ? "umsg" : key}
+            role="omp.user"
+            actions={userMenu}
+            onAction={userActionHandlers}
+          >
+            {displayText.length > 0
               ? renderLinkedMd({
                   key: "md",
-                  text: item.text,
+                  text: displayText,
                   onOpenThreadLink: cb.onOpenThreadLink,
                 })
               : null}
             {renderedAttachments}
           </card>,
           { chatPart: "prompt" },
-        );
-      }
-      return (
-        <message key={key} variant="auto" side="end" author="You" time={time}>
-          {item.text.length > 0
+        )
+      ) : (
+        <message
+          key={hasLeadingRule ? "umsg" : key}
+          variant="auto"
+          side="end"
+          author="You"
+          time={time}
+        >
+          {displayText.length > 0
             ? renderLinkedMd({
                 key: "md",
-                text: item.text,
+                text: displayText,
                 onOpenThreadLink: cb.onOpenThreadLink,
               })
             : null}
           {renderedAttachments}
         </message>
       );
+      if (hasLeadingRule) {
+        return (
+          <col key={key} gap="xs">
+            {attributionRule}
+            {modelSwitchRule}
+            {freshContextRule}
+            {cardNode}
+          </col>
+        );
+      }
+      return cardNode;
     }
 
     case "assistant_message": {
@@ -428,46 +627,71 @@ export function renderProjectedTurnItem(
       const isRunning = rawStatus === "running" || rawStatus === "pending";
       const status: Status =
         !isRunning && rawStatus === "done" && commandIndicatesFailure(item) ? "error" : rawStatus;
-      const collapsed = cb.collapsedOverrides.get(key) ?? !isRunning;
+      const rawCmd = (item.command ?? item.input ?? "").trim();
+      const desc = item.description?.trim() ?? "";
+      const isMultiline = rawCmd.includes("\n");
+      const isLongCmd = isMultiline || rawCmd.length > 72;
+      const showCmdInline =
+        rawCmd.length > 0 && !isLongCmd && (desc.length === 0 || desc.length + rawCmd.length <= 84);
+      const headerTarget =
+        rawCmd.length === 0
+          ? undefined
+          : showCmdInline
+            ? rawCmd
+            : desc.length > 0
+              ? undefined
+              : truncateText(rawCmd.replace(/\s+/g, " "), 72);
+      const showCmdInBody = rawCmd.length > 0 && !showCmdInline;
       const liveOut = cb.liveCommandOutputs?.get(row.sourceItemId);
       const rawOutput = liveOut && liveOut.length > 0 ? liveOut : (item.output ?? "");
       const output = rawOutput.length > 0 ? truncateText(rawOutput, 12_000) : "";
       const parsedTrace =
         status === "error" && rawOutput.length > 0 ? parseStacktrace(rawOutput) : null;
+      const hasBody = showCmdInBody || output.length > 0 || parsedTrace !== null;
+      // Keep running commands with no output yet to one crisp header line; auto-expand once output streams in.
+      const defaultCollapsed = !(isRunning && output.length > 0);
+      const collapsed = cb.collapsedOverrides.get(key) ?? defaultCollapsed;
       const timing = computeToolTiming(item);
+      const menuItems = [
+        ...(rawCmd.length > 0 && cb.onCopyText
+          ? [{ id: "copy", label: "Copy command", icon: "copy" as const }]
+          : []),
+        ...(cb.onOpenShell
+          ? [{ id: "open-shell", label: "Open worktree shell", icon: "terminal" as const }]
+          : []),
+      ];
       return withTspProps(
         <tool
           key={key}
           name="bash"
-          title={item.description ?? "Run"}
-          target={item.input}
-          targetKind="command"
+          title={desc || "Run"}
+          target={headerTarget}
+          targetKind={headerTarget ? "command" : undefined}
           exit={item.exitCode}
           status={status}
           age={timing.age}
           took={timing.took}
-          collapsible
+          collapsible={hasBody}
           collapsed={collapsed}
           preview={isRunning ? { tail: 8 } : { tail: 6 }}
-          actions={
-            cb.onOpenShell
-              ? {
-                  menu: [
-                    { id: "copy", label: "Copy command", icon: "copy" },
-                    { id: "open-shell", label: "Open worktree shell", icon: "terminal" },
-                  ],
-                }
-              : undefined
-          }
+          actions={menuItems.length > 0 ? { menu: menuItems } : undefined}
           onAction={
-            cb.onOpenShell
+            menuItems.length > 0
               ? {
-                  "open-shell": () => cb.onOpenShell?.(),
+                  ...(rawCmd.length > 0 && cb.onCopyText
+                    ? { copy: () => cb.onCopyText?.(rawCmd) }
+                    : {}),
+                  ...(cb.onOpenShell ? { "open-shell": () => cb.onOpenShell?.() } : {}),
                 }
               : undefined
           }
           onToggle={(ev) => cb.onToggleCollapse(key, ev.collapsed ?? !collapsed)}
         >
+          {showCmdInBody ? (
+            <code key="cmd" lang="bash">
+              {truncateText(rawCmd, 4000)}
+            </code>
+          ) : null}
           {parsedTrace ? (
             <stacktrace
               key="st"
@@ -489,7 +713,7 @@ export function renderProjectedTurnItem(
         </tool>,
         {
           lang: "bash",
-          ...(item.input ? { command: item.input } : {}),
+          ...(showCmdInline ? { command: rawCmd } : {}),
           ...(timing.at !== undefined ? { at: timing.at } : {}),
         },
       );
@@ -575,6 +799,7 @@ export function renderProjectedTurnItem(
                         "ask-file": () => cb.onAskAbout?.(`Regarding @${item.fileName} — `),
                       }
                     : {}),
+                  ...(cb.onCopyText ? { copy: () => cb.onCopyText?.(item.fileName) } : {}),
                 }
               : undefined
           }
@@ -594,17 +819,72 @@ export function renderProjectedTurnItem(
       );
     }
 
+    case "file_read": {
+      const lineRange =
+        item.startLine !== undefined
+          ? item.endLine !== undefined
+            ? `L${item.startLine}-${item.endLine}`
+            : `L${item.startLine}`
+          : undefined;
+      const canOpen = Boolean(cb.onOpenFile && item.fileName);
+      const href = !cb.isRemote ? toFileHref(item.fileName, cb.cwd, item.startLine) : undefined;
+      const timing = computeToolTiming(item);
+      const isImageRead = !cb.isRemote && isMediaFilePath(item.fileName);
+      const hasBody = isImageRead || Boolean(item.content && item.content.length > 0);
+      const collapsed = cb.collapsedOverrides.get(key) ?? true;
+      return withTspProps(
+        <tool
+          key={key}
+          name="read"
+          title="Read"
+          target={item.fileName}
+          targetKind="path"
+          href={href}
+          meta={lineRange ? [lineRange] : undefined}
+          status={mapToolStatus(item.status)}
+          age={timing.age}
+          took={timing.took}
+          frame={hasBody ? "card" : "inline"}
+          collapsible={hasBody}
+          collapsed={collapsed}
+          tools={canOpen ? [{ id: "open-file", label: "Open" }] : undefined}
+          onAction={
+            canOpen
+              ? {
+                  "open-file": () =>
+                    cb.onOpenFile?.(item.fileName, {
+                      line: item.startLine,
+                      placement: "default",
+                    }),
+                }
+              : undefined
+          }
+          onToggle={(ev) => cb.onToggleCollapse(key, ev.collapsed ?? !collapsed)}
+        >
+          {isImageRead ? (
+            <media key="media" path={item.fileName} />
+          ) : item.content && item.content.length > 0 ? (
+            <code key="code" path={item.fileName}>
+              {truncateText(item.content, 4000)}
+            </code>
+          ) : null}
+        </tool>,
+        timing.at !== undefined ? { at: timing.at } : {},
+      );
+    }
+
     case "file_search": {
       const results = item.results ?? [];
       const count = results.length;
       const collapsed = cb.collapsedOverrides.get(key) ?? true;
+      const target = compactSingleLineTarget(item.pattern ?? item.query ?? item.path, 72);
       return (
         <tool
           key={key}
           name="search"
           title="Search files"
-          target={item.pattern ?? ""}
-          targetKind="pattern"
+          target={target}
+          targetKind={target ? "pattern" : undefined}
           meta={count > 0 ? [`${count} match${count === 1 ? "" : "es"}`] : undefined}
           status={mapToolStatus(item.status)}
           frame={count > 0 ? "card" : "inline"}
@@ -638,19 +918,44 @@ export function renderProjectedTurnItem(
     }
 
     case "web_search": {
-      const query = item.patterns?.join(", ") ?? "";
-      const count = item.results?.length;
+      const rawQuery = item.query ?? item.queries?.join(", ") ?? item.patterns?.join(", ") ?? "";
+      const query = compactSingleLineTarget(rawQuery, 76);
+      const results = item.results ?? [];
+      const count = results.length;
+      const collapsed = cb.collapsedOverrides.get(key) ?? true;
       return (
         <tool
           key={key}
           name="web"
           title="Web search"
           target={query}
-          targetKind="query"
-          meta={count !== undefined ? [`${count} result${count === 1 ? "" : "s"}`] : undefined}
+          targetKind={query ? "query" : undefined}
+          meta={count > 0 ? [`${count} result${count === 1 ? "" : "s"}`] : undefined}
           status={mapToolStatus(item.status)}
-          frame="inline"
-        />
+          frame={count > 0 ? "card" : "inline"}
+          collapsible={count > 0}
+          collapsed={collapsed}
+          onToggle={(ev) => cb.onToggleCollapse(key, ev.collapsed ?? !collapsed)}
+        >
+          {count > 0 ? (
+            <col key="ws_res" gap="none">
+              {results.slice(0, 12).map((res, idx) => (
+                <button
+                  key={`wr_${idx}`}
+                  size="sm"
+                  variant="quiet"
+                  icon="globe"
+                  href={res.url}
+                  onClick={() => {
+                    if (res.url) cb.onOpenUrl?.(res.url);
+                  }}
+                >
+                  {compactSingleLineTarget(res.title ?? res.url ?? "Result", 84) ?? "Result"}
+                </button>
+              ))}
+            </col>
+          ) : null}
+        </tool>
       );
     }
 
@@ -668,25 +973,31 @@ export function renderProjectedTurnItem(
 
     case "checkpoint": {
       const fileCount = item.filesTotal?.count ?? item.files.length;
+      const label =
+        fileCount > 0
+          ? ["Checkpoint", { t: ` · ${fileCount} file${fileCount === 1 ? "" : "s"}`, s: ["muted"] }]
+          : "Checkpoint";
       return (
         <rule
           key={key}
-          variant="pin"
-          icon="git-commit"
-          label={`Checkpoint · ${fileCount} file${fileCount === 1 ? "" : "s"}`}
+          variant="line"
+          icon="history"
+          label={label as unknown as string}
           time={time}
           end={
             cb.onOpenCheckpointDiffs ? (
-              <buttons key="cp_end" size="sm">
-                <button
-                  key="cp_diff"
-                  size="sm"
-                  variant="quiet"
-                  icon="diff"
-                  onClick={() => cb.onOpenCheckpointDiffs?.("thread")}
-                >
-                  Diff
-                </button>
+              <row key="cp_end" gap="xs" align="center">
+                {fileCount > 0 ? (
+                  <button
+                    key="cp_diff"
+                    size="sm"
+                    variant="quiet"
+                    icon="diff"
+                    onClick={() => cb.onOpenCheckpointDiffs?.("thread")}
+                  >
+                    Diff
+                  </button>
+                ) : null}
                 <button
                   key="cp_rev"
                   size="sm"
@@ -696,7 +1007,7 @@ export function renderProjectedTurnItem(
                 >
                   Restore
                 </button>
-              </buttons>
+              </row>
             ) : undefined
           }
         />
@@ -761,44 +1072,108 @@ export function renderProjectedTurnItem(
     }
 
     case "system_notice": {
-      return withTspProps(
+      const tone = item.level === "error" ? "error" : item.level === "warn" ? "warn" : undefined;
+      const icon = item.level === "error" || item.level === "warn" ? "warn" : "info";
+      return (
         <rule
           key={key}
-          variant="note"
-          icon={item.level === "error" ? "alert-circle" : "info"}
-          label={item.message}
+          variant="line"
+          icon={icon}
+          tone={tone}
+          label={truncateText(item.message, 160)}
           time={time}
-        />,
-        { chatPart: "notice" },
+        />
       );
     }
 
     case "compaction": {
-      return withTspProps(
+      const formatTok = (n: number | null | undefined): string | null => {
+        if (typeof n !== "number" || !Number.isFinite(n) || n < 0) return null;
+        if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+        if (n >= 1_000) return `${Math.round(n / 1_000)}k`;
+        return String(Math.round(n));
+      };
+      if (item.status === "running" || item.status === "pending") {
+        const timing = computeToolTiming(item);
+        return (
+          <tool
+            key={key}
+            name="compaction"
+            title="Compacting context…"
+            status="running"
+            age={timing.age}
+            frame="inline"
+          />
+        );
+      }
+      if (item.status === "failed") {
+        return (
+          <rule
+            key={key}
+            variant="line"
+            icon="warn"
+            tone="error"
+            label={
+              item.summary
+                ? `Compaction failed · ${truncateText(item.summary, 100)}`
+                : "Compaction failed"
+            }
+            time={time}
+          />
+        );
+      }
+      const before = formatTok(item.beforeTokenCount);
+      const after = formatTok(item.afterTokenCount);
+      const delta = before && after ? `${before} → ${after}` : after ? `${after} tokens` : null;
+      const detailParts = [delta, item.summary ? truncateText(item.summary, 100) : null].filter(
+        (p): p is string => Boolean(p),
+      );
+      const label =
+        detailParts.length > 0
+          ? ["Context compacted", { t: ` · ${detailParts.join(" · ")}`, s: ["muted"] }]
+          : "Context compacted";
+      return (
         <rule
           key={key}
-          variant="note"
-          icon="layers"
-          label={
-            item.summary ? `Compacted · ${truncateText(item.summary, 120)}` : "Context compacted"
-          }
+          variant="line"
+          icon="compaction"
+          label={label as unknown as string}
           time={time}
-        />,
-        { chatPart: "notice" },
+        />
       );
     }
 
-    case "run_interrupt_request":
+    case "run_interrupt_request": {
+      const isLive = item.status === "running" || item.status === "pending";
+      if (!isLive && item.runId && cb.interruptResultRunIds?.has(item.runId)) {
+        return null;
+      }
+      if (isLive) {
+        const timing = computeToolTiming(item);
+        return (
+          <tool
+            key={key}
+            name="stop"
+            title="Stopping…"
+            target={
+              item.message && item.message !== "Stopped by user"
+                ? compactSingleLineTarget(item.message, 72)
+                : undefined
+            }
+            status="running"
+            age={timing.age}
+            frame="inline"
+          />
+        );
+      }
+      return (
+        <rule key={key} variant="line" icon="stop" label={item.message || "Stopped"} time={time} />
+      );
+    }
+
     case "run_interrupt_result": {
-      return withTspProps(
-        <rule
-          key={key}
-          variant="note"
-          icon="stop"
-          label={`Stopped · ${item.message}`}
-          time={time}
-        />,
-        { chatPart: "notice" },
+      return (
+        <rule key={key} variant="line" icon="stop" label={item.message || "Stopped"} time={time} />
       );
     }
 

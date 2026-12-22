@@ -2,14 +2,14 @@
 import { node, type ActionEvent, type EditEvent, type JSX } from "@stencil-hq/tern";
 import type {
   OrchestrationV2PendingBackgroundTask,
-  OrchestrationV2ProjectedTurnItem,
   OrchestrationV2PromptSuggestion,
-  OrchestrationV2SearchThreadResult,
   OrchestrationV2ThreadProjection,
   ProviderInteractionMode,
   RunId,
   RuntimeMode,
   ThreadId,
+  ThreadIssueLink,
+  ThreadPullRequestLink,
 } from "../../t3/contracts.ts";
 
 import { computeDraftDecorations, type DraftState } from "../composer/draft.ts";
@@ -23,6 +23,8 @@ import {
   type ResolvedEffortControl,
   type ResolvedFastModeControl,
 } from "../composer/ompDock.tsx";
+import type { PendingAsk } from "../keys/ask.ts";
+import { actionHint } from "../keys/threadActions.ts";
 import type { StagedPendingAttachment } from "./assets.ts";
 import { withTspProps } from "../tern/tspProps.ts";
 
@@ -51,9 +53,9 @@ export interface ThreadComposerDockProps {
   readonly bgDetailsOpen?: boolean;
   readonly onToggleBgDetails?: () => void;
   readonly projection: OrchestrationV2ThreadProjection | null;
-  readonly visibleItems: readonly OrchestrationV2ProjectedTurnItem[];
   readonly childShellsById: ReadonlyMap<ThreadId, { readonly title: string }>;
   readonly pendingRequestNodes: readonly JSX.Element[];
+  readonly pendingAsk?: PendingAsk | null;
   readonly parentThreadId: ThreadId | null;
   readonly parentThreadTitle: string;
   readonly pendingAttachments: readonly StagedPendingAttachment[];
@@ -73,28 +75,14 @@ export interface ThreadComposerDockProps {
   readonly currentCwd: string | null;
   readonly checkoutKindLabel: string;
   readonly ctxMeter: ReturnType<typeof deriveContextMeterProps>;
-  readonly primaryPr?: {
-    readonly number: number;
-    readonly url: string;
-    readonly snapshot?: { readonly title?: string; readonly state?: string } | null;
-  };
-  readonly primaryIssue?: {
-    readonly displayKey: string;
-    readonly title: string;
-    readonly url: string;
-  };
+  readonly primaryPr?: Pick<ThreadPullRequestLink, "number" | "url" | "snapshot" | "watch">;
+  readonly primaryIssue?: Pick<ThreadIssueLink, "displayKey" | "title" | "url">;
+  readonly linkedIssues?: readonly Pick<ThreadIssueLink, "displayKey" | "title" | "url">[];
   readonly branchLabel?: string;
   readonly reconnectingNotice?: string | null;
   readonly lastError?: string | null;
   readonly onDismissError?: () => void;
   readonly lastToast: ComposerToastNotice | null;
-  readonly findOpen: boolean;
-  readonly findQuery: string;
-  readonly findLoading: boolean;
-  readonly findResult: OrchestrationV2SearchThreadResult | null;
-  readonly onClearFind: () => void;
-  readonly onStepFind: (offset: -1 | 1) => void;
-  readonly onCloseFind: () => void;
   readonly onStopRun: () => void;
   readonly onPromoteQueuedToSteer: (queuedRunId: RunId, targetRunId: RunId) => void;
   readonly onCancelQueuedRun: (queuedRunId: RunId) => void;
@@ -115,7 +103,6 @@ export interface ThreadComposerDockProps {
   readonly onOpenThreadPicker: () => void;
   readonly onOpenPrefs: () => void;
   readonly onOpenShell: (cwd: string) => void;
-  readonly onOpenUrl: (url: string) => void;
   readonly onOpenBranchSheet: () => void;
 }
 
@@ -127,7 +114,6 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
     forceStopArmed,
     activeRunStartedAt,
     projection,
-    visibleItems,
     childShellsById,
     pendingRequestNodes,
     parentThreadId,
@@ -151,12 +137,9 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
     ctxMeter,
     primaryPr,
     primaryIssue,
+    linkedIssues,
     branchLabel,
     lastToast,
-    findOpen,
-    findQuery,
-    findLoading,
-    findResult,
   } = props;
 
   const quietAgentsPill = renderQuietSubagentsPill({
@@ -217,81 +200,6 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
           </row>
         </card>
       ) : null}
-      {findOpen ? (
-        <card key="find_bar" head="Find in thread">
-          <col key="fb_col" gap="xs">
-            <row key="fb_row" gap="xs" align="center">
-              <input
-                key="fb_in"
-                icon="search"
-                clear
-                placeholder="Type to search messages… (Enter next, Shift+Enter prev, Esc close)"
-                text={findQuery}
-                cursor={findQuery.length}
-                onAction={{ clear: () => props.onClearFind() }}
-              />
-              <badge
-                key="fb_cnt"
-                tone={findResult && findResult.totalMatches > 0 ? "accent" : "muted"}
-              >
-                {findLoading
-                  ? "searching…"
-                  : findResult
-                    ? findResult.totalMatches > 0
-                      ? `${findResult.activeIndex + 1} / ${findResult.totalMatches}`
-                      : "0 matches"
-                    : "type query"}
-              </badge>
-              <button
-                key="fb_prev"
-                size="sm"
-                variant="quiet"
-                disabled={!findResult || findResult.totalMatches === 0}
-                onClick={() => props.onStepFind(-1)}
-              >
-                Prev
-              </button>
-              <button
-                key="fb_next"
-                size="sm"
-                variant="quiet"
-                disabled={!findResult || findResult.totalMatches === 0}
-                onClick={() => props.onStepFind(1)}
-              >
-                Next
-              </button>
-              <button
-                key="fb_close"
-                size="sm"
-                variant="quiet"
-                icon="x"
-                onClick={() => props.onCloseFind()}
-              />
-            </row>
-            {(() => {
-              const matchedEntryId = findResult?.match?.entryId;
-              if (!matchedEntryId) return null;
-              const hitRow = visibleItems.find((r) => r.sourceItemId === matchedEntryId);
-              if (!hitRow) return null;
-              const item = hitRow.item;
-              const preview =
-                "text" in item && typeof item.text === "string"
-                  ? item.text
-                  : "output" in item && typeof item.output === "string"
-                    ? item.output
-                    : "input" in item && typeof item.input === "string"
-                      ? item.input
-                      : "";
-              const snippet = preview.replace(/\s+/g, " ").trim().slice(0, 180);
-              return snippet ? (
-                <text key="fb_snip" tone="muted">
-                  {`Match (${item.type}): ${snippet}`}
-                </text>
-              ) : null;
-            })()}
-          </col>
-        </card>
-      ) : null}
 
       {activityRow}
 
@@ -314,6 +222,11 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
       {pendingRequestNodes.length > 0 ? (
         <col key="pending_reqs" role="t3.composer.pending" gap="xs">
           {pendingRequestNodes}
+          {props.pendingAsk && props.pendingAsk.pendingCount > 1 ? (
+            <text key="pending_more" tone="muted">
+              {`${props.pendingAsk.pendingCount - 1} more waiting — Ctrl+1…${props.pendingAsk.options.length} targets the first card`}
+            </text>
+          ) : null}
         </col>
       ) : null}
 
@@ -379,12 +292,18 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
                 maxLines={8}
                 placeholder={
                   !composerActive
-                    ? "Pick a thread (Ctrl+K) or start a new one (Ctrl+N)…"
+                    ? `Pick a thread (${actionHint("threads")}) or start a new one (${actionHint("newThread")})…`
                     : props.draftLaunching
                       ? "Starting thread…"
-                      : running
-                        ? "Steer turn (Enter) or queue next (Alt+Enter)…"
-                        : "Ask anything. @ files, $ skills, / commands"
+                      : props.pendingAsk?.kind === "question"
+                        ? `Type your own answer, or Ctrl+1${props.pendingAsk.options.length > 1 ? `–${props.pendingAsk.options.length}` : ""} to pick`
+                        : props.pendingAsk?.kind === "approval"
+                          ? "Type to steer, or Ctrl+1 Allow · Ctrl+2 Session · Ctrl+3 Deny"
+                          : props.pendingAsk?.kind === "secret"
+                            ? "Press Ctrl+1 to open masked secret sheet, or Ctrl+2 to decline"
+                            : running
+                              ? "Steer turn (Enter) or queue next (Alt+Enter)…"
+                              : `Ask anything · ${actionHint("palette")} actions · @ files · / commands`
                 }
                 onFocus={() => props.onFocusEditor()}
                 onEdit={(ev) => props.onEditDraft(ev)}
@@ -419,7 +338,7 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
                     size="sm"
                     variant="quiet"
                     icon="plus"
-                    title="Attach files (opens file picker)"
+                    title={`Attach files (${actionHint("attachFile")})`}
                     onClick={() => props.onAttachFiles()}
                   />
                   {interactionMode === "plan" ? (
@@ -429,7 +348,7 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
                       variant="primary"
                       icon="compass"
                       on
-                      title="Plan mode ON — click or press Shift+Tab to exit"
+                      title={`Plan mode ON — click or press ${actionHint("plan")} to exit`}
                       onClick={() => props.onTogglePlanMode()}
                     >
                       Plan
@@ -461,7 +380,7 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
                       role="t3.composer.trigger"
                       gap="xs"
                       align="center"
-                      title="Model, effort, speed & permissions (Ctrl+M)"
+                      title={`Model, effort, speed & permissions (${actionHint("model")})`}
                       onClick={() => props.onOpenModelPicker()}
                     >
                       <icon key="mic" name={modelIcon ?? "sparkles"} />
@@ -505,8 +424,8 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
                             icon="stop"
                             title={
                               forceStopArmed
-                                ? "Force stop stuck agent process (Ctrl+X)"
-                                : "Stop running turn (Ctrl+X)"
+                                ? `Force stop stuck agent process (${actionHint("stop")})`
+                                : `Stop running turn (${actionHint("stop")})`
                             }
                             onClick={() => props.onStopRun()}
                           >
@@ -543,7 +462,7 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
                     size="sm"
                     variant="quiet"
                     icon="list"
-                    title="Browse threads (Ctrl+K)"
+                    title={`Browse threads (${actionHint("threads")})`}
                     onClick={() => props.onOpenThreadPicker()}
                   >
                     Browse threads
@@ -557,7 +476,6 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
         </col>,
         {
           composerPart: "composer",
-          ...(pendingRequestNodes.length > 0 ? { folded: true } : {}),
         },
       )}
 
@@ -565,12 +483,12 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
         <seg
           key="foot_env"
           icon={isRemoteEnv ? "server" : "laptop"}
-          tone={props.reconnectingNotice ? "warn" : props.lastError ? "error" : undefined}
+          tone={props.reconnectingNotice ? "warning" : props.lastError ? "error" : undefined}
           priority={2}
           title={
             props.reconnectingNotice
               ? `${props.reconnectingNotice} · Host: ${hostLabel} (${hostUrl})`
-              : `Host: ${hostLabel} (${hostUrl}) · Thread options (Ctrl+,)`
+              : `Host: ${hostLabel} (${hostUrl}) · Thread options (${actionHint("prefs")})`
           }
           onClick={() => props.onOpenPrefs()}
         >
@@ -593,7 +511,7 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
               key="foot_ws"
               icon={props.draftWorkspaceMode === "worktree" ? "git-branch" : "folder"}
               priority={1}
-              title="Toggle Local checkout / New worktree (Ctrl+W)"
+              title={`Toggle Local checkout / New worktree (${actionHint("toggleWorktree")})`}
               onClick={() => props.onToggleDraftWorkspaceMode?.()}
             >
               {props.draftWorkspaceMode === "worktree" ? "New worktree" : "Local checkout"}
@@ -624,31 +542,105 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
             {ctxMeter.label}
           </seg>
         ) : null}
-        {primaryPr ? (
-          <seg
-            key="foot_pr"
-            side="right"
-            icon="pr"
-            priority={1}
-            title={`Open PR #${primaryPr.number}${primaryPr.snapshot?.title ? ` — ${primaryPr.snapshot.title}` : ""} in Tern Browser`}
-            onClick={() => props.onOpenUrl(primaryPr.url)}
-          >
-            {primaryPr.snapshot?.state
-              ? `#${primaryPr.number} · ${primaryPr.snapshot.state}`
-              : `PR #${primaryPr.number}`}
-          </seg>
-        ) : primaryIssue ? (
-          <seg
-            key="foot_iss"
-            side="right"
-            icon="link"
-            priority={1}
-            title={`Open ${primaryIssue.displayKey}${primaryIssue.title ? ` — ${primaryIssue.title}` : ""} in Tern Browser`}
-            onClick={() => props.onOpenUrl(primaryIssue.url)}
-          >
-            {primaryIssue.displayKey}
-          </seg>
-        ) : null}
+        {primaryPr
+          ? (() => {
+              const snap = primaryPr.snapshot;
+              const watch = primaryPr.watch;
+              const isWatching = Boolean(watch && !watch.stoppedAt);
+              const failedCount = watch?.failedChecks?.length ?? 0;
+              const conflicting =
+                watch?.conflicting === true || snap?.mergeability?.toLowerCase() === "conflicting";
+              const needsRebase = watch?.rebaseRequired === true || snap?.rebaseRequired === true;
+              const checksState = snap?.checksState?.toLowerCase();
+              const rawState = snap?.isDraft ? "draft" : snap?.state?.toLowerCase();
+
+              const statusTag =
+                failedCount > 0
+                  ? `✗ ${failedCount} failed`
+                  : conflicting
+                    ? "conflicts"
+                    : needsRebase
+                      ? "rebase"
+                      : checksState === "failure" || checksState === "error"
+                        ? "checks failed"
+                        : watch?.checksPending || checksState === "pending"
+                          ? isWatching
+                            ? "watching CI"
+                            : "checks…"
+                          : watch?.passed || checksState === "success"
+                            ? "✓"
+                            : isWatching
+                              ? "watching"
+                              : null;
+
+              const prTone: "success" | "error" | "warning" | "accent" | "muted" | undefined =
+                failedCount > 0 ||
+                conflicting ||
+                checksState === "failure" ||
+                checksState === "error"
+                  ? "error"
+                  : needsRebase || snap?.reviewDecision?.toLowerCase() === "changes_requested"
+                    ? "warning"
+                    : rawState === "merged" || watch?.passed || checksState === "success"
+                      ? "success"
+                      : isWatching || watch?.checksPending || checksState === "pending"
+                        ? "accent"
+                        : rawState === "closed" || rawState === "draft"
+                          ? "muted"
+                          : undefined;
+
+              const labelParts = [`#${primaryPr.number}`, rawState ?? null, statusTag].filter(
+                (p): p is string => Boolean(p),
+              );
+
+              const prUrl = primaryPr.url?.trim() || undefined;
+              const tipParts = [
+                `PR #${primaryPr.number}${snap?.title ? ` — ${snap.title}` : ""}`,
+                snap?.reviewDecision ? `Review: ${snap.reviewDecision}` : null,
+                failedCount > 0
+                  ? `Failed checks: ${watch!.failedChecks!.slice(0, 4).join(", ")}`
+                  : null,
+                isWatching ? `Watching${watch?.until ? ` until ${watch.until}` : ""}` : null,
+                prUrl ? "Click to open PR" : null,
+              ].filter((p): p is string => Boolean(p));
+
+              return (
+                <seg
+                  key="foot_pr"
+                  side="right"
+                  icon="pr"
+                  tone={prTone}
+                  priority={1}
+                  title={tipParts.join(" · ")}
+                  href={prUrl}
+                  actions={prUrl ? { click: "open", menu: ["open", "copy"] } : undefined}
+                >
+                  {labelParts.join(" · ")}
+                </seg>
+              );
+            })()
+          : null}
+        {(linkedIssues && linkedIssues.length > 0
+          ? linkedIssues
+          : primaryIssue
+            ? [primaryIssue]
+            : []
+        ).map((iss, idx) => {
+          const issUrl = iss.url?.trim() || undefined;
+          return (
+            <seg
+              key={`foot_iss_${idx}`}
+              side="right"
+              icon="link"
+              priority={1}
+              title={`Open ${iss.displayKey}${iss.title ? ` — ${iss.title}` : ""}`}
+              href={issUrl}
+              actions={issUrl ? { click: "open", menu: ["open", "copy"] } : undefined}
+            >
+              {iss.displayKey}
+            </seg>
+          );
+        })}
         {(activeThreadId || props.draftMode) && branchLabel ? (
           <seg
             key="foot_br"
@@ -657,8 +649,8 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
             priority={3}
             title={
               props.draftMode
-                ? "Pick base branch for new thread"
-                : "Switch branch, launch PR thread, or inspect diffs"
+                ? `Pick base branch for new thread (${actionHint("branch")})`
+                : `Switch branch, launch PR thread, or inspect diffs (${actionHint("branch")})`
             }
             onClick={() => props.onOpenBranchSheet()}
           >

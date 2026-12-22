@@ -7,6 +7,7 @@ import type {
   ThreadId,
   TurnItemId,
   WorkflowRunsSnapshot,
+  WorktreeSetupSnapshot,
 } from "../t3/contracts.ts";
 import type { ThreadStreamState } from "../t3/reducers.ts";
 
@@ -56,6 +57,13 @@ interface ReplayablePromptSuggestionSub {
   readonly onError: (err: unknown) => void;
 }
 
+interface ReplayableWorktreeSetupSub {
+  readonly threadId: ThreadId;
+  sub: T3SubscriptionHandle;
+  readonly onSnapshot: (snapshot: WorktreeSetupSnapshot | null) => void;
+  readonly onError: (err: unknown) => void;
+}
+
 interface UpstreamEntry {
   readonly key: string;
   endpoint: T3ServerEndpoint;
@@ -77,6 +85,7 @@ interface UpstreamEntry {
   readonly threadStreams: Map<string, SharedThreadStream>;
   readonly commandOutputSubs: Map<string, ReplayableCommandOutputSub>;
   readonly promptSuggestionSubs: Map<string, ReplayablePromptSuggestionSub>;
+  readonly worktreeSetupSubs: Map<string, ReplayableWorktreeSetupSub>;
 }
 
 interface ClientConnState {
@@ -94,6 +103,53 @@ export interface MuxServerOptions {
 export interface MuxServerHandle {
   readonly socketPath: string;
   readonly stop: () => Promise<void>;
+}
+
+interface TriageUndoRecord {
+  readonly upstreamKey: string;
+  readonly threadId: ThreadId;
+  readonly threadTitle: string;
+  readonly method:
+    | "settleThread"
+    | "unsettleThread"
+    | "snoozeThread"
+    | "unsnoozeThread"
+    | "pinThread"
+    | "unpinThread"
+    | "markThreadUnread";
+  readonly prevSettled: boolean;
+  readonly prevSnoozedUntil: string | null;
+  readonly prevPinned: boolean;
+  readonly label: string;
+}
+
+const TRIAGE_UNDO_METHODS = new Set<string>([
+  "settleThread",
+  "unsettleThread",
+  "snoozeThread",
+  "unsnoozeThread",
+  "pinThread",
+  "unpinThread",
+  "markThreadUnread",
+]);
+
+function describeUndoAction(method: TriageUndoRecord["method"], title: string): string {
+  switch (method) {
+    case "settleThread":
+      return `Undo settle “${title}”`;
+    case "unsettleThread":
+      return `Undo move to Inbox “${title}”`;
+    case "snoozeThread":
+      return `Undo snooze “${title}”`;
+    case "unsnoozeThread":
+      return `Undo unsnooze “${title}”`;
+    case "pinThread":
+      return `Undo pin “${title}”`;
+    case "unpinThread":
+      return `Undo unpin “${title}”`;
+    case "markThreadUnread":
+      return `Undo mark unread “${title}”`;
+  }
 }
 
 const ALLOWED_CALL_METHODS = new Set<string>(MUX_CALL_METHODS);
@@ -117,6 +173,7 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
   const upstreams = new Map<string, UpstreamEntry>();
   const pendingUpstreams = new Map<string, Promise<UpstreamEntry>>();
   const activeSockets = new Set<Socket<ClientConnState>>();
+  let lastTriageRecord: TriageUndoRecord | null = null;
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;
 
@@ -191,6 +248,12 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
     for (const holder of entry.promptSuggestionSubs.values()) {
       holder.sub = entry.client.subscribePromptSuggestion(holder.threadId, {
         onSuggestion: holder.onSuggestion,
+        onError: holder.onError,
+      });
+    }
+    for (const holder of entry.worktreeSetupSubs.values()) {
+      holder.sub = entry.client.subscribeWorktreeSetup(holder.threadId, {
+        onSnapshot: holder.onSnapshot,
         onError: holder.onError,
       });
     }
@@ -300,6 +363,7 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
         threadStreams: new Map(),
         commandOutputSubs: new Map(),
         promptSuggestionSubs: new Map(),
+        worktreeSetupSubs: new Map(),
       };
 
       upstreams.set(key, entry);
@@ -629,9 +693,120 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
           send(socket, { kind: "response", id: req.id, ok: true, result: true });
           return;
         }
+
+        if (req.kind === "worktreeSetup") {
+          if (!req.threadId) {
+            send(socket, { kind: "response", id: req.id, ok: false, error: "threadId required" });
+            return;
+          }
+          const subKey = `${req.subId}:${Math.random().toString(36).slice(2, 8)}`;
+          const onSnapshot = (snapshot: WorktreeSetupSnapshot | null) => {
+            send(socket, {
+              kind: "event",
+              subId: req.subId,
+              eventKind: "worktreeSetup",
+              data: snapshot,
+            });
+          };
+          const onError = (err: unknown) => {
+            send(socket, {
+              kind: "event",
+              subId: req.subId,
+              eventKind: "error",
+              data: err instanceof Error ? err.message : String(err),
+            });
+          };
+          const holder: ReplayableWorktreeSetupSub = {
+            threadId: req.threadId as ThreadId,
+            sub: entry.client.subscribeWorktreeSetup(req.threadId as ThreadId, {
+              onSnapshot,
+              onError,
+            }),
+            onSnapshot,
+            onError,
+          };
+          entry.worktreeSetupSubs.set(subKey, holder);
+          socket.data.cleanups.set(req.subId, () => {
+            entry.worktreeSetupSubs.delete(subKey);
+            void holder.sub.close().catch(() => {});
+          });
+          send(socket, { kind: "response", id: req.id, ok: true, result: true });
+          return;
+        }
       }
 
       if (req.op === "call") {
+        if (req.method === "getLastTriageUndo") {
+          send(socket, {
+            kind: "response",
+            id: req.id,
+            ok: true,
+            result: lastTriageRecord
+              ? {
+                  available: true,
+                  label: lastTriageRecord.label,
+                  threadId: lastTriageRecord.threadId,
+                  threadTitle: lastTriageRecord.threadTitle,
+                }
+              : { available: false },
+          });
+          return;
+        }
+        if (req.method === "undoLastTriage") {
+          const rec = lastTriageRecord;
+          if (!rec) {
+            send(socket, { kind: "response", id: req.id, ok: true, result: { undone: false } });
+            return;
+          }
+          const targetEntry = upstreams.get(rec.upstreamKey);
+          if (!targetEntry) {
+            lastTriageRecord = null;
+            send(socket, { kind: "response", id: req.id, ok: true, result: { undone: false } });
+            return;
+          }
+          lastTriageRecord = null;
+          switch (rec.method) {
+            case "settleThread":
+              await targetEntry.client.unsettleThread(rec.threadId);
+              break;
+            case "unsettleThread":
+              await targetEntry.client.settleThread(rec.threadId);
+              break;
+            case "snoozeThread":
+              if (rec.prevSnoozedUntil) {
+                await targetEntry.client.snoozeThread(rec.threadId, rec.prevSnoozedUntil);
+              } else {
+                await targetEntry.client.unsnoozeThread(rec.threadId);
+              }
+              break;
+            case "unsnoozeThread":
+              if (rec.prevSnoozedUntil) {
+                await targetEntry.client.snoozeThread(rec.threadId, rec.prevSnoozedUntil);
+              }
+              break;
+            case "pinThread":
+              await targetEntry.client.unpinThread(rec.threadId);
+              break;
+            case "unpinThread":
+              await targetEntry.client.pinThread(rec.threadId);
+              break;
+            case "markThreadUnread":
+              await targetEntry.client.visitThread(rec.threadId, { opened: true });
+              break;
+          }
+          send(socket, {
+            kind: "response",
+            id: req.id,
+            ok: true,
+            result: {
+              undone: true,
+              label: rec.label,
+              threadId: rec.threadId,
+              threadTitle: rec.threadTitle,
+            },
+          });
+          return;
+        }
         if (!ALLOWED_CALL_METHODS.has(req.method)) {
           send(socket, {
             kind: "response",
@@ -653,7 +828,29 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
           });
           return;
         }
+        let pendingUndo: TriageUndoRecord | null = null;
+        if (TRIAGE_UNDO_METHODS.has(req.method) && typeof req.args[0] === "string") {
+          const tid = req.args[0] as ThreadId;
+          const prev = entry.shellSnapshot?.threads.find((t) => t.id === tid);
+          const title = prev?.title ?? tid;
+          const method = req.method as TriageUndoRecord["method"];
+          pendingUndo = {
+            upstreamKey: entry.key,
+            threadId: tid,
+            threadTitle: title,
+            method,
+            prevSettled: prev
+              ? prev.settledOverride === "settled" || prev.settledAt !== null
+              : false,
+            prevSnoozedUntil: prev?.snoozedUntil ?? null,
+            prevPinned: Boolean(prev?.pinnedAt),
+            label: describeUndoAction(method, title),
+          };
+        }
         const result = await fn.apply(entry.client, [...req.args]);
+        if (pendingUndo) {
+          lastTriageRecord = pendingUndo;
+        }
         send(socket, { kind: "response", id: req.id, ok: true, result: result ?? null });
         return;
       }
@@ -754,8 +951,12 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
       for (const holder of entry.promptSuggestionSubs.values()) {
         await holder.sub.close().catch(() => {});
       }
+      for (const holder of entry.worktreeSetupSubs.values()) {
+        await holder.sub.close().catch(() => {});
+      }
       entry.commandOutputSubs.clear();
       entry.promptSuggestionSubs.clear();
+      entry.worktreeSetupSubs.clear();
       await entry.shellSub.close().catch(() => {});
       await entry.workflowsSub.close().catch(() => {});
       await entry.client.close().catch(() => {});

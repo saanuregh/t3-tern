@@ -8,15 +8,20 @@ import {
 } from "../../t3/backend.ts";
 import type { ModelSelection, ProjectId, ThreadId } from "../../t3/contracts.ts";
 import { isLoopbackUrl } from "../../t3/discover.ts";
-import { prependThreadHistory, type ThreadStreamState } from "../../t3/reducers.ts";
+import {
+  mergeDeferredHistoryPage,
+  prependThreadHistory,
+  type ThreadStreamState,
+} from "../../t3/reducers.ts";
 import { createOsc5522FilteredInput } from "../composer/clipboardPaste.ts";
 import { clearDraft, createDraft } from "../composer/draft.ts";
 import { createThreadDraftStore } from "../composer/draftStore.ts";
-import { resolveEffortControl } from "../composer/ompDock.tsx";
+import { extractLatestTodoPhases, resolveEffortControl } from "../composer/ompDock.tsx";
 import { sortThreadsForPicker, threadStatusBadge } from "../overlays/modals.tsx";
 import {
   openPathInTern,
   openRemoteFileViaSsh,
+  runTernPluginAction,
   writeOsc2,
   writeOsc7,
   writeOsc99,
@@ -33,7 +38,15 @@ import {
   readGitBranchForCwd,
   resolveRemoteSshHost,
 } from "./helpers.tsx";
-import { dispatchThreadGlobalKey, dispatchThreadModalKey, type ThreadModalKind } from "./keys.ts";
+import {
+  dispatchSheetPaste,
+  dispatchThreadGlobalKey,
+  dispatchThreadModalKey,
+  type ThreadModalKeyContext,
+  type ThreadModalKind,
+} from "./keys.ts";
+import type { ThreadActionHandlers, ThreadActionId } from "../keys/threadActions.ts";
+import { createPaneAskAndPalette } from "./paneAskAndPalette.ts";
 import { renderThreadSurface } from "./render.tsx";
 import { createThreadSearchController } from "./search.ts";
 import { isDraftActive, type ThreadPaneState } from "./state.ts";
@@ -127,13 +140,14 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     threadState: null,
     loadedHistoryPages: [],
     loadingEarlierHistory: false,
+    loadedDeferredPages: [],
+    expandingDeferredCursors: new Set(),
+    worktreeSetup: null,
+    cancellingWorktreeSetup: false,
     reconnectingNotice: null,
     lastError: null,
     lastToast: null,
-    activeModal:
-      options.initialThreadId === undefined && !options.autoSelectLatest && !options.initialDraft
-        ? "threads"
-        : "none",
+    activeModal: "none",
     resolvedGitBranch: null,
     resolvedGitBranchCwd: null,
     promptSuggestion: null,
@@ -148,8 +162,12 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     draftInteractionMode: "default",
     draftLaunching: false,
     ui: {
+      paletteQuery: "",
+      paletteSelectedId: undefined,
       prefsPage: "thread",
+      prefsFocusRowId: undefined,
       agentsFilter: "all",
+      agentsSelectedId: undefined,
       agentsExpandedId: null,
       bgDetailsOpen: false,
       modelPickerQuery: "",
@@ -159,6 +177,8 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
       runtimePickerSelected: "auto-accept-edits",
       projectPickerQuery: "",
       projectPickerSelectedId: undefined,
+      secretItemId: null,
+      secretFocusedFieldIdx: 0,
     },
     draft: createDraft(),
     savedDrafts: createThreadDraftStore(),
@@ -182,9 +202,11 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
 
   let threadSub: T3SubscriptionHandle | null = null;
   let promptSuggestionSub: T3SubscriptionHandle | null = null;
+  let worktreeSetupSub: T3SubscriptionHandle | null = null;
   let toastSeq = 0;
   let planCommentSeq = 0;
-  let lastOscState: "idle" | "working" | "blocked" | null = null;
+  let lastOscState: "idle" | "working" | "blocked" | "done" | "error" | null = null;
+  let lastOscSig: string | null = null;
   let lastWorkingSinceMs: number | null = null;
   let lastOscCwd: string | null = null;
   let lastOscTitle: string | null = null;
@@ -426,38 +448,6 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     focusEditor();
   };
 
-  const triagePickerThread = async (
-    tid: ThreadId,
-    action: "settle" | "pin" | "snooze",
-  ): Promise<void> => {
-    const target = search.getMergedShellThreads().find((t) => t.id === tid);
-    try {
-      if (action === "settle") {
-        if (target?.settledAt) {
-          await client.unsettleThread(tid);
-          notify("Moved back to Inbox");
-        } else {
-          await client.settleThread(tid);
-          notify("Thread settled");
-        }
-      } else if (action === "pin") {
-        if (target?.pinnedAt) {
-          await client.unpinThread(tid);
-          notify("Thread unpinned");
-        } else {
-          await client.pinThread(tid);
-          notify("Thread pinned");
-        }
-      } else {
-        await client.snoozeThread(tid, new Date(Date.now() + 60 * 60_000).toISOString());
-        notify("Snoozed 1 hour");
-      }
-    } catch (err) {
-      state.lastError = err instanceof Error ? err.message : String(err);
-      render();
-    }
-  };
-
   const enterDraftMode = async (opts?: {
     readonly projectId?: ProjectId | null;
     readonly workspaceMode?: "root" | "worktree";
@@ -470,9 +460,14 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     threadSub = await closeSubscription(threadSub);
     commandOutput.clear();
     promptSuggestionSub = await closeSubscription(promptSuggestionSub);
+    worktreeSetupSub = await closeSubscription(worktreeSetupSub);
     state.activeThreadId = null;
     state.threadState = null;
     state.promptSuggestion = null;
+    state.worktreeSetup = null;
+    state.cancellingWorktreeSetup = false;
+    state.loadedDeferredPages = [];
+    state.expandingDeferredCursors.clear();
     state.activeModal = "none";
     state.lastError = null;
     ui.bgDetailsOpen = false;
@@ -536,26 +531,77 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
   const updateOscStatus = (): void => {
     const shellThread = activeShellThread();
     const projection = state.threadState?.projection;
+    const label = projection?.thread.title ?? shellThread?.title ?? "T3 Code";
+    const pendingAsk = askAndPalette.getCurrentPendingAsk();
     const hasPendingRequest =
+      pendingAsk !== null ||
       (shellThread?.pendingRuntimeRequest ?? null) !== null ||
       (projection?.runtimeRequests.some((req) => req.status === "pending") ?? false);
-    const next: "idle" | "working" | "blocked" = hasPendingRequest
-      ? "blocked"
-      : isCurrentThreadRunning()
-        ? "working"
-        : "idle";
-    if (next === lastOscState) return;
+
+    const running = isCurrentThreadRunning();
+    const latestRunStatus = projection?.runs[projection.runs.length - 1]?.status;
+    let next: "idle" | "working" | "blocked" | "done" | "error";
+    if (hasPendingRequest) {
+      next = "blocked";
+    } else if (running) {
+      next = "working";
+    } else if (lastOscState === "working" && latestRunStatus === "failed") {
+      next = "error";
+    } else if (lastOscState === "working") {
+      next = "done";
+    } else {
+      next = "idle";
+    }
+
+    let kind: "permission" | "question" | "auth" | undefined;
+    let msg: string | undefined;
+    let progress: number | undefined;
+
+    if (next === "blocked") {
+      if (pendingAsk?.kind === "approval") kind = "permission";
+      else if (pendingAsk?.kind === "question") kind = "question";
+      else if (pendingAsk?.kind === "secret") kind = "auth";
+      msg = pendingAsk?.title ?? shellThread?.pendingRuntimeRequest?.detail ?? "Waiting on you";
+    } else if (next === "working") {
+      if (state.worktreeSetup?.phase === "running") {
+        const activeStage = state.worktreeSetup.stages.find((s) => s.status === "running");
+        if (typeof activeStage?.percent === "number") progress = activeStage.percent;
+        msg = "Setting up worktree";
+      } else if (projection) {
+        const todo = extractLatestTodoPhases(projection);
+        const todoItems = todo ? todo.flatMap((p) => p.items ?? []) : [];
+        if (todoItems.length > 0) {
+          const done = todoItems.filter((it) => it.status === "done").length;
+          progress = Math.round((done / todoItems.length) * 100);
+          msg = `${done}/${todoItems.length} tasks`;
+        }
+      }
+    } else if (next === "done") {
+      msg = "Turn finished";
+    } else if (next === "error") {
+      msg = "Run failed";
+    }
+
+    const sig = `${next}|${kind ?? ""}|${label}|${msg ?? ""}|${progress ?? ""}`;
+    if (sig === lastOscSig) return;
 
     const prev = lastOscState;
     lastOscState = next;
-    writeOsc7501(next);
+    lastOscSig = sig;
+    writeOsc7501(next, {
+      id: state.activeThreadId ?? undefined,
+      kind,
+      title: next === "idle" ? undefined : label,
+      msg,
+      progress,
+    });
 
-    const label = projection?.thread.title ?? shellThread?.title ?? "T3 Code";
     if (next === "working") {
       lastWorkingSinceMs = Date.now();
     } else if (next === "blocked") {
       if (!options.pinned) writeOsc99("T3 Code · Approval needed", label);
     } else if (
+      (next === "done" || next === "idle") &&
       prev === "working" &&
       lastWorkingSinceMs !== null &&
       Date.now() - lastWorkingSinceMs >= 10_000
@@ -615,13 +661,13 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
 
     threadSub = await closeSubscription(threadSub);
     promptSuggestionSub = await closeSubscription(promptSuggestionSub);
+    worktreeSetupSub = await closeSubscription(worktreeSetupSub);
 
     state.activeThreadId = threadId;
     state.draftMode = false;
     state.draftLaunching = false;
     state.threadState = null;
     state.activeModal = "none";
-    search.threadPickerSelectedId = threadId;
     state.lastError = null;
     ui.agentsFilter = "all";
     ui.agentsExpandedId = null;
@@ -634,6 +680,10 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     lastVisitedStamp = null;
     state.loadedHistoryPages = [];
     state.loadingEarlierHistory = false;
+    state.loadedDeferredPages = [];
+    state.expandingDeferredCursors.clear();
+    state.worktreeSetup = null;
+    state.cancellingWorktreeSetup = false;
     state.reconnectingNotice = null;
     state.turnItemCache.clear();
     syncPaneCwd();
@@ -649,6 +699,9 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
       for (const page of state.loadedHistoryPages) {
         merged = prependThreadHistory(merged, page, page.hasMoreHistory ? page.nextCursor : null);
       }
+      for (const entry of state.loadedDeferredPages) {
+        merged = mergeDeferredHistoryPage(merged, entry.cursor, entry.page);
+      }
       return merged;
     };
 
@@ -656,7 +709,9 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
       onState: (next) => {
         state.reconnectingNotice = null;
         state.threadState =
-          state.loadedHistoryPages.length > 0 ? applyLoadedHistoryPages(next) : next;
+          state.loadedHistoryPages.length > 0 || state.loadedDeferredPages.length > 0
+            ? applyLoadedHistoryPages(next)
+            : next;
         syncPaneCwd();
         updateOscStatus();
         preloadImageAttachments();
@@ -675,7 +730,62 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
         },
       });
     }
+    if (client.subscribeWorktreeSetup) {
+      worktreeSetupSub = client.subscribeWorktreeSetup(threadId, {
+        onSnapshot: (nextSetup) => {
+          if (state.activeThreadId !== threadId) return;
+          state.worktreeSetup = nextSetup;
+          if (!nextSetup || nextSetup.phase !== "running") {
+            state.cancellingWorktreeSetup = false;
+          }
+          render();
+        },
+      });
+    }
     focusEditor();
+  };
+
+  const expandDeferredWork = async (cursor: string): Promise<void> => {
+    const tid = state.activeThreadId;
+    if (
+      !tid ||
+      !cursor ||
+      state.expandingDeferredCursors.has(cursor) ||
+      !client.getThreadHistoryPage
+    ) {
+      return;
+    }
+    state.expandingDeferredCursors.add(cursor);
+    render();
+    try {
+      const page = await client.getThreadHistoryPage(tid, cursor);
+      if (state.activeThreadId !== tid || !state.threadState) return;
+      state.loadedDeferredPages = [...state.loadedDeferredPages, { cursor, page }];
+      state.threadState = mergeDeferredHistoryPage(state.threadState, cursor, page);
+      preloadImageAttachments();
+      notify(`Expanded ${page.items.length} folded step${page.items.length === 1 ? "" : "s"}`);
+    } catch (err) {
+      state.lastError = err instanceof Error ? err.message : String(err);
+    } finally {
+      state.expandingDeferredCursors.delete(cursor);
+      render();
+    }
+  };
+
+  const cancelWorktreeSetup = async (): Promise<void> => {
+    const tid = state.activeThreadId;
+    if (!tid || state.cancellingWorktreeSetup || !client.cancelWorktreeSetup) return;
+    state.cancellingWorktreeSetup = true;
+    render();
+    try {
+      await client.cancelWorktreeSetup(tid);
+      notify("Worktree setup cancellation requested");
+    } catch (err) {
+      state.lastError = err instanceof Error ? err.message : String(err);
+    } finally {
+      state.cancellingWorktreeSetup = false;
+      render();
+    }
   };
 
   const loadEarlierTurns = async (): Promise<void> => {
@@ -719,65 +829,12 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
   const search = createThreadSearchController({
     client,
     state,
-    initialIncludeSettled: options.includeSettled,
-    initialThreadId: options.initialThreadId,
     getCurrentCwd,
     getCurrentModelSelection,
-    setModal,
     focusEditor,
     render: () => render(),
-    notify: (msg) => notify(msg),
-    onBuiltInAction: (action) => {
-      switch (action) {
-        case "toggle-plan":
-          void actions.togglePlanMode();
-          return;
-        case "open-models":
-          openModelPicker();
-          return;
-        case "open-diffs":
-          workspaceSheets.openDiffSheet();
-          return;
-        case "open-prefs":
-          setModal("prefs");
-          return;
-        case "open-agents":
-          openAgentsSheet();
-          return;
-        case "open-find":
-          search.openFindBar();
-          return;
-        case "open-branch":
-          workspaceSheets.openBranchSheet("branches");
-          return;
-        case "open-pr":
-          workspaceSheets.openBranchSheet("pr");
-          return;
-        case "fork-thread":
-          void actions.forkCurrentThread();
-          return;
-        case "toggle-pin":
-          void actions.togglePinThread();
-          return;
-        case "toggle-settle":
-          void actions.toggleSettleThread();
-          return;
-        case "toggle-fold-all":
-          toggleFoldAllTools();
-          return;
-        case "stop-run":
-          void actions.stopActiveRun();
-          return;
-        case "mark-unread":
-          if (state.activeThreadId) {
-            state.manuallyMarkedUnread = true;
-            void client
-              .markThreadUnread(state.activeThreadId)
-              .then(() => notify("Marked unread"))
-              .catch(handleStreamError);
-          }
-          return;
-      }
+    onBuiltInAction: (actionId: ThreadActionId) => {
+      actionHandlers[actionId]();
     },
   });
 
@@ -799,9 +856,221 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     notify,
   });
 
+  const askAndPalette = createPaneAskAndPalette({
+    client,
+    state,
+    actions,
+    getActiveShellThread: () => activeShellThread(),
+    isCurrentThreadRunning,
+    getCurrentCwd,
+    openThreadShell,
+    setModal,
+    render: () => render(),
+    notify: (msg) => notify(msg),
+    setError: handleStreamError,
+    actionHandlers: () => actionHandlers,
+  });
+
+  const openThreadHub = (): void => {
+    void runTernPluginAction("plugin.t3code.quick_switch").then((handled) => {
+      if (handled) return;
+      // Fallback when running without the Tern companion plugin: reuse the Action Palette
+      const projectsById = new Map(
+        (state.shellSnapshot?.projects ?? []).map((p) => [p.id, p.title]),
+      );
+      const threads = sortThreadsForPicker(state.shellSnapshot?.threads ?? []).slice(0, 60);
+      askAndPalette.openRowActions(
+        threads.map((t) => {
+          const badge = threadStatusBadge(t);
+          const proj = projectsById.get(t.projectId) ?? "No project";
+          return {
+            id: `thread:${t.id}`,
+            label: t.title,
+            detail: `${proj} · ${badge.text}`,
+            group: t.settledAt ? "Settled" : t.pendingRuntimeRequest ? "Needs you" : "Active",
+            run: () => void selectThread(t.id),
+          };
+        }),
+        "Switch thread",
+      );
+    });
+  };
+
+  const openTernReview = (): void => {
+    setModal("none");
+    void runTernPluginAction("plugin.t3code.review_changes").then((ok) => {
+      if (!ok) notify("Tern Review changes requires the Tern plugin (or use <leader> V)");
+    });
+  };
+
+  const openTernGit = (): void => {
+    setModal("none");
+    void runTernPluginAction("plugin.t3code.git_block").then((ok) => {
+      if (!ok) notify("Tern Git block requires the Tern plugin (or use <leader> G)");
+    });
+  };
+
+  const actionHandlers: ThreadActionHandlers = {
+    palette: () => askAndPalette.openPalette(),
+    threads: () => openThreadHub(),
+    newThread: () => openNewThreadDialog(),
+    model: () => openModelPicker(),
+    plan: () => void actions.togglePlanMode(),
+    runtime: () => openRuntimePicker(),
+    toggleFast: () => void actions.toggleFastMode(),
+    attachFile: () => void workspaceSheets.openFilePickerForAttach(),
+    toggleWorktree: () => toggleDraftWorkspaceMode(),
+    pickProject: () => openProjectPicker(),
+    branch: () => workspaceSheets.openBranchSheet("branches"),
+    pr: () => workspaceSheets.openBranchSheet("pr"),
+    diffs: () => workspaceSheets.openDiffSheet(),
+    openShell: () => {
+      const cwd = getCurrentCwd();
+      if (cwd) openThreadShell(cwd);
+    },
+    agents: () => openAgentsSheet(),
+    foldAll: () => toggleFoldAllTools(),
+    stop: () => void actions.stopActiveRun(),
+    prefs: () => {
+      ui.prefsFocusRowId = undefined;
+      setModal("prefs");
+    },
+    settle: () => void actions.toggleSettleThread(),
+    pin: () => void actions.togglePinThread(),
+    snooze: () => {
+      if (!state.activeThreadId) return;
+      void client
+        .snoozeThread(state.activeThreadId, new Date(Date.now() + 60 * 60_000).toISOString())
+        .then(() => notify("Snoozed 1 hour"))
+        .catch(handleStreamError);
+    },
+    markUnread: () => {
+      if (!state.activeThreadId) return;
+      state.manuallyMarkedUnread = true;
+      void client
+        .markThreadUnread(state.activeThreadId)
+        .then(() => notify("Marked unread"))
+        .catch(handleStreamError);
+    },
+    fork: () => void actions.forkCurrentThread(),
+    archive: () => {
+      if (!state.activeThreadId) return;
+      void client
+        .archiveThread(state.activeThreadId)
+        .then(() => notify("Archived thread"))
+        .catch(handleStreamError);
+    },
+    undoTriage: () => {
+      if (!client.undoLastTriage) {
+        notify("Undo triage requires the shared daemon");
+        return;
+      }
+      void client
+        .undoLastTriage()
+        .then((res) => notify(res.undone ? (res.label ?? "Undone") : "Nothing to undo"))
+        .catch(handleStreamError);
+    },
+    openParent: () => {
+      const lin = state.threadState?.projection?.thread.lineage ?? activeShellThread()?.lineage;
+      if (lin && lin.kind === "child" && lin.parentThreadId) {
+        void selectThread(lin.parentThreadId);
+      }
+    },
+    loadEarlier: () => void loadEarlierTurns(),
+    copyLastReply: () => askAndPalette.copyLastAssistantReply(),
+    dismissError: () => {
+      state.lastError = null;
+      render();
+    },
+    cancelWorktreeSetup: () => void cancelWorktreeSetup(),
+  };
+
+  const buildModalCtx = (): ThreadModalKeyContext => ({
+    activeModal: state.activeModal,
+    setModal,
+    render,
+    ui,
+    sheets: workspaceSheets,
+    getCheckpoints: () => state.threadState?.projection?.checkpoints ?? [],
+    confirmRevertCheckpoint: (scopeId, cpId) => {
+      if (!state.activeThreadId) return;
+      void client
+        .revertCheckpoint(state.activeThreadId, scopeId, cpId, true)
+        .then(() => {
+          workspaceSheets.diffState.confirmRevertId = null;
+          notify("Reverted to checkpoint");
+          void workspaceSheets.loadDiffs(workspaceSheets.diffState.tab);
+        })
+        .catch((err) => {
+          workspaceSheets.diffState.error = err instanceof Error ? err.message : String(err);
+          workspaceSheets.diffState.confirmRevertId = null;
+          render();
+        });
+    },
+    openTernReview: !isRemoteEnv ? openTernReview : undefined,
+    openTernGit: !isRemoteEnv ? openTernGit : undefined,
+    openFileViewExternal: () => {
+      const viewPath = workspaceSheets.getFileViewPath();
+      const viewLine = workspaceSheets.getFileViewLine();
+      if (!isRemoteEnv) {
+        openPathInTern(viewPath, { cwd: getCurrentCwd(), line: viewLine });
+        setModal("none");
+      } else if (remoteSshHost) {
+        openRemoteFileViaSsh(remoteSshHost, viewPath, {
+          cwd: getCurrentCwd(),
+          line: viewLine,
+          placement: "beside",
+        });
+        setModal("none");
+        notify(`Opened ${viewPath} on ${remoteSshHost} via SSH`);
+      }
+    },
+    copyFileViewPath: () => {
+      const viewPath = workspaceSheets.getFileViewPath();
+      const cwd = getCurrentCwd();
+      writeOsc52Copy(cwd ? `${cwd}/${viewPath}` : viewPath);
+      notify("Copied file path");
+    },
+    copyFileViewContents: () => {
+      const result = workspaceSheets.getFileViewResult();
+      if (result) {
+        writeOsc52Copy(result.contents);
+        notify("Copied file contents");
+      }
+    },
+    secret: askAndPalette.getSecretSlice(),
+    getPaletteItems: () => askAndPalette.getPaletteItems(),
+    projects: state.shellSnapshot?.projects ?? [],
+    availableModels: state.availableModels,
+    getSubagents: () => state.threadState?.projection?.subagents ?? [],
+    stopChildThread: (childId) => {
+      void client
+        .stopThread(childId)
+        .then(() => notify("Stopped subagent"))
+        .catch(handleStreamError);
+    },
+    getPrefsRowIds: () => askAndPalette.getPrefsRowIds(),
+    activatePrefsRow: (rowId, dir) => askAndPalette.activatePrefsRow(rowId, dir),
+    getCurrentEffortControl,
+    getCurrentCwd,
+    pickDraftProject,
+    openNewThreadDialog,
+    selectThread,
+    pickModelChoice: (c, keep) => actions.pickModelChoice(c, keep),
+    pickEffortChoice: (id, close) => actions.pickEffortChoice(id, close),
+    pickRuntimeMode: (mode) => actions.pickRuntimeMode(mode),
+    openDiffFileInEditor,
+    askAboutDiffFile,
+    attachLocalFilePaths: (paths) => assets.attachLocalFilePaths(paths),
+  });
+
   onClipboardImage = (ev) => assets.queuePendingImage(ev);
   onClipboardText = (text) => {
-    if (state.activeModal !== "none" || text.length === 0) return;
+    if (text.length === 0) return;
+    if (state.activeModal !== "none") {
+      dispatchSheetPaste(text, buildModalCtx());
+      return;
+    }
     const before = draft.text.slice(0, draft.cursor);
     const after = draft.text.slice(draft.cursor);
     draft.text = `${before}${text}${after}`;
@@ -811,6 +1080,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
   };
 
   const renderScheduler = createRenderScheduler(() => {
+    askAndPalette.syncPendingAskTracking();
     renderThreadSurface({
       surface,
       editorNodeId: EDITOR_NODE_ID,
@@ -835,7 +1105,12 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
       syncLiveCommandOutputSubs,
       selectThread: (id) => selectThread(id),
       loadEarlierTurns,
+      expandDeferredWork,
+      cancelWorktreeSetup,
       openNewThreadDialog,
+      openThreadHub,
+      openTernReview,
+      openTernGit,
       openProjectPicker,
       pickDraftProject,
       toggleDraftWorkspaceMode,
@@ -845,6 +1120,10 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
       openThreadShell,
       openDiffFileInEditor,
       askAboutDiffFile,
+      openSecretSheet: (turnItemId) => askAndPalette.openSecretSheet(turnItemId),
+      getPaletteTitle: () => askAndPalette.getPaletteTitle(),
+      getPaletteItems: () => askAndPalette.getPaletteItems(),
+      getSecretSheetView: () => askAndPalette.getSecretSheetView(),
       setModal,
       focusEditor,
       render,
@@ -915,29 +1194,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     surface.focus(null);
   }
 
-  const handleModalKey = (key: Key): boolean =>
-    dispatchThreadModalKey(key, {
-      activeModal: state.activeModal,
-      setModal,
-      render,
-      ui,
-      search,
-      sheets: workspaceSheets,
-      projects: state.shellSnapshot?.projects ?? [],
-      availableModels: state.availableModels,
-      getCurrentEffortControl,
-      getCurrentCwd,
-      pickDraftProject,
-      openNewThreadDialog,
-      selectThread,
-      triagePickerThread,
-      pickModelChoice: (c, keep) => actions.pickModelChoice(c, keep),
-      pickEffortChoice: (id, close) => actions.pickEffortChoice(id, close),
-      pickRuntimeMode: (mode) => actions.pickRuntimeMode(mode),
-      openDiffFileInEditor,
-      askAboutDiffFile,
-      attachLocalFilePaths: (paths) => assets.attachLocalFilePaths(paths),
-    });
+  const handleModalKey = (key: Key): boolean => dispatchThreadModalKey(key, buildModalCtx());
 
   try {
     for await (const input of session) {
@@ -967,6 +1224,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
         continue;
       }
 
+      const currentPendingAsk = askAndPalette.getCurrentPendingAsk();
       dispatchThreadGlobalKey(key, {
         draft,
         activeMention: search.getActiveMention(),
@@ -984,22 +1242,16 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
           focusEditor();
         },
         isCurrentThreadRunning,
-        togglePlanMode: () => actions.togglePlanMode(),
-        openThreadPicker: () => search.openThreadPicker(),
-        openNewThreadDialog,
-        openModelPicker,
-        openRuntimePicker,
-        openDiffSheet: () => workspaceSheets.openDiffSheet(),
-        openAgentsSheet,
-        openFindBar: () => search.openFindBar(),
-        toggleFoldAllTools,
+        isDraftMode: () => isDraftActive(state),
+        pendingAsk: currentPendingAsk,
+        isAskGuarded: () => askAndPalette.isAskGuarded(currentPendingAsk),
+        wasDraftEmptyWhenAskArrived: () => askAndPalette.wasDraftEmptyWhenAskArrived(),
+        handleAskOption: (opt) => askAndPalette.handleAskOption(opt),
+        handleAskSubmitText: (text) => askAndPalette.handleAskSubmitText(text),
+        handleAskSubmitMulti: () => askAndPalette.handleAskSubmitMulti(),
+        runAction: (id) => actionHandlers[id](),
         recallPromptHistory: (dir) => actions.recallPromptHistory(dir),
         resetPromptHistoryNav: () => actions.resetPromptHistoryNav(),
-        stopActiveRun: () => actions.stopActiveRun(),
-        toggleSettleThread: () => actions.toggleSettleThread(),
-        isDraftMode: () => isDraftActive(state),
-        toggleDraftWorkspaceMode,
-        openPrefs: () => setModal("prefs"),
         submitText: (text, mode) => actions.submitText(text, mode),
         submitAndNextThread: () => actions.submitAndNextThread(),
         submitAndNewThread: () => actions.submitAndNewThread(),
@@ -1016,6 +1268,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     writeOsc7501("idle");
     filteredPaste.dispose();
     commandOutput.clear();
+    await closeSubscription(worktreeSetupSub);
     await closeSubscription(promptSuggestionSub);
     await closeSubscription(threadSub);
     if (navSub) await closeSubscription(navSub);

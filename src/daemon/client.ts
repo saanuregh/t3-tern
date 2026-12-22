@@ -11,6 +11,7 @@ import type {
   ThreadId,
   TurnItemId,
   WorkflowRunsSnapshot,
+  WorktreeSetupSnapshot,
 } from "../t3/contracts.ts";
 import type { ThreadStreamState } from "../t3/reducers.ts";
 
@@ -42,7 +43,14 @@ import {
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 type MuxClientPayload = DistributiveOmit<MuxClientRequest, "id">;
 type MuxSubKind =
-  "shell" | "thread" | "workflows" | "status" | "nav" | "commandOutput" | "promptSuggestion";
+  | "shell"
+  | "thread"
+  | "workflows"
+  | "status"
+  | "nav"
+  | "commandOutput"
+  | "promptSuggestion"
+  | "worktreeSetup";
 
 const DEFAULT_MUX_REQUEST_TIMEOUT_MS = 30_000;
 const MUX_HELLO_TIMEOUT_MS = 10_000;
@@ -521,6 +529,16 @@ class MuxT3ClientImpl {
     },
   ) {
     return this.#sub("promptSuggestion", h.onSuggestion, h.onError, threadId);
+  }
+
+  subscribeWorktreeSetup(
+    threadId: ThreadId,
+    h: {
+      readonly onSnapshot: (s: WorktreeSetupSnapshot | null) => void;
+      readonly onError?: (e: unknown) => void;
+    },
+  ) {
+    return this.#sub("worktreeSetup", h.onSnapshot, h.onError, threadId);
   }
 
   async notifyActiveThread(threadId: ThreadId, source?: string): Promise<void> {

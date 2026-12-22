@@ -13,3 +13,7 @@ antigravity = "icons/antigravity.svg"
 [ui.main]
 entry = "inbox_panel.luau"
 styles = ["inbox_panel.css"]
+
+[ui.whichkey]
+entry = "whichkey.luau"
+styles = ["whichkey.css"]

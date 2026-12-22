@@ -71,6 +71,10 @@ type PanelModel = {
 	collapsed: boolean?,
 	sidebarWidth: number?,
 	groupByProject: boolean?,
+	needsOnly: boolean?,
+	envFilter: string?,
+	jumpOrder: { string }?,
+	leaderLabel: string?,
 	draftThreadIds: { string }?,
 	workingOpen: boolean?,
 	snoozedOpen: boolean?,
@@ -326,22 +330,36 @@ local function open_card_menu(ui: any, t: InboxThread, bucket: string, ev: any)
 	render_panel(ui)
 end
 
+local function extract_ev(a: any, b: any): any
+	if type(b) == "table" and b.ev ~= nil then
+		return b
+	end
+	return a
+end
+
 local function card_handlers(ui: any, t: InboxThread, bucket: string)
 	return {
-		click = function(_ev: any)
+		click = function(_u: any, _ev: any)
 			local_selected_id = t.id
 			ui.send("thread", "select", t.id)
 			render_panel(ui)
 		end,
-		dblclick = function(_ev: any)
+		dblclick = function(_u: any, _ev: any)
 			local_selected_id = t.id
 			ui.send("thread", "split", t.id)
 			render_panel(ui)
 		end,
 		contextmenu = function(a: any, b: any)
-			open_card_menu(ui, t, bucket, if type(b) == "table" then b else a)
+			open_card_menu(ui, t, bucket, extract_ev(a, b))
 		end,
 	}
+end
+
+local function leader_hint(): string
+	if type(latest_model.leaderLabel) == "string" and latest_model.leaderLabel ~= "" then
+		return latest_model.leaderLabel
+	end
+	return "Alt+Space"
 end
 
 local function build_thread_tooltip(t: InboxThread, bucket: string, now_ms: number, jump_idx: number?): string
@@ -354,7 +372,7 @@ local function build_thread_tooltip(t: InboxThread, bucket: string, now_ms: numb
 		table.insert(meta, t.model)
 	end
 	if jump_idx and jump_idx >= 1 and jump_idx <= 9 then
-		table.insert(meta, "Alt+Shift+" .. tostring(jump_idx))
+		table.insert(meta, leader_hint() .. " " .. tostring(jump_idx))
 	end
 	table.insert(lines, table.concat(meta, " · "))
 
@@ -573,7 +591,7 @@ local function render_header(ui: any, shell: any, m: PanelModel)
 	kit.el(brand, "hide", "button", {
 		class = "t3p-ibtn",
 		icon = "sidebar",
-		title = "Hide T3 Code sidebar (Alt+Shift+B)",
+		title = "Hide T3 Code sidebar (" .. leader_hint() .. " B)",
 		on = { click = function() ui.send("panel", "hide-sidebar", "") end },
 	})
 	kit.el(brand, "btxt", "span", { text = "T3 Code" })
@@ -606,6 +624,7 @@ local function render_header(ui: any, shell: any, m: PanelModel)
 		on = {
 			click = function()
 				needs_only = not needs_only
+				ui.send("panel", "toggle-needs-only", if needs_only then "1" else "0")
 				render_panel(ui)
 			end,
 		},
@@ -613,7 +632,7 @@ local function render_header(ui: any, shell: any, m: PanelModel)
 	kit.el(head_actions, "new", "button", {
 		class = "t3p-ibtn",
 		icon = "pen",
-		title = "New thread",
+		title = "New thread (" .. leader_hint() .. " N)",
 		on = { click = function() ui.send("panel", "new-thread", "") end },
 	})
 end
@@ -624,15 +643,17 @@ local function render_search_bar(ui: any, shell: any, on_key: (ev: any, from_sea
 	local sin = kit.el(srow, "sin", "input", {
 		class = "t3p-search-in",
 		type = "text",
-		placeholder = "Search",
+		placeholder = "Filter… (Alt Alt: Hub)",
+		title = "Filter threads · ↑/↓ or Ctrl+J/K move · Enter open · Ctrl+S settle · Esc clear · Alt Alt opens T3 Hub from anywhere",
 		value = query,
 		on = {
-			input = function(ev: any)
-				query = tostring(ev.value or "")
+			input = function(a: any, b: any)
+				local ev = extract_ev(a, b)
+				query = tostring(ev and ev.value or "")
 				render_panel(ui)
 			end,
-			keydown = function(ev: any)
-				on_key(ev, true)
+			keydown = function(a: any, b: any)
+				on_key(extract_ev(a, b), true)
 			end,
 		},
 	})
@@ -666,6 +687,7 @@ local function render_env_bar(ui: any, shell: any, envs: { InboxEnvironment }?)
 		on = {
 			click = function()
 				env_filter = nil
+				ui.send("panel", "set-env-filter", "")
 				render_panel(ui)
 			end,
 		},
@@ -686,6 +708,7 @@ local function render_env_bar(ui: any, shell: any, envs: { InboxEnvironment }?)
 						return
 					end
 					env_filter = if env_filter == env_item.id then nil else env_item.id
+					ui.send("panel", "set-env-filter", env_filter or "")
 					render_panel(ui)
 				end,
 			},
@@ -901,7 +924,7 @@ render_panel = function(ui: any)
 			kit.el(mini, "show", "button", {
 				class = "t3p-ibtn t3p-reopen-btn",
 				icon = "sidebar",
-				title = "Show T3 Code sidebar (Alt+Shift+B)",
+				title = "Show T3 Code sidebar (" .. leader_hint() .. " B)",
 				on = { click = function() ui.send("panel", "show-sidebar", "") end },
 			})
 			return
@@ -919,12 +942,34 @@ render_panel = function(ui: any)
 		if settled_open then append_threads(flat_visible, settled_items) end
 		last_flat_visible = flat_visible
 
+		local function run_selected_thread_action(act: string)
+			if not selected_id then
+				return
+			end
+			local cur = find_thread(selected_id)
+			if not cur then
+				return
+			end
+			if act == "settle" then
+				ui.send("thread", if cur.settled then "unsettle" else "settle", selected_id)
+			elseif act == "snooze" then
+				ui.send("thread", if cur.snoozedUntilMs then "unsnooze" else "snooze1h", selected_id)
+			elseif act == "pin" then
+				ui.send("thread", if cur.pinned then "unpin" else "pin", selected_id)
+			elseif act == "rename" then
+				ui.send("thread", "rename", selected_id)
+			end
+		end
+
 		local function handle_sidebar_key(ev: any, from_search: boolean)
-			local k = tostring(ev.key or "")
-			if k == "ArrowDown" then
+			local k = tostring(if ev and ev.value ~= nil then ev.value else (ev and ev.key or ""))
+			local k_low = string.lower(k)
+			local has_primary = ev and (ev.primary == true or ev.ctrlKey == true or ev.metaKey == true)
+			local has_alt = ev and (ev.alt == true or ev.altKey == true)
+			if k == "ArrowDown" or (has_primary and not has_alt and k_low == "j") then
 				step_sidebar_selection(ui, 1)
 				return
-			elseif k == "ArrowUp" then
+			elseif k == "ArrowUp" or (has_primary and not has_alt and k_low == "k") then
 				step_sidebar_selection(ui, -1)
 				return
 			elseif k == "Enter" then
@@ -949,7 +994,15 @@ render_panel = function(ui: any)
 				end
 				return
 			end
-			if from_search or ev.ctrlKey or ev.metaKey or ev.altKey then
+			-- Triage chords that work while typing in the sidebar Search input (aligned with thread tab: Ctrl+S settle)
+			if has_primary and not has_alt and (k_low == "s" or k_low == "e") then
+				run_selected_thread_action("settle")
+				return
+			elseif has_alt and not has_primary and k_low == "e" then
+				run_selected_thread_action("settle")
+				return
+			end
+			if from_search or has_primary or has_alt or (ev and ev.secondary == true) then
 				return
 			end
 			if k == "j" then
@@ -960,19 +1013,14 @@ render_panel = function(ui: any)
 				if ui.focus and search_input_key then
 					pcall(ui.focus, search_input_key)
 				end
-			elseif selected_id then
-				local cur = find_thread(selected_id)
-				if cur then
-					if k == "e" then
-						ui.send("thread", if cur.settled then "unsettle" else "settle", selected_id)
-					elseif k == "s" then
-						ui.send("thread", if cur.snoozedUntilMs then "unsnooze" else "snooze1h", selected_id)
-					elseif k == "p" then
-						ui.send("thread", if cur.pinned then "unpin" else "pin", selected_id)
-					elseif k == "r" then
-						ui.send("thread", "rename", selected_id)
-					end
-				end
+			elseif k == "e" then
+				run_selected_thread_action("settle")
+			elseif k == "s" then
+				run_selected_thread_action("snooze")
+			elseif k == "p" then
+				run_selected_thread_action("pin")
+			elseif k == "r" then
+				run_selected_thread_action("rename")
 			end
 		end
 
@@ -980,7 +1028,7 @@ render_panel = function(ui: any)
 		local shell = kit.el(root, "root", "div", {
 			class = shell_class,
 			tabindex = "0",
-			on = { keydown = function(ev: any) handle_sidebar_key(ev, false) end },
+			on = { keydown = function(a: any, b: any) handle_sidebar_key(extract_ev(a, b), false) end },
 		})
 		if type(shell) == "table" and type(shell.key) == "string" then
 			shell_node_key = shell.key
@@ -990,14 +1038,18 @@ render_panel = function(ui: any)
 		render_search_bar(ui, shell, handle_sidebar_key)
 		render_env_bar(ui, shell, m.environments)
 
-		local show_jump_indices = (query == "" and not needs_only)
-		local next_jump_idx = 0
-		local function take_jump_idx(): number?
-			if show_jump_indices and next_jump_idx < 9 then
-				next_jump_idx += 1
-				return next_jump_idx
+		-- Badge indices 1..9 come strictly from the window-computed `jumpOrder` when unfiltered by text,
+		-- guaranteeing that `<leader> 1..9` always opens the exact card carrying that badge.
+		local jump_idx_by_id: { [string]: number } = {}
+		if query == "" and type(m.jumpOrder) == "table" then
+			for idx, tid in ipairs(m.jumpOrder) do
+				if idx <= 9 and type(tid) == "string" then
+					jump_idx_by_id[tid] = idx
+				end
 			end
-			return nil
+		end
+		local function take_jump_idx(tid: string): number?
+			return jump_idx_by_id[tid]
 		end
 
 		-- Main Inbox scroller
@@ -1036,12 +1088,12 @@ render_panel = function(ui: any)
 					kit.el(ghead, "pgl", "span", { class = "t3p-pgrp-lbl", text = gname })
 					kit.el(ghead, "pgc", "span", { class = "t3p-pgrp-cnt", text = tostring(#gitems) })
 					for _, t in ipairs(gitems) do
-						render_card(ui, inbox_box, t, "inbox", selected_id, now_ms, take_jump_idx())
+						render_card(ui, inbox_box, t, "inbox", selected_id, now_ms, take_jump_idx(t.id))
 					end
 				end
 			else
 				for _, t in ipairs(inbox_items) do
-					render_card(ui, inbox_box, t, "inbox", selected_id, now_ms, take_jump_idx())
+					render_card(ui, inbox_box, t, "inbox", selected_id, now_ms, take_jump_idx(t.id))
 				end
 			end
 		end
@@ -1063,7 +1115,7 @@ render_panel = function(ui: any)
 				if working_open then
 					local wlist = kit.el(bottom, "wlist", "div", { class = "t3p-sublist t3p-wlist" })
 					for _, t in ipairs(working_items) do
-						render_card(ui, wlist, t, "working", selected_id, now_ms, take_jump_idx())
+						render_card(ui, wlist, t, "working", selected_id, now_ms, take_jump_idx(t.id))
 					end
 				end
 			end
@@ -1098,83 +1150,81 @@ render_panel = function(ui: any)
 		render_footer(ui, shell, m, selected_id)
 		render_context_menu(ui, shell)
 
-		local function handle_resize_move(ev: any)
-				if not resizing then
-					return
-				end
-				local cx = tonumber(ev and ev.clientX)
-				if not cx then
-					return
-				end
-				local next_w = snap_sidebar_width(drag_start_w + (cx - drag_start_x) / drag_scale)
-				if next_w ~= sidebar_width then
-					sidebar_width = next_w
-					render_panel(ui)
-				end
+		local function handle_resize_move(a: any, b: any)
+			if not resizing then
+				return
 			end
-
-			local function handle_resize_end(ev: any)
-				if not resizing then
-					return
-				end
-				handle_resize_move(ev)
-				resizing = false
-				ui.send("panel", "resize-sidebar", tostring(sidebar_width))
+			local ev = extract_ev(a, b)
+			local cx = tonumber(ev and ev.clientX)
+			if not cx then
+				return
+			end
+			local next_w = snap_sidebar_width(drag_start_w + (cx - drag_start_x) / drag_scale)
+			if next_w ~= sidebar_width then
+				sidebar_width = next_w
 				render_panel(ui)
 			end
+		end
 
-			kit.el(shell, "resizer", "div", {
-				class = if resizing then "t3p-resizer t3p-resizer-on" else "t3p-resizer",
-				title = "Drag to resize sidebar · Double-click to reset",
+		local function handle_resize_end(a: any, b: any)
+			if not resizing then
+				return
+			end
+			handle_resize_move(a, b)
+			resizing = false
+			ui.send("panel", "resize-sidebar", tostring(sidebar_width))
+			render_panel(ui)
+		end
+
+		kit.el(shell, "resizer", "div", {
+			class = if resizing then "t3p-resizer t3p-resizer-on" else "t3p-resizer",
+			title = "Drag to resize sidebar · Double-click to reset",
+			on = {
+				pointerdown = function(a: any, b: any)
+					local ev = extract_ev(a, b)
+					if ev and (ev.button == "secondary" or ev.button == "middle") then
+						return
+					end
+					local cx = tonumber(ev and ev.clientX) or sidebar_width
+					resizing = true
+					drag_start_x = cx
+					drag_start_w = sidebar_width
+					drag_scale = if cx > 40 and sidebar_width > 0 then (cx / sidebar_width) else 1
+					render_panel(ui)
+				end,
+				pointermove = handle_resize_move,
+				pointerup = handle_resize_end,
+				pointercancel = handle_resize_end,
+				dblclick = function()
+					resizing = false
+					sidebar_width = SIDEBAR_DEFAULT_W
+					ui.send("panel", "resize-sidebar", tostring(sidebar_width))
+					render_panel(ui)
+				end,
+			},
+		})
+
+		if resizing then
+			kit.el(shell, "resize_pill", "div", {
+				class = "t3p-resize-pill",
+				text = tostring(sidebar_width) .. "px",
+			})
+			kit.el(shell, "resize_mask", "div", {
+				class = "t3p-resize-mask",
 				on = {
-					pointerdown = function(ev: any)
-						if ev and (ev.button == "secondary" or ev.button == "middle") then
-							return
-						end
-						local cx = tonumber(ev and ev.clientX) or sidebar_width
-						resizing = true
-						drag_start_x = cx
-						drag_start_w = sidebar_width
-						drag_scale = if cx > 40 and sidebar_width > 0 then (cx / sidebar_width) else 1
-						render_panel(ui)
-					end,
 					pointermove = handle_resize_move,
 					pointerup = handle_resize_end,
 					pointercancel = handle_resize_end,
-					dblclick = function()
-						resizing = false
-						sidebar_width = SIDEBAR_DEFAULT_W
-						ui.send("panel", "resize-sidebar", tostring(sidebar_width))
-						render_panel(ui)
-					end,
 				},
 			})
-
-			if resizing then
-				kit.el(shell, "resize_pill", "div", {
-					class = "t3p-resize-pill",
-					text = tostring(sidebar_width) .. "px",
-				})
-				kit.el(shell, "resize_mask", "div", {
-					class = "t3p-resize-mask",
-					on = {
-						pointermove = handle_resize_move,
-						pointerup = handle_resize_end,
-						pointercancel = handle_resize_end,
-					},
-				})
-			end
+		end
 	end)
 
 	if latest_model.collapsed ~= true and not shortcuts_bound and ui.shortcut and shell_node_key then
 		shortcuts_bound = true
-		pcall(ui.shortcut, shell_node_key, "j", "next", { label = "Next sidebar thread", category = "T3 Code Sidebar" })
-		pcall(ui.shortcut, shell_node_key, "k", "prev", { label = "Previous sidebar thread", category = "T3 Code Sidebar" })
-		pcall(ui.shortcut, shell_node_key, "e", "settle", { label = "Settle / unsettle thread", category = "T3 Code Sidebar" })
-		pcall(ui.shortcut, shell_node_key, "s", "snooze", { label = "Snooze / unsnooze thread", category = "T3 Code Sidebar" })
-		pcall(ui.shortcut, shell_node_key, "p", "pin", { label = "Pin / unpin thread", category = "T3 Code Sidebar" })
-		pcall(ui.shortcut, shell_node_key, "r", "rename", { label = "Rename thread", category = "T3 Code Sidebar" })
-		pcall(ui.shortcut, shell_node_key, "/", "search", { label = "Filter sidebar threads", category = "T3 Code Sidebar" })
+		pcall(ui.shortcut, shell_node_key, "ctrl+j", "next", { label = "Next sidebar thread", category = "T3 Code Sidebar" })
+		pcall(ui.shortcut, shell_node_key, "ctrl+k", "prev", { label = "Previous sidebar thread", category = "T3 Code Sidebar" })
+		pcall(ui.shortcut, shell_node_key, "ctrl+s", "settle", { label = "Settle / unsettle thread", category = "T3 Code Sidebar" })
 	end
 end
 
@@ -1193,6 +1243,12 @@ local function apply_model(model: PanelModel)
 	end
 	if type(latest_model.groupByProject) == "boolean" then
 		group_by_project = latest_model.groupByProject
+	end
+	if type(latest_model.needsOnly) == "boolean" then
+		needs_only = latest_model.needsOnly
+	end
+	if latest_model.envFilter ~= nil then
+		env_filter = if latest_model.envFilter ~= "" then latest_model.envFilter else nil
 	end
 	draft_thread_set = {}
 	if type(latest_model.draftThreadIds) == "table" then

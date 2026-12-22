@@ -62,12 +62,12 @@ describe("composer triggers (@ files/models, / commands, $ skills)", () => {
     });
     expect(cmdHits.map((c) => c.label)).toContain("/compact");
     expect(cmdHits.map((c) => c.label)).toContain("/plan");
-    expect(cmdHits.find((c) => c.label === "/plan")?.builtInAction).toBe("toggle-plan");
-    expect(cmdHits.find((c) => c.label === "/fork")?.builtInAction).toBe("fork-thread");
-    expect(cmdHits.find((c) => c.label === "/pin")?.builtInAction).toBe("toggle-pin");
-    expect(cmdHits.find((c) => c.label === "/settle")?.builtInAction).toBe("toggle-settle");
-    expect(cmdHits.find((c) => c.label === "/stop")?.builtInAction).toBe("stop-run");
-    expect(cmdHits.find((c) => c.label === "/unread")?.builtInAction).toBe("mark-unread");
+    expect(cmdHits.find((c) => c.label === "/plan")?.builtInAction).toBe("plan");
+    expect(cmdHits.find((c) => c.label === "/fork")?.builtInAction).toBe("fork");
+    expect(cmdHits.find((c) => c.label === "/pin")?.builtInAction).toBe("pin");
+    expect(cmdHits.find((c) => c.label === "/settle")?.builtInAction).toBe("settle");
+    expect(cmdHits.find((c) => c.label === "/stop")?.builtInAction).toBe("stop");
+    expect(cmdHits.find((c) => c.label === "/unread")?.builtInAction).toBe("markUnread");
 
     const skillHits = buildMentionCandidates({
       trigger: "$",
@@ -131,8 +131,6 @@ describe("composer triggers (@ files/models, / commands, $ skills)", () => {
       files: [],
       models: [],
     });
-    expect(hits.some((c) => c.label === "/fold" && c.builtInAction === "toggle-fold-all")).toBe(
-      true,
-    );
+    expect(hits.some((c) => c.label === "/fold" && c.builtInAction === "foldAll")).toBe(true);
   });
 });

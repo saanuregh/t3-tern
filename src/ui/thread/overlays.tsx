@@ -20,13 +20,14 @@ import {
 } from "../composer/ompDock.tsx";
 import { renderDiffOverlaySheet } from "../overlays/diffSheet.tsx";
 import {
+  renderActionPalette,
   renderAttachFilePicker,
   renderBranchAndPrSheet,
   renderMentionPopup,
   renderProjectPicker,
   renderRemoteFileSheet,
   renderRuntimeModePicker,
-  renderThreadPicker,
+  renderSecretSheet,
   renderUnifiedModelOverlay,
 } from "../overlays/modals.tsx";
 import { renderThreadPrefs } from "../overlays/prefsModal.tsx";
@@ -71,40 +72,52 @@ export function renderThreadOverlayLayer(
     node ? <col key="layer_root">{node}</col> : undefined;
 
   switch (activeModal) {
-    case "threads":
+    case "palette":
       return wrap(
-        renderThreadPicker({
-          environmentLabel: client.descriptor.label,
-          allThreads: search.getMergedShellThreads(),
-          projectsById: d.projectsById,
-          query: search.threadPickerQuery,
-          tab: search.threadPickerTab,
-          selectedId: search.threadPickerSelectedId,
-          activeThreadId,
-          loading: state.shellSnapshot === null,
-          serverMatches: search.getServerSearchMatches(),
-          serverThreads: search.getServerSearchThreads(),
-          searchingServer: search.isServerSearchLoading(),
-          hasMoreSettled: search.hasMoreOlderSettled(),
-          loadingMoreSettled: search.isOlderSettledLoading(),
-          onLoadOlderSettled: () => void search.loadOlderSettledThreads(),
+        renderActionPalette({
+          title: ctx.getPaletteTitle?.(),
+          items: ctx.getPaletteItems(),
+          query: ui.paletteQuery,
+          selectedId: ui.paletteSelectedId,
           onSelect: (id) => {
-            search.threadPickerSelectedId = id;
+            ui.paletteSelectedId = id;
             ctx.render();
           },
-          onActivate: (id) => void ctx.selectThread(id),
-          onTab: (tab) => {
-            search.threadPickerTab = tab;
-            ctx.render();
+          onPick: (item) => {
+            onClose();
+            item.run();
           },
           onClear: () => {
-            search.threadPickerQuery = "";
-            search.scheduleServerThreadSearch("");
+            ui.paletteQuery = "";
+            ui.paletteSelectedId = undefined;
+            ctx.render();
           },
-          onNewThread: ctx.openNewThreadDialog,
           onClose,
         }),
       );
+
+    case "secret": {
+      const sec = ctx.getSecretSheetView();
+      if (!sec) return undefined;
+      return wrap(
+        renderSecretSheet({
+          label: sec.label,
+          reason: sec.reason,
+          fields: sec.fields,
+          focusedFieldIdx: ui.secretFocusedFieldIdx,
+          values: sec.values,
+          canSubmit: sec.canSubmit,
+          onFocusField: (idx) => {
+            ui.secretFocusedFieldIdx = idx;
+            ctx.render();
+          },
+          onChangeField: (fieldKey, next) => sec.setFieldValue(fieldKey, next),
+          onSubmit: () => sec.submit(),
+          onDecline: () => sec.decline(),
+          onClose,
+        }),
+      );
+    }
 
     case "projects":
       return wrap(
@@ -185,6 +198,7 @@ export function renderThreadOverlayLayer(
         renderDiffOverlaySheet({
           state: diffState,
           projection: d.projection,
+          selectedCheckpointId: workspaceSheets.diffSelectedCheckpointId,
           title: d.threadTitle,
           callbacks: {
             onSelectTab: (tab) => void workspaceSheets.loadDiffs(tab),
@@ -214,6 +228,8 @@ export function renderThreadOverlayLayer(
             },
             onOpenInEditor: ctx.openDiffFileInEditor,
             onAskAboutFile: ctx.askAboutDiffFile,
+            onOpenTernReview: !ctx.isRemoteEnv ? ctx.openTernReview : undefined,
+            onOpenTernGit: !ctx.isRemoteEnv ? ctx.openTernGit : undefined,
             onClose,
           },
         }),
@@ -244,17 +260,18 @@ export function renderThreadOverlayLayer(
           isPinned: d.isPinned,
           hasWorktree: d.currentCwd !== null,
           page: ui.prefsPage,
+          focusRowId: ui.prefsFocusRowId,
           onPage: (page) => {
             ui.prefsPage = page;
+            ui.prefsFocusRowId = undefined;
             ctx.render();
           },
           callbacks: {
             onChangeRuntimeMode: (mode) => void actions.pickRuntimeMode(mode),
             onTogglePlanMode: (enabled) => {
-              if (!activeThreadId) return;
-              void client
-                .setInteractionMode(activeThreadId, enabled ? "plan" : "default")
-                .then(() => ctx.notify(`Mode: ${enabled ? "plan" : "default"}`));
+              if (enabled !== (d.interactionMode === "plan")) {
+                void actions.togglePlanMode();
+              }
             },
             onOpenModelPicker: ctx.openModelPicker,
             onToggleSettle: () => void actions.toggleSettleThread(),

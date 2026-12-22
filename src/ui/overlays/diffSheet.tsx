@@ -77,12 +77,15 @@ export interface DiffPanelCallbacks {
   readonly onConfirmRevert: (scopeId: CheckpointScopeId, checkpointId: CheckpointId) => void;
   readonly onOpenInEditor?: (path: string) => void;
   readonly onAskAboutFile?: (path: string) => void;
+  readonly onOpenTernReview?: () => void;
+  readonly onOpenTernGit?: () => void;
   readonly onClose?: () => void;
 }
 
 export function renderDiffPanelBody(input: {
   readonly state: DiffPanelState;
   readonly projection: OrchestrationV2ThreadProjection | null;
+  readonly selectedCheckpointId?: CheckpointId;
   readonly callbacks: DiffPanelCallbacks;
 }): JSX.Element {
   const { state, projection, callbacks } = input;
@@ -108,13 +111,36 @@ export function renderDiffPanelBody(input: {
           }}
         />
         <spacer key="sp" grow={1} />
+        {callbacks.onOpenTernReview ? (
+          <button
+            key="tern_rev"
+            size="sm"
+            variant="default"
+            title="Open Tern's native Review changes overlay (v)"
+            onClick={() => callbacks.onOpenTernReview?.()}
+          >
+            Review in Tern
+          </button>
+        ) : null}
+        {callbacks.onOpenTernGit ? (
+          <button
+            key="tern_git"
+            size="sm"
+            variant="quiet"
+            title="Open Tern's native Git block beside chat (g)"
+            onClick={() => callbacks.onOpenTernGit?.()}
+          >
+            Git block
+          </button>
+        ) : null}
         <button key="ref" size="sm" variant="quiet" onClick={() => callbacks.onRefresh()}>
           Refresh
         </button>
       </row>
       <text key="tern_git_hint" tone="muted">
-        For working-tree & branch diffs, click Tern's branch pill in the composer or press
-        Ctrl+Alt+Shift+G.
+        {callbacks.onOpenTernReview
+          ? "Tab checkpoints/diff · ↑/↓ or j/k select · Enter revert/open · v Tern review · g Git block · o open · a ask · r refresh"
+          : "Tab checkpoints/diff · ↑/↓ or j/k select · Enter revert/open · o open · a ask · r refresh"}
       </text>
 
       {state.error ? (
@@ -132,16 +158,20 @@ export function renderDiffPanelBody(input: {
           />
         ) : (
           <col key="cp_list" gap="xs">
-            {[...checkpoints].reverse().map((cp) => {
+            {[...checkpoints].reverse().map((cp, idx) => {
               const confirming = state.confirmRevertId === cp.id;
+              const isSelected =
+                input.selectedCheckpointId !== undefined
+                  ? input.selectedCheckpointId === cp.id
+                  : idx === 0;
               const fileCount = cp.files.length;
               const statusTone =
                 cp.status === "ready" ? "ok" : cp.status === "error" ? "error" : "muted";
               return (
                 <card
                   key={`cp_${cp.id}`}
-                  head={`Turn ${cp.appRunOrdinal ?? cp.ordinalWithinScope} · ${fileCount} file${fileCount === 1 ? "" : "s"}`}
-                  tone={confirming ? "warn" : "neutral"}
+                  head={`${isSelected ? "▸ " : ""}Turn ${cp.appRunOrdinal ?? cp.ordinalWithinScope} · ${fileCount} file${fileCount === 1 ? "" : "s"}`}
+                  tone={confirming ? "warn" : isSelected ? "accent" : "neutral"}
                 >
                   <row key="row" gap="sm" align="center">
                     <badge key="st" tone={statusTone}>
@@ -273,6 +303,7 @@ export function renderDiffPanelBody(input: {
 export function renderDiffOverlaySheet(input: {
   readonly state: DiffPanelState;
   readonly projection: OrchestrationV2ThreadProjection | null;
+  readonly selectedCheckpointId?: CheckpointId;
   readonly title: string;
   readonly callbacks: DiffPanelCallbacks;
 }): JSX.Element {
@@ -305,6 +336,7 @@ export function renderDiffOverlaySheet(input: {
       {renderDiffPanelBody({
         state: input.state,
         projection: input.projection,
+        selectedCheckpointId: input.selectedCheckpointId,
         callbacks: input.callbacks,
       })}
     </overlay>,

@@ -11,6 +11,7 @@ import type {
   OrchestrationV2TurnItem,
 } from "../../t3/contracts.ts";
 import { extractSubagentTitle } from "../composer/ompDock.tsx";
+import { compactSingleLineTarget } from "./media.tsx";
 import {
   isRuntimeRequestTurnItemPending,
   type TurnItemRenderCallbacks,
@@ -45,29 +46,65 @@ export function renderInteractiveTurnItem(
       if (isPending && cb.deferPendingRequestsToDock) {
         return null;
       }
+      const rawCmd = item.command?.trim();
+      const headerTarget = compactSingleLineTarget(
+        item.summary ?? item.prompt ?? rawCmd ?? item.requestKind,
+        72,
+      );
+      if (!isPending) {
+        return (
+          <tool
+            key={key}
+            title="Approval"
+            target={headerTarget}
+            status={ctx.mapToolStatus(item.status)}
+            frame="inline"
+          />
+        );
+      }
+      const isPrimary = cb.primaryPendingAskId === item.requestId;
       return (
-        <tool
-          key={key}
-          title="Approval required"
-          target={item.prompt ?? item.requestKind}
-          status={isPending ? "ask" : ctx.mapToolStatus(item.status)}
-          confirm="card"
-          ask={
-            isPending
-              ? {
-                  text: item.reason ?? item.prompt ?? `Approve ${item.requestKind}?`,
-                  allow: "Allow once",
-                  always: "Allow session",
-                  deny: "Deny",
-                }
-              : undefined
-          }
-          onAction={{
-            allow: () => cb.onApprovalDecision(item.requestId, "accept"),
-            always: () => cb.onApprovalDecision(item.requestId, "acceptForSession"),
-            deny: () => cb.onApprovalDecision(item.requestId, "decline"),
-          }}
-        />
+        <card key={key} head={`Approval required · ${headerTarget}`} tone="warn">
+          <col key="ac" gap="xs">
+            {(item.reason ?? item.prompt) ? (
+              <text key="ar">{item.reason ?? item.prompt}</text>
+            ) : null}
+            {rawCmd ? (
+              <code key="ask_cmd" lang="bash">
+                {ctx.truncateText(rawCmd, 2000)}
+              </code>
+            ) : null}
+            <buttons key="abtns">
+              <button
+                key="allow"
+                size="sm"
+                variant="primary"
+                keys={isPrimary ? ["ctrl", "1"] : undefined}
+                onClick={() => cb.onApprovalDecision(item.requestId, "accept")}
+              >
+                Allow once
+              </button>
+              <button
+                key="always"
+                size="sm"
+                variant="default"
+                keys={isPrimary ? ["ctrl", "2"] : undefined}
+                onClick={() => cb.onApprovalDecision(item.requestId, "acceptForSession")}
+              >
+                Allow session
+              </button>
+              <button
+                key="deny"
+                size="sm"
+                variant="danger"
+                keys={isPrimary ? ["ctrl", "3"] : undefined}
+                onClick={() => cb.onApprovalDecision(item.requestId, "decline")}
+              >
+                Deny
+              </button>
+            </buttons>
+          </col>
+        </card>
       );
     }
 
@@ -99,45 +136,56 @@ export function renderInteractiveTurnItem(
           />
         );
       }
+      const isPrimaryQ =
+        typeof cb.primaryPendingAskId === "string" &&
+        cb.primaryPendingAskId.startsWith(`${item.requestId}:`);
+      const firstChoiceCount = Math.min(9, questions[0]?.choices?.length ?? 0);
       return (
-        <questions
-          key={key}
-          variant={questions.length === 1 ? "inline" : "steps"}
-          items={questions}
-          answers={draftAnswers}
-          submit="Submit answers"
-          onChange={(ev) => {
-            if (!ev.item) return;
-            const val = ev.value;
-            if (typeof val === "string") {
-              cb.onQuestionChange(item.requestId, ev.item, val);
-            } else if (Array.isArray(val)) {
-              cb.onQuestionChange(
-                item.requestId,
-                ev.item,
-                val.map((entry) => String(entry)),
-              );
-            }
-          }}
-          onAction={{
-            submit: (ev) => {
-              const raw =
-                ev.value && typeof ev.value === "object" && !Array.isArray(ev.value)
-                  ? (ev.value as Record<string, unknown>)
-                  : draftAnswers;
-              const answers: Record<string, string | string[]> = {};
-              for (const q of item.questions) {
-                const picked = raw[q.id] ?? draftAnswers[q.id];
-                if (typeof picked === "string") {
-                  answers[q.id] = picked;
-                } else if (Array.isArray(picked)) {
-                  answers[q.id] = picked.map((entry) => String(entry));
-                }
+        <col key={key} gap="xs">
+          <questions
+            key="q"
+            variant={questions.length === 1 ? "inline" : "steps"}
+            items={questions}
+            answers={draftAnswers}
+            submit="Submit answers"
+            onChange={(ev) => {
+              if (!ev.item) return;
+              const val = ev.value;
+              if (typeof val === "string") {
+                cb.onQuestionChange(item.requestId, ev.item, val);
+              } else if (Array.isArray(val)) {
+                cb.onQuestionChange(
+                  item.requestId,
+                  ev.item,
+                  val.map((entry) => String(entry)),
+                );
               }
-              cb.onQuestionSubmit(item.requestId, answers);
-            },
-          }}
-        />
+            }}
+            onAction={{
+              submit: (ev) => {
+                const raw =
+                  ev.value && typeof ev.value === "object" && !Array.isArray(ev.value)
+                    ? (ev.value as Record<string, unknown>)
+                    : draftAnswers;
+                const answers: Record<string, string | string[]> = {};
+                for (const q of item.questions) {
+                  const picked = raw[q.id] ?? draftAnswers[q.id];
+                  if (typeof picked === "string") {
+                    answers[q.id] = picked;
+                  } else if (Array.isArray(picked)) {
+                    answers[q.id] = picked.map((entry) => String(entry));
+                  }
+                }
+                cb.onQuestionSubmit(item.requestId, answers);
+              },
+            }}
+          />
+          {isPrimaryQ && firstChoiceCount > 0 ? (
+            <text key="qhint" tone="muted">
+              {`Ctrl+1${firstChoiceCount > 1 ? `–${firstChoiceCount}` : ""} pick option · or type option number / answer and press Enter`}
+            </text>
+          ) : null}
+        </col>
       );
     }
 
@@ -164,6 +212,7 @@ export function renderInteractiveTurnItem(
     case "proposed_plan": {
       const comments = cb.planComments?.get(row.sourceItemId) ?? [];
       const useDoc = cb.supportsDocNode === true;
+      const isPrimaryPlan = cb.primaryPendingAskId === `plan:${row.sourceItemId}`;
       return (
         <card key={key} head="Proposed plan" tone="accent">
           <col key="pc" gap="sm">
@@ -195,6 +244,7 @@ export function renderInteractiveTurnItem(
                       size="sm"
                       variant="primary"
                       icon="message"
+                      keys={isPrimaryPlan ? ["ctrl", "1"] : undefined}
                       onClick={() =>
                         cb.onSendPlanComments?.(row.sourceItemId, item.markdown, comments)
                       }
@@ -208,6 +258,13 @@ export function renderInteractiveTurnItem(
                       size="sm"
                       variant={comments.length > 0 ? "default" : "primary"}
                       icon="play"
+                      keys={
+                        isPrimaryPlan
+                          ? comments.length > 0
+                            ? ["ctrl", "2"]
+                            : ["ctrl", "1"]
+                          : undefined
+                      }
                       onClick={() => cb.onImplementPlan?.(item.markdown)}
                     >
                       Implement plan
@@ -276,87 +333,31 @@ export function renderInteractiveTurnItem(
         );
       }
 
-      const fields = item.fields && item.fields.length > 0 ? item.fields : null;
-      const draftValues = cb.secretDrafts?.get(item.id) ?? {};
-      const applyFieldEdit = (
-        fieldKey: string,
-        ev: { readonly at?: number; readonly del?: number; readonly text?: string },
-      ) => {
-        const prev = draftValues[fieldKey] ?? "";
-        const at = Math.max(0, Math.min(ev.at ?? prev.length, prev.length));
-        const del = Math.max(0, ev.del ?? 0);
-        const ins = ev.text ?? "";
-        const next = prev.slice(0, at) + ins + prev.slice(at + del);
-        cb.onSecretDraftChange?.(item.id, fieldKey, next);
-      };
-
-      const canSubmit = fields
-        ? fields.every((f) => f.optional === true || (draftValues[f.name]?.trim().length ?? 0) > 0)
-        : (draftValues.__single__?.trim().length ?? 0) > 0;
-
-      const submitSecret = () => {
-        if (!canSubmit || !cb.onAnswerSecretRequest) return;
-        if (fields) {
-          const values: Record<string, string> = {};
-          for (const f of fields) {
-            const v = draftValues[f.name]?.trim() ?? "";
-            if (v.length > 0) values[f.name] = v;
-          }
-          cb.onAnswerSecretRequest(item.id, { type: "save", values });
-        } else {
-          cb.onAnswerSecretRequest(item.id, {
-            type: "save",
-            secret: (draftValues.__single__ ?? "").trim(),
-          });
-        }
-      };
-
+      const isPrimarySecret = cb.primaryPendingAskId === item.id;
+      const fieldCount = item.fields?.length ?? 1;
       return (
         <card key={key} head={`Secret requested · ${item.label}`} tone="warn">
           <col key="sc" gap="sm">
             {item.reason ? <text key="sr">{item.reason}</text> : null}
-            {fields ? (
-              fields.map((field) => {
-                const val = draftValues[field.name] ?? "";
-                return (
-                  <input
-                    key={`sf_${field.name}`}
-                    secret={field.secret !== false}
-                    prefix={field.label || field.name}
-                    placeholder={field.placeholder ?? (field.optional ? "Optional" : "Required")}
-                    text={val}
-                    cursor={val.length}
-                    onEdit={(ev) => applyFieldEdit(field.name, ev)}
-                    onSend={() => submitSecret()}
-                  />
-                );
-              })
-            ) : (
-              <input
-                key="sf_single"
-                secret
-                prefix={item.label}
-                placeholder={item.placeholder ?? "Enter secret value…"}
-                text={draftValues.__single__ ?? ""}
-                cursor={(draftValues.__single__ ?? "").length}
-                onEdit={(ev) => applyFieldEdit("__single__", ev)}
-                onSend={() => submitSecret()}
-              />
-            )}
+            <text key="snote" tone="muted">
+              {`Opens a masked sheet (${fieldCount} field${fieldCount === 1 ? "" : "s"}) — never typed into chat.`}
+            </text>
             <buttons key="sbtns">
               <button
-                key="save"
+                key="enter_secret"
                 size="sm"
                 variant="primary"
-                disabled={!canSubmit ? "Enter required secret value" : undefined}
-                onClick={() => submitSecret()}
+                icon="key"
+                keys={isPrimarySecret ? ["ctrl", "1"] : undefined}
+                onClick={() => cb.onOpenSecretSheet?.(item.id)}
               >
-                Save secret
+                Enter secret…
               </button>
               <button
                 key="decline"
                 size="sm"
-                variant="quiet"
+                variant="danger"
+                keys={isPrimarySecret ? ["ctrl", "2"] : undefined}
                 onClick={() => cb.onAnswerSecretRequest?.(item.id, { type: "decline" })}
               >
                 Decline
@@ -379,14 +380,37 @@ export function renderInteractiveTurnItem(
     }
 
     case "handoff": {
+      const heading = item.title?.trim() || "Context handoff";
       const target = item.toModel ?? item.toProviderInstanceId;
-      const summary = item.summary ? ` — ${ctx.truncateText(item.summary, 100)}` : "";
+      const isLive = item.status === "running" || item.status === "pending";
+      if (isLive) {
+        const timing = ctx.computeToolTiming(item);
+        return (
+          <tool
+            key={key}
+            name="handoff"
+            title={heading === "Recovered context" ? "Recovering context…" : "Handing off context…"}
+            target={target}
+            status="running"
+            age={timing.age}
+            frame="inline"
+          />
+        );
+      }
+      const detailParts = [
+        target,
+        item.summary ? ctx.truncateText(item.summary, 100) : null,
+      ].filter((p): p is string => Boolean(p));
+      const label =
+        detailParts.length > 0
+          ? [heading, { t: ` · ${detailParts.join(" — ")}`, s: ["muted"] }]
+          : heading;
       return (
         <rule
           key={key}
-          variant="note"
-          icon="arrow-right"
-          label={`Context handoff · ${target}${summary}`}
+          variant="line"
+          icon="handoff"
+          label={label as unknown as string}
           time={time}
         />
       );
@@ -498,11 +522,14 @@ export function renderInteractiveTurnItem(
               ? "Command update"
               : "Notification";
       const childThreadId = item.source.kind === "subagent" ? item.source.childThreadId : undefined;
+      const summaryLine = compactSingleLineTarget(item.summary, 84);
+      const summaryTruncated = Boolean(summaryLine) && summaryLine !== item.summary.trim();
+      const bodyText = item.detail ? item.detail : summaryTruncated ? item.summary : null;
       return (
         <tool
           key={key}
           title={title}
-          target={item.summary}
+          target={summaryLine}
           status={
             item.outcome === "failed"
               ? "error"
@@ -518,8 +545,36 @@ export function renderInteractiveTurnItem(
               : undefined
           }
         >
-          {item.detail ? <md key="nd">{ctx.truncateText(item.detail, 1200)}</md> : null}
+          {bodyText ? <md key="nd">{ctx.truncateText(bodyText, 1200)}</md> : null}
         </tool>
+      );
+    }
+
+    case "context_handoff": {
+      const detail = item.summary ?? item.message ?? item.reason ?? item.text;
+      return (
+        <rule
+          key={key}
+          variant="line"
+          icon="compaction"
+          label={detail ? `Context handoff · ${ctx.truncateText(detail, 100)}` : "Context handoff"}
+          time={time}
+        />
+      );
+    }
+
+    case "status_notice":
+    case "note": {
+      const detail = item.message ?? item.text ?? item.summary ?? item.reason;
+      if (!detail) return null;
+      return (
+        <rule
+          key={key}
+          variant="line"
+          icon="info"
+          label={ctx.truncateText(detail, 120)}
+          time={time}
+        />
       );
     }
 

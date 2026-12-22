@@ -31,9 +31,71 @@ export function toFileHref(
     : base;
 }
 
-export function writeOsc7501(state: "idle" | "working" | "blocked"): void {
+export interface Osc7501Options {
+  readonly id?: string;
+  readonly app?: string;
+  readonly kind?: "permission" | "question" | "auth";
+  readonly title?: string;
+  readonly msg?: string;
+  readonly progress?: number;
+}
+
+export function formatOsc7501(
+  state: "idle" | "working" | "blocked" | "done" | "error",
+  opts?: Osc7501Options,
+): string {
+  const parts: string[] = [`state=${state}`];
+  const app = opts?.app ?? "t3-tern";
+  if (app) parts.push(`app=${app}`);
+  if (opts?.id) parts.push(`id=${opts.id.replace(/[^a-zA-Z0-9_.-]/g, "_")}`);
+  if (opts?.kind) parts.push(`kind=${opts.kind}`);
+  if (opts?.title) {
+    const clean = sanitizeOscText(opts.title, 100);
+    if (clean) parts.push(`title=${Buffer.from(clean, "utf8").toString("base64")}`);
+  }
+  if (opts?.msg) {
+    const clean = sanitizeOscText(opts.msg, 180);
+    if (clean) parts.push(`msg=${Buffer.from(clean, "utf8").toString("base64")}`);
+  }
+  if (typeof opts?.progress === "number" && Number.isFinite(opts.progress)) {
+    const pct = Math.max(0, Math.min(100, Math.round(opts.progress)));
+    parts.push(`progress=${pct}`);
+  }
+  return `\x1b]7501;${parts.join(":")}\x1b\\`;
+}
+
+export function writeOsc7501(
+  state: "idle" | "working" | "blocked" | "done" | "error",
+  opts?: Osc7501Options,
+): void {
   if (!process.stdout.isTTY) return;
-  process.stdout.write(`\x1b]7501;state=${state}\x1b\\`);
+  process.stdout.write(formatOsc7501(state, opts));
+}
+
+/**
+ * Invokes a Tern window plugin action (e.g. `plugin.t3code.quick_switch`,
+ * `plugin.t3code.review_changes`, `plugin.t3code.git_block`) through Tern's
+ * built-in pane-relayed `tern ctl` command (no `--control` socket required).
+ */
+export async function runTernPluginAction(actionId: string): Promise<boolean> {
+  if (!process.env.TERN_PANE) return false;
+  try {
+    const proc = Bun.spawn(["tern", "ctl", "plugins", "run", actionId], {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "ignore",
+    });
+    const [code, stdout] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
+    if (code !== 0) return false;
+    try {
+      const parsed = JSON.parse(stdout.trim()) as { readonly ok?: boolean };
+      return parsed.ok === true;
+    } catch {
+      return true;
+    }
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -172,6 +234,43 @@ function shellQuoteSingle(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
+export function resolveTernBlockTarget(
+  rawPaneId: string | undefined = process.env.TERN_PANE,
+): string {
+  const trimmed = rawPaneId?.trim();
+  return trimmed && trimmed.length > 0 ? trimmed : "@focused";
+}
+
+export function buildTernRemoteFileArgs(
+  sshHost: string,
+  filePath: string,
+  options: {
+    readonly cwd?: string | null;
+    readonly line?: number;
+    readonly placement?: TernBlockPlacement;
+  } = {},
+  rawPaneId: string | undefined = process.env.TERN_PANE,
+): string[] | null {
+  const host = sshHost.trim();
+  const resolved = resolvePathAgainstCwd(filePath, options.cwd);
+  if (!host || !resolved) return null;
+
+  const lineArg =
+    typeof options.line === "number" && Number.isFinite(options.line) && options.line > 0
+      ? `+${Math.floor(options.line)} `
+      : "";
+  const remoteCmd = `"\${EDITOR:-vi}" ${lineArg}${shellQuoteSingle(resolved)}`;
+  const placement = options.placement ?? "beside";
+  const block = resolveTernBlockTarget(rawPaneId);
+  const ternPrefix =
+    placement === "tab"
+      ? ["tern", "new", "tab", "--"]
+      : placement === "down"
+        ? ["tern", "split", block, "down", "--"]
+        : ["tern", "split", block, "right", "--"];
+  return [...ternPrefix, "ssh", "-t", host, remoteCmd];
+}
+
 /**
  * Opens a remote file over SSH inside a native Tern split/tab (`$EDITOR` with optional line jump).
  */
@@ -184,29 +283,45 @@ export function openRemoteFileViaSsh(
     readonly placement?: TernBlockPlacement;
   } = {},
 ): boolean {
-  const host = sshHost.trim();
-  const resolved = resolvePathAgainstCwd(filePath, options.cwd);
-  if (!host || !resolved) return false;
+  const args = buildTernRemoteFileArgs(sshHost, filePath, options);
+  return args ? spawnDetached(args) : false;
+}
 
-  const lineArg =
-    typeof options.line === "number" && Number.isFinite(options.line) && options.line > 0
-      ? `+${Math.floor(options.line)} `
-      : "";
-  const remoteCmd = `"\${EDITOR:-vi}" ${lineArg}${shellQuoteSingle(resolved)}`;
-  const placement = options.placement ?? "beside";
-  const ternPrefix =
-    placement === "tab"
-      ? ["tern", "tab", "new", "--"]
-      : placement === "down"
-        ? ["tern", "split", "down", "--"]
-        : ["tern", "split", "right", "--"];
-  return spawnDetached([...ternPrefix, "ssh", "-t", host, remoteCmd]);
+function parseTernPaneId(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return undefined;
+  const num = Number(trimmed);
+  return Number.isSafeInteger(num) && num > 0 ? num : undefined;
+}
+
+export function buildTernBrowserOpenPayload(
+  url: string,
+  how: "beside" | "below" | "over" | "pip" = "beside",
+  rawPaneId: string | undefined = process.env.TERN_PANE,
+): Record<string, unknown> {
+  const owner = parseTernPaneId(rawPaneId);
+  return {
+    op: "open",
+    ...(owner !== undefined ? { owner } : {}),
+    url,
+    ...(how !== "pip" ? { how } : {}),
+  };
+}
+
+function openUrlInSystemBrowser(url: string): boolean {
+  if (!/^https?:\/\//i.test(url)) return false;
+  if (process.platform === "darwin") return spawnDetached(["open", url]);
+  if (process.platform === "win32") return spawnDetached(["cmd", "/c", "start", "", url]);
+  return spawnDetached(["xdg-open", url]);
 }
 
 /**
- * Opens an HTTP(S) URL in a native Tern Browser block beside the current pane.
- * (For inline TSP nodes, prefer `href={url}` so Tern also routes github.com URLs
- * straight into native GitHub blocks.)
+ * Opens an HTTP(S) URL in a native Tern Browser block beside the current pane,
+ * falling back to the OS default browser when Tern is configured to open web
+ * links externally (`Settings › General › Links`) or unavailable.
+ * (For inline TSP nodes, prefer `href={url}` + `actions={{ click: "open" }}` so
+ * Tern routes links natively without spawning a subprocess.)
  */
 export function openUrlInTern(
   url: string,
@@ -214,22 +329,76 @@ export function openUrlInTern(
 ): boolean {
   const trimmed = url.trim();
   if (!trimmed) return false;
-  const owner = process.env.TERN_PANE;
-  const payload =
-    how === "pip"
-      ? owner
-        ? { op: "open", owner, url: trimmed }
-        : { op: "open", url: trimmed }
-      : owner
-        ? { op: "open", owner, url: trimmed, how }
-        : { op: "open", url: trimmed, how };
-  return spawnDetached(["tern", "browser", JSON.stringify(payload)]);
+  const payload = buildTernBrowserOpenPayload(trimmed, how);
+  try {
+    const proc = Bun.spawn(["tern", "browser", JSON.stringify(payload)], {
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    proc.unref();
+    void proc.exited
+      .then((code) => {
+        if (code !== 0) {
+          openUrlInSystemBrowser(trimmed);
+        }
+      })
+      .catch(() => {
+        openUrlInSystemBrowser(trimmed);
+      });
+    return true;
+  } catch {
+    return openUrlInSystemBrowser(trimmed);
+  }
+}
+
+export function buildTernSplitShellArgs(
+  cwd: string,
+  direction: "down" | "right" = "down",
+  rawPaneId: string | undefined = process.env.TERN_PANE,
+): string[] | null {
+  if (!cwd) return null;
+  return ["tern", "split", resolveTernBlockTarget(rawPaneId), direction, "--cwd", cwd];
+}
+
+export function buildTernRemoteShellArgs(
+  sshHost: string,
+  cwd: string,
+  direction: "down" | "right" = "down",
+  rawPaneId: string | undefined = process.env.TERN_PANE,
+): string[] | null {
+  const host = sshHost.trim();
+  if (!host || !cwd) return null;
+  const escaped = cwd.replace(/'/g, "'\\''");
+  return [
+    "tern",
+    "split",
+    resolveTernBlockTarget(rawPaneId),
+    direction,
+    "--",
+    "ssh",
+    "-t",
+    host,
+    `cd '${escaped}' && exec $SHELL -l`,
+  ];
 }
 
 /**
  * Opens a split terminal shell inside Tern in the thread's checkout directory.
  */
 export function openShellInTern(cwd: string, direction: "down" | "right" = "down"): boolean {
-  if (!cwd) return false;
-  return spawnDetached(["tern", "split", direction, "--cwd", cwd]);
+  const args = buildTernSplitShellArgs(cwd, direction);
+  return args ? spawnDetached(args) : false;
+}
+
+/**
+ * Opens a split SSH shell inside Tern for a remote thread checkout.
+ */
+export function openRemoteShellInTern(
+  sshHost: string,
+  cwd: string,
+  direction: "down" | "right" = "down",
+): boolean {
+  const args = buildTernRemoteShellArgs(sshHost, cwd, direction);
+  return args ? spawnDetached(args) : false;
 }

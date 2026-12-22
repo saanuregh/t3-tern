@@ -5,6 +5,7 @@ import type {
 } from "../../t3/contracts.ts";
 
 import type { ModelChoice } from "../../t3/backend.ts";
+import { buildBuiltinSlashCommands, type ThreadActionId } from "../keys/threadActions.ts";
 import type { DraftState } from "./draft.ts";
 
 export type ComposerTriggerKind = "@" | "/" | "$";
@@ -22,21 +23,7 @@ export interface MentionCandidate {
   readonly label: string;
   readonly detail: string;
   readonly insertText: string;
-  readonly builtInAction?:
-    | "toggle-plan"
-    | "open-diffs"
-    | "open-models"
-    | "open-prefs"
-    | "open-agents"
-    | "open-find"
-    | "open-branch"
-    | "open-pr"
-    | "fork-thread"
-    | "toggle-pin"
-    | "toggle-settle"
-    | "toggle-fold-all"
-    | "stop-run"
-    | "mark-unread";
+  readonly builtInAction?: ThreadActionId;
 }
 
 /** Returns a match score (higher = better) or 0 if `query` does not match `haystack` (substring or fuzzy subsequence). */
@@ -96,112 +83,7 @@ export function findActiveMention(text: string, cursor: number): ActiveMention |
   return null;
 }
 
-const BUILTIN_SLASH_COMMANDS: readonly MentionCandidate[] = [
-  {
-    id: "builtin:plan",
-    kind: "command",
-    label: "/plan",
-    detail: "Toggle Plan mode (Shift+Tab)",
-    insertText: "",
-    builtInAction: "toggle-plan",
-  },
-  {
-    id: "builtin:model",
-    kind: "command",
-    label: "/model",
-    detail: "Open Model & Thinking picker (Ctrl+M)",
-    insertText: "",
-    builtInAction: "open-models",
-  },
-  {
-    id: "builtin:diff",
-    kind: "command",
-    label: "/diff",
-    detail: "Inspect diffs & checkpoints (Ctrl+D)",
-    insertText: "",
-    builtInAction: "open-diffs",
-  },
-  {
-    id: "builtin:agents",
-    kind: "command",
-    label: "/agents",
-    detail: "Open Subagents panel (Ctrl+G)",
-    insertText: "",
-    builtInAction: "open-agents",
-  },
-  {
-    id: "builtin:find",
-    kind: "command",
-    label: "/find",
-    detail: "Search messages in this thread (Ctrl+F)",
-    insertText: "",
-    builtInAction: "open-find",
-  },
-  {
-    id: "builtin:fold",
-    kind: "command",
-    label: "/fold",
-    detail: "Fold or expand all tool & reasoning blocks (Ctrl+Shift+O)",
-    insertText: "",
-    builtInAction: "toggle-fold-all",
-  },
-  {
-    id: "builtin:branch",
-    kind: "command",
-    label: "/branch",
-    detail: "Switch git branch or ref",
-    insertText: "",
-    builtInAction: "open-branch",
-  },
-  {
-    id: "builtin:pr",
-    kind: "command",
-    label: "/pr",
-    detail: "Prepare a thread from a GitHub PR URL or #number",
-    insertText: "",
-    builtInAction: "open-pr",
-  },
-  {
-    id: "builtin:fork",
-    kind: "command",
-    label: "/fork",
-    detail: "Fork a new thread from here",
-    insertText: "",
-    builtInAction: "fork-thread",
-  },
-  {
-    id: "builtin:pin",
-    kind: "command",
-    label: "/pin",
-    detail: "Pin or unpin this thread",
-    insertText: "",
-    builtInAction: "toggle-pin",
-  },
-  {
-    id: "builtin:settle",
-    kind: "command",
-    label: "/settle",
-    detail: "Settle or unsettle this thread (Ctrl+S)",
-    insertText: "",
-    builtInAction: "toggle-settle",
-  },
-  {
-    id: "builtin:stop",
-    kind: "command",
-    label: "/stop",
-    detail: "Stop the running turn (Ctrl+X)",
-    insertText: "",
-    builtInAction: "stop-run",
-  },
-  {
-    id: "builtin:unread",
-    kind: "command",
-    label: "/unread",
-    detail: "Mark this thread unread in Inbox",
-    insertText: "",
-    builtInAction: "mark-unread",
-  },
-];
+const BUILTIN_SLASH_COMMANDS: readonly MentionCandidate[] = buildBuiltinSlashCommands();
 
 export function buildMentionCandidates(input: {
   readonly trigger?: ComposerTriggerKind;

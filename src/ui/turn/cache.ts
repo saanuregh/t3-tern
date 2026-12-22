@@ -7,6 +7,7 @@ import type { JSX } from "@stencil-hq/tern";
 import type {
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2TurnItem,
+  RunId,
 } from "../../t3/contracts.ts";
 
 import {
@@ -25,6 +26,7 @@ interface CacheEntry {
   readonly qDraft: Readonly<Record<string, string | readonly string[]>> | undefined;
   readonly sDraft: Readonly<Record<string, string>> | undefined;
   readonly planCommentsRef: readonly PlanDocComment[] | undefined;
+  readonly rowContextSig: string;
   readonly assetsVersion: number;
   readonly envSig: string;
   readonly node: JSX.Element | null;
@@ -48,6 +50,19 @@ export class TurnItemRenderCache {
     callbacks: TurnItemRenderCallbacks,
     assetsVersion: number,
   ): JSX.Element[] {
+    const compactionRunIds = new Set<RunId>();
+    const interruptResultRunIds = new Set<RunId>();
+    for (const r of rows) {
+      if (r.item.runId) {
+        if (r.item.type === "compaction") compactionRunIds.add(r.item.runId);
+        else if (r.item.type === "run_interrupt_result") interruptResultRunIds.add(r.item.runId);
+      }
+    }
+    const enrichedCallbacks: TurnItemRenderCallbacks = {
+      ...callbacks,
+      compactionRunIds,
+      interruptResultRunIds,
+    };
     const envSig = `${callbacks.authorLabel}\0${callbacks.cwd ?? ""}\0${callbacks.isRemote ? "1" : "0"}\0${callbacks.deferPendingRequestsToDock ? "1" : "0"}`;
     const seenIds = new Set<string>();
     const out: JSX.Element[] = [];
@@ -72,6 +87,17 @@ export class TurnItemRenderCache {
         item.type === "secret_request" ? callbacks.secretDrafts?.get(item.id) : undefined;
       const planCommentsRef =
         item.type === "proposed_plan" ? callbacks.planComments?.get(id) : undefined;
+      const deferredExpanding =
+        item.deferredWork?.cursor &&
+        callbacks.expandingDeferredCursors?.has(item.deferredWork.cursor)
+          ? "e"
+          : "";
+      const rowContextSig =
+        item.type === "user_message"
+          ? `${item.runId && compactionRunIds.has(item.runId) ? "c" : ""}${item.runId && callbacks.activeRunIds?.has(item.runId) ? "a" : ""}${deferredExpanding}`
+          : item.type === "run_interrupt_request"
+            ? `${item.runId && interruptResultRunIds.has(item.runId) ? "r" : ""}${deferredExpanding}`
+            : deferredExpanding;
 
       const prev = this.#entries.get(id);
       if (
@@ -85,6 +111,7 @@ export class TurnItemRenderCache {
         prev.qDraft === qDraft &&
         prev.sDraft === sDraft &&
         prev.planCommentsRef === planCommentsRef &&
+        prev.rowContextSig === rowContextSig &&
         prev.assetsVersion === assetsVersion &&
         prev.envSig === envSig
       ) {
@@ -94,7 +121,7 @@ export class TurnItemRenderCache {
       }
 
       this.stats.misses += 1;
-      const rendered = renderProjectedTurnItem(row, callbacks);
+      const rendered = renderProjectedTurnItem(row, enrichedCallbacks);
       this.#entries.set(id, {
         item,
         position: row.position,
@@ -105,6 +132,7 @@ export class TurnItemRenderCache {
         qDraft,
         sDraft,
         planCommentsRef,
+        rowContextSig,
         assetsVersion,
         envSig,
         node: rendered,

@@ -1,5 +1,6 @@
 --!strict
--- Commands, hotkeys, interactive pickers/prompts, link routes, and Files button for T3 Code.
+-- Commands, unified T3 Hub, interactive pickers/prompts, triage loop, link routes, and Files button.
+-- All shortcut chords live in `plugin/keymap.json` and are bound via `api.keymap`.
 
 local types = require("./types")
 export type PluginApi = types.PluginApi
@@ -7,63 +8,181 @@ export type PluginFlows = types.PluginFlows
 
 local M = {}
 
+local function thread_name(meta: any, fallback_id: string): string
+	if type(meta) == "table" and type(meta.title) == "string" and meta.title ~= "" then
+		return meta.title
+	end
+	return fallback_id
+end
+
 function M.register(api: PluginApi): PluginFlows
-	-- Native Quick Switch Thread picker (`cx:pick`)
-	local function run_quick_switch(cx: any)
+	local km = api.keymap
+
+	-- Unified T3 Hub (`cx:pick`): Needs you -> Recent (<=5) -> Inbox -> Working -> Commands -> Snoozed -> Settled
+	-- When `commands_first` is true (`<leader> ?`), Commands appear first as an interactive which-key cheatsheet.
+	local function run_quick_switch(cx: any, commands_first: boolean?)
 		if not cx then
 			return
 		end
 		local st = api.get_status()
 		local items: { any } = {}
-		local function add_group(list: any, group_name: string)
+		local seen_threads: { [string]: boolean } = {}
+		local live_keys = km.live_keys_by_action(cx)
+
+		local function thread_row(t: any, group_name: string): any
+			local proj = tostring(t.project or "")
+			local title = tostring(t.title or t.id)
+			local label = if proj ~= "" then (title .. " · " .. proj) else title
+			local detail_parts: { string } = {}
+			if type(t.environment) == "string" and t.environment ~= "" then
+				table.insert(detail_parts, t.environment)
+			end
+			if type(t.branch) == "string" and t.branch ~= "" then
+				table.insert(detail_parts, t.branch)
+			end
+			if type(t.workingLabel) == "string" and t.workingLabel ~= "" then
+				table.insert(detail_parts, t.workingLabel)
+			elseif type(t.statusBadgeLabel) == "string" and t.statusBadgeLabel ~= "" then
+				table.insert(detail_parts, t.statusBadgeLabel)
+			end
+			local icon = if t.needsYou then "bell" elseif t.running then "sparkle" else "message"
+			return {
+				kind = "thread",
+				label = label,
+				detail = table.concat(detail_parts, " · "),
+				group = group_name,
+				icon = icon,
+				current = t.id == st.activeThreadId,
+				threadId = t.id,
+				environmentId = t.environmentId,
+			}
+		end
+
+		local function add_thread_group(list: any, group_name: string, pred: ((any) -> boolean)?)
 			if type(list) ~= "table" then
 				return
 			end
 			for _, t in ipairs(list) do
-				if type(t) == "table" and type(t.id) == "string" then
-					local detail = tostring(t.project or "")
-					if type(t.environment) == "string" and t.environment ~= "" then
-						detail = t.environment .. " · " .. detail
+				if type(t) == "table" and type(t.id) == "string" and not seen_threads[t.id] then
+					if not pred or pred(t) then
+						seen_threads[t.id] = true
+						table.insert(items, thread_row(t, group_name))
 					end
-					if type(t.workingLabel) == "string" and t.workingLabel ~= "" then
-						detail = detail .. " · " .. t.workingLabel
-					elseif type(t.statusBadgeLabel) == "string" and t.statusBadgeLabel ~= "" then
-						detail = detail .. " · " .. t.statusBadgeLabel
-					end
+				end
+			end
+		end
+
+		local function add_commands()
+			table.insert(items, {
+				kind = "search_messages",
+				label = "Search all thread messages…",
+				detail = "Server-side full-text search across every thread",
+				group = "Commands",
+				icon = "search",
+			})
+			for _, spec in ipairs(km.catalog.commands) do
+				if spec.id ~= "quick_switch" and spec.id ~= "hub_commands" then
+					local hint = km.primary_hint(spec.id, live_keys)
+					local detail = if hint ~= ""
+						then hint .. (if spec.category then (" · " .. spec.category) else "")
+						else (spec.category or "Command")
 					table.insert(items, {
-						label = tostring(t.title or t.id),
+						kind = "command",
+						label = spec.title,
 						detail = detail,
-						group = group_name,
-						icon = if t.needsYou then "alert" elseif t.running then "sparkle" else "message",
-						current = t.id == st.activeThreadId,
-						threadId = t.id,
-						environmentId = t.environmentId,
+						group = "Commands",
+						icon = spec.icon or "sparkle",
+						commandId = spec.id,
 					})
 				end
 			end
 		end
-		add_group(st.inbox, "Inbox")
-		add_group(st.working, "Working")
-		add_group(st.snoozed, "Snoozed")
+
+		if commands_first then
+			add_commands()
+		end
+
+		-- 1. Needs you
+		add_thread_group(st.inbox, "Needs you", function(t)
+			return t.needsYou == true
+		end)
+		add_thread_group(st.working, "Needs you", function(t)
+			return t.needsYou == true
+		end)
+
+		-- 2. Recent (up to 5, excluding current active thread)
+		local recent_added = 0
+		for _, rid in ipairs(api.recent_thread_ids()) do
+			if recent_added >= 5 then
+				break
+			end
+			if rid ~= st.activeThreadId and not seen_threads[rid] then
+				local meta = api.find_thread_meta(rid)
+				if type(meta) == "table" then
+					seen_threads[rid] = true
+					table.insert(items, thread_row(meta, "Recent"))
+					recent_added += 1
+				end
+			end
+		end
+
+		-- 3. Inbox & Working
+		add_thread_group(st.inbox, "Inbox", nil)
+		add_thread_group(st.working, "Working", nil)
+
+		-- 4. Commands before Snoozed / Settled so long tails never push commands past picker limits
+		if not commands_first then
+			add_commands()
+		end
+
+		-- 5. Snoozed & Settled (makes settled threads reachable to unsettle)
+		add_thread_group(st.snoozed, "Snoozed", nil)
+		add_thread_group(st.settled, "Settled", nil)
 
 		if #items == 0 then
-			cx:toast("info", "T3 Code", "No threads available")
+			cx:toast("info", "T3 Code", "No threads or commands available")
 			return
 		end
 
 		cx:pick({
-			placeholder = "Switch to T3 Code thread…",
-			icon = "sparkle",
-			action = "open tab",
+			placeholder = if commands_first
+				then "T3 Commands & Keybinds (leader: " .. km.format_leader() .. ")…"
+				else "T3 Hub: switch thread or run command (leader: " .. km.format_leader() .. ")…",
+			icon = if commands_first then "list" else "sparkle",
+			action = if commands_first then "run" else "open",
 			items = items,
 		}):next(function(choice: any, _err: any, ncx: any)
-			if choice and type(choice.threadId) == "string" and ncx then
+			if type(choice) ~= "table" or not ncx then
+				return
+			end
+			if choice.kind == "search_messages" then
+				ncx:prompt({
+					title = "Search all T3 Code thread messages",
+					placeholder = "Type search query…",
+					icon = "search",
+					action = "search",
+				}):next(function(typed: any, perr: any, ncx2: any)
+					if perr or type(typed) ~= "string" then
+						return
+					end
+					local q = string.match(typed, "^%s*(.-)%s*$") or ""
+					if q == "" then
+						return
+					end
+					local sent = api.send_stream_cmd({ cmd = "search_threads", query = q })
+					if not sent and ncx2 then
+						ncx2:toast("error", "T3 Code", "Status stream offline")
+					end
+				end)
+			elseif choice.kind == "command" and type(choice.commandId) == "string" then
+				km.run_command_by_id(ncx, choice.commandId)
+			elseif type(choice.threadId) == "string" then
 				api.open_or_focus_thread(ncx, choice.threadId, nil, choice.environmentId)
 			end
 		end)
 	end
 
-	-- Interactive 2-step native Connect Remote Host flow (URL -> pairing code / bearer token)
+	-- Interactive 2-step native Connect Remote Host flow
 	local function run_connect_remote_host(cx: any)
 		if not cx or not cx.prompt then
 			return
@@ -109,8 +228,6 @@ function M.register(api: PluginApi): PluginFlows
 		end)
 	end
 
-	-- Native T3-style New Thread flow: pick project (1 step) -> immediately opens a Draft Thread tab
-	-- with the full real composer (model/effort, Local checkout vs New worktree, branch, attachments).
 	local function open_draft_thread_tab(cx: any, project_id: string?, env_id: string?, cwd: string?)
 		local subargs = { "new", "--pinned" }
 		if type(project_id) == "string" and project_id ~= "" then
@@ -237,27 +354,221 @@ function M.register(api: PluginApi): PluginFlows
 			end
 			api.send_stream_cmd({ cmd = "rename", threadId = tid, title = trimmed })
 			if ncx then
-				ncx:toast("info", "T3 Code", "Renamed thread")
+				ncx:toast("info", "T3 Code", string.format("Renamed to “%s”", trimmed))
 			end
 		end)
 	end
 
-	-- Send arbitrary payload to active thread via live status-stream (zero process spawns)
+	local function confirm_archive_thread(cx: any, tid: string, meta: any, on_done: ((any) -> ())?)
+		local name = thread_name(meta, tid)
+		cx:pick({
+			placeholder = string.format("Archive “%s”? (cannot be undone)", name),
+			icon = "inbox",
+			action = "confirm",
+			items = {
+				{ label = "Cancel", detail = "Keep thread in Inbox", icon = "x", confirm = false },
+				{
+					label = string.format("Archive “%s”", name),
+					detail = "Remove from active and settled lists",
+					icon = "inbox",
+					confirm = true,
+				},
+			},
+		}):next(function(choice: any, _err: any, ncx: any)
+			if type(choice) == "table" and choice.confirm == true then
+				api.send_stream_cmd({ cmd = "archive", threadId = tid })
+				if ncx then
+					ncx:toast("info", "T3 Code", string.format("Archived “%s”", name))
+				end
+			end
+			if on_done and ncx then
+				on_done(ncx)
+			end
+		end)
+	end
+
+	local function pick_snooze_for_thread(cx: any, tid: string, meta: any, on_done: ((any) -> ())?)
+		local name = thread_name(meta, tid)
+		local is_snoozed = type(meta) == "table" and (meta.snoozedUntilMs ~= nil or meta.snoozeForever == true)
+		if is_snoozed then
+			api.send_stream_cmd({ cmd = "unsnooze", threadId = tid })
+			cx:toast("info", "T3 Code", string.format("Unsnoozed “%s”", name))
+			if on_done then
+				on_done(cx)
+			end
+			return
+		end
+		local snooze_items: { any } = {
+			{ label = "1 hour", detail = name, icon = "timer", hours = 1 },
+			{ label = "4 hours", detail = name, icon = "timer", hours = 4 },
+			{ label = "Tomorrow (24 hours)", detail = name, icon = "timer", hours = 24 },
+			{ label = "Indefinitely (∞)", detail = name, icon = "timer", forever = true },
+		}
+		cx:pick({
+			placeholder = string.format("Snooze “%s” for…", name),
+			icon = "timer",
+			action = "snooze",
+			items = snooze_items,
+		}):next(function(choice: any, _err: any, ncx: any)
+			if type(choice) == "table" and ncx then
+				if choice.forever == true then
+					api.send_stream_cmd({ cmd = "snooze", threadId = tid })
+					ncx:toast("info", "T3 Code", string.format("Snoozed “%s” indefinitely", name))
+				elseif type(choice.hours) == "number" then
+					api.send_stream_cmd({ cmd = "snooze", threadId = tid, hours = choice.hours })
+					ncx:toast("info", "T3 Code", string.format("Snoozed “%s” (%s)", name, tostring(choice.label)))
+				end
+			end
+			if on_done and ncx then
+				on_done(ncx)
+			end
+		end)
+	end
+
+	-- Continuous keyboard-first Inbox triage loop (`<leader> I`):
+	-- pick a thread -> pick a verb -> returns to thread list until Esc.
+	local function run_triage_loop(cx: any)
+		if not cx then
+			return
+		end
+		local st = api.get_status()
+		local items: { any } = {}
+		local function add_group(list: any, group_name: string)
+			if type(list) ~= "table" then
+				return
+			end
+			for _, t in ipairs(list) do
+				if type(t) == "table" and type(t.id) == "string" then
+					local proj = tostring(t.project or "")
+					local title = tostring(t.title or t.id)
+					table.insert(items, {
+						label = if proj ~= "" then (title .. " · " .. proj) else title,
+						detail = tostring(t.statusBadgeLabel or t.workingLabel or t.environment or ""),
+						group = group_name,
+						icon = if t.needsYou then "bell" elseif t.running then "sparkle" else "message",
+						thread = t,
+					})
+				end
+			end
+		end
+		add_group(st.inbox, "Inbox")
+		add_group(st.working, "Working")
+		add_group(st.snoozed, "Snoozed")
+		add_group(st.settled, "Settled")
+
+		if #items == 0 then
+			cx:toast("info", "T3 Code", "No threads to triage")
+			return
+		end
+
+		cx:pick({
+			placeholder = "Triage thread (Esc to exit loop)…",
+			icon = "inbox",
+			action = "actions",
+			items = items,
+		}):next(function(picked: any, _err: any, c1: any)
+			if type(picked) ~= "table" or not picked.thread or not c1 then
+				return
+			end
+			local t = picked.thread
+			local tid = tostring(t.id)
+			local name = thread_name(t, tid)
+			local is_settled = t.settled == true
+			local is_snoozed = t.snoozedUntilMs ~= nil or t.snoozeForever == true
+			local is_pinned = t.pinned == true
+
+			local verbs: { any } = {
+				{ label = "Open in tab", detail = name, icon = "sparkle", verb = "open" },
+				{ label = "Open in split", detail = name, icon = "sidebar", verb = "split" },
+				{
+					label = if is_settled then "Move to Inbox" else "Settle",
+					detail = name,
+					icon = if is_settled then "inbox" else "check",
+					verb = if is_settled then "unsettle" else "settle",
+				},
+				{
+					label = if is_snoozed then "Unsnooze" else "Snooze…",
+					detail = name,
+					icon = "timer",
+					verb = "snooze",
+				},
+				{
+					label = if is_pinned then "Unpin" else "Pin to top",
+					detail = name,
+					icon = "pin",
+					verb = if is_pinned then "unpin" else "pin",
+				},
+				{ label = "Mark unread", detail = name, icon = "inbox", verb = "mark_unread" },
+				{ label = "Rename…", detail = name, icon = "pen", verb = "rename" },
+				{ label = "Fork thread", detail = name, icon = "branch", verb = "fork" },
+			}
+			if t.running == true then
+				table.insert(verbs, { label = "Stop run", detail = name, icon = "x", verb = "stop" })
+			end
+			table.insert(verbs, { label = "Archive…", detail = name, icon = "inbox", verb = "archive" })
+
+			c1:pick({
+				placeholder = string.format("Action for “%s”…", name),
+				icon = "inbox",
+				action = "apply",
+				items = verbs,
+			}):next(function(vchoice: any, _verr: any, c2: any)
+				if type(vchoice) ~= "table" or not c2 then
+					run_triage_loop(c1)
+					return
+				end
+				local v = tostring(vchoice.verb or "")
+				if v == "open" then
+					api.open_thread_from_meta(c2, t)
+					return
+				elseif v == "split" then
+					local subargs = { "thread", tid, "--pinned" }
+					local env_id = api.thread_env_id(t)
+					if env_id then
+						table.insert(subargs, "--env")
+						table.insert(subargs, env_id)
+					end
+					api.open_in_split(c2, subargs, api.thread_local_cwd(t))
+					return
+				elseif v == "rename" then
+					prompt_rename_thread(c2, tid)
+					return
+				elseif v == "snooze" then
+					pick_snooze_for_thread(c2, tid, t, function(c3)
+						run_triage_loop(c3)
+					end)
+					return
+				elseif v == "archive" then
+					confirm_archive_thread(c2, tid, t, function(c3)
+						run_triage_loop(c3)
+					end)
+					return
+				elseif v ~= "" then
+					api.send_stream_cmd({ cmd = v, threadId = tid })
+					c2:toast("info", "T3 Code", string.format("%s · “%s”", tostring(vchoice.label), name))
+					run_triage_loop(c2)
+				end
+			end)
+		end)
+	end
+
+	-- Send arbitrary payload to active thread via live status-stream
 	local function send_payload_to_thread(cx: any, payload: string, success_msg: string)
 		local function dispatch(target_id: string, ncx: any)
 			local meta = api.find_thread_meta(target_id)
 			local env_id = api.thread_env_id(meta)
+			local label = thread_name(meta, target_id)
+			local full_msg = string.format("%s → “%s”", success_msg, label)
 			local sent = api.send_stream_cmd({
 				cmd = "send",
 				threadId = target_id,
 				environmentId = env_id,
 				text = payload,
-				successMessage = success_msg,
+				successMessage = full_msg,
 			})
 			if sent then
 				return
 			end
-			-- Fallback when status-stream is offline
 			local subargs = { "send", target_id }
 			if env_id then
 				table.insert(subargs, "--env")
@@ -271,7 +582,7 @@ function M.register(api: PluginApi): PluginFlows
 					if err or res.status ~= 0 then
 						rcx:toast("error", "T3 Code", tostring(err or res.stderr or "Failed to send"))
 					else
-						rcx:toast("success", "T3 Code", success_msg)
+						rcx:toast("success", "T3 Code", full_msg)
 					end
 				end
 			)
@@ -289,8 +600,8 @@ function M.register(api: PluginApi): PluginFlows
 			for _, t in ipairs(threads) do
 				if type(t) == "table" and type(t.id) == "string" then
 					table.insert(items, {
-						label = tostring(t.title or t.id),
-						detail = tostring(t.project or ""),
+						label = tostring(t.title or t.id) .. " · " .. tostring(t.project or ""),
+						detail = tostring(t.environment or ""),
 						threadId = t.id,
 					})
 				end
@@ -312,7 +623,61 @@ function M.register(api: PluginApi): PluginFlows
 		dispatch("latest", cx)
 	end
 
-	-- Global link routing: clicking `t3://thread/<id>` or `conversation://<id>` anywhere in Tern opens its thread tab
+	local function send_selection_to_thread(cx: any): boolean
+		local sel = cx.session:selection()
+		if not sel or not sel.text or sel.text == "" then
+			return false
+		end
+		local header = "Review note from Tern"
+		local sel_pane = if type(sel.pane) == "number" then cx.session:pane(sel.pane) else nil
+		local sel_loc = if sel_pane then (sel_pane.path or sel_pane.title) else nil
+		if type(sel_loc) == "string" and sel_loc ~= "" then
+			header = header .. " (" .. sel_loc .. ")"
+		end
+		send_payload_to_thread(
+			cx,
+			header .. ":\n```\n" .. tostring(sel.text) .. "\n```",
+			"Sent selection"
+		)
+		return true
+	end
+
+	local function send_last_terminal_output(cx: any): boolean
+		local focused = cx.session:focused()
+		if type(focused) ~= "number" then
+			return false
+		end
+		local ok_read, data = pcall(function()
+			return cx.session:read(focused, { lines = 120, max_chars = 12000 })
+		end)
+		local text = ""
+		if ok_read then
+			if type(data) == "string" then
+				text = data
+			elseif type(data) == "table" then
+				text = tostring(data.text or data.screen or data.output or "")
+			end
+		end
+		if text == "" then
+			return false
+		end
+		local last_cmd = api.get_last_cmd(focused)
+		local header = "Terminal output from Tern"
+		if last_cmd and last_cmd.command ~= "" then
+			header = header .. " (`" .. last_cmd.command .. "`"
+			if last_cmd.status ~= nil then
+				header = header .. ", exit " .. tostring(last_cmd.status)
+			end
+			header = header .. ")"
+		end
+		if last_cmd and last_cmd.cwd and last_cmd.cwd ~= "" then
+			header = header .. " in `" .. last_cmd.cwd .. "`"
+		end
+		send_payload_to_thread(cx, header .. ":\n```\n" .. text .. "\n```", "Sent terminal output")
+		return true
+	end
+
+	-- Global link routing
 	local function parse_t3_thread_url(url: string): string?
 		local tid = string.match(url, "^t3://threads?/([%w%-%._]+)")
 			or string.match(url, "^conversation://([%w%-%._]+)")
@@ -346,107 +711,6 @@ function M.register(api: PluginApi): PluginFlows
 		return nil
 	end)
 
-	-- Sidebar, Quick Switch, and Thread Navigation commands
-	tern.command({
-		id = "toggle_sidebar_panel",
-		title = "Toggle T3 Code Sidebar",
-		description = "Collapse or expand the persistent T3 Code Inbox sidebar",
-		icon = "sidebar",
-		group = "T3 Code",
-		keys = { "alt+shift+b" },
-		run = function(_cx)
-			api.toggle_sidebar_panel()
-		end,
-	})
-
-	tern.command({
-		id = "quick_switch",
-		title = "Quick Switch T3 Code Thread…",
-		description = "Pick any T3 Code thread in Tern's native picker and focus or open its tab",
-		icon = "sparkle",
-		group = "T3 Code",
-		keys = { "alt+shift+p" },
-		run = function(cx)
-			run_quick_switch(cx)
-		end,
-	})
-
-	-- Direct thread jump 1..9 (Alt+Shift+1..9)
-	for jump_i = 1, 9 do
-		tern.command({
-			id = "jump_thread_" .. tostring(jump_i),
-			title = "Jump to T3 Thread " .. tostring(jump_i),
-			description = string.format("Focus or open the #%d visible thread in the T3 Code sidebar", jump_i),
-			icon = "sparkle",
-			group = "T3 Code",
-			keys = { "alt+shift+" .. tostring(jump_i) },
-			run = function(cx)
-				local target = api.sidebar_jump_list()[jump_i]
-				if not api.open_thread_from_meta(cx, target) then
-					cx:toast("info", "T3 Code", string.format("Fewer than %d active threads in sidebar", jump_i))
-				end
-			end,
-		})
-	end
-
-	for _, nav in ipairs({
-		{ id = "prev_thread", title = "Previous T3 Thread", desc = "Jump to the previous visible thread in the T3 Code sidebar", icon = "arrow-up", key = "alt+[", fn = function(cx: any) api.step_sidebar_thread(cx, -1) end },
-		{ id = "next_thread", title = "Next T3 Thread", desc = "Jump to the next visible thread in the T3 Code sidebar", icon = "arrow-down", key = "alt+]", fn = function(cx: any) api.step_sidebar_thread(cx, 1) end },
-		{ id = "recent_prev_thread", title = "Previous Recent T3 Thread", desc = "Go back to the previously visited T3 Code thread", icon = "arrow-left", key = "alt+-", fn = function(cx: any) api.step_recent_history(cx, -1) end },
-		{ id = "recent_next_thread", title = "Next Recent T3 Thread", desc = "Go forward to the next visited T3 Code thread", icon = "arrow-right", key = "alt+=", fn = function(cx: any) api.step_recent_history(cx, 1) end },
-	}) do
-		tern.command({
-			id = nav.id,
-			title = nav.title,
-			description = nav.desc,
-			icon = nav.icon,
-			group = "T3 Code",
-			keys = { nav.key },
-			run = nav.fn,
-		})
-	end
-
-	-- Inbox Zero Triage commands
-	tern.command({
-		id = "next_waiting_thread",
-		title = "Jump to Next Thread Needing You",
-		description = "Inbox Zero triage: jump to the next approval, unread Done thread, workflow question, or Inbox item",
-		icon = "bell",
-		group = "T3 Code",
-		keys = { "alt+shift+j" },
-		run = function(cx)
-			api.jump_to_next_waiting(cx, api.find_active_thread_id(cx), "Inbox Zero — nothing waiting on you")
-		end,
-	})
-
-	tern.command({
-		id = "settle_and_next",
-		title = "Settle Active Thread & Jump to Next",
-		description = "Inbox Zero triage: settle the active thread and immediately jump to the next waiting or Inbox thread",
-		icon = "check",
-		group = "T3 Code",
-		keys = { "alt+shift+d" },
-		run = function(cx)
-			local tid = api.find_active_thread_id(cx)
-			if not tid then
-				api.jump_to_next_waiting(cx, nil, "Inbox Zero — nothing waiting on you")
-				return
-			end
-			api.send_stream_cmd({ cmd = "settle", threadId = tid })
-			local target = api.pick_next_waiting(tid)
-			if not target then
-				cx:toast("info", "T3 Code", "Settled · Inbox Zero!")
-				return
-			end
-			api.open_waiting_target(cx, target)
-			if target.kind == "workflows" then
-				cx:toast("info", "T3 Code", "Settled · opened Workflows")
-			elseif type(target.thread) == "table" then
-				cx:toast("info", "T3 Code", "Settled → " .. tostring(target.thread.title or "next thread"))
-			end
-		end,
-	})
-
 	local function with_active_thread(cx: any, fn: (tid: string, meta: any) -> ())
 		local tid = api.find_active_thread_id(cx)
 		if not tid then
@@ -456,312 +720,286 @@ function M.register(api: PluginApi): PluginFlows
 		fn(tid, api.find_thread_meta(tid))
 	end
 
-	for _, tog in ipairs({
-		{ id = "settle_thread", title = "Settle / Unsettle Active T3 Thread", desc = "Toggle settled state on the currently active T3 Code thread", icon = "check", key = "alt+shift+s", field = "settled", on_cmd = "settle", off_cmd = "unsettle", on_toast = "Settled thread", off_toast = "Moved thread back to Inbox" },
-		{ id = "pin_thread", title = "Pin / Unpin Active T3 Thread", desc = "Toggle pin state on the currently active T3 Code thread", icon = "pin", key = "alt+shift+y", field = "pinned", on_cmd = "pin", off_cmd = "unpin", on_toast = "Pinned thread to top of Inbox", off_toast = "Unpinned thread" },
-		{ id = "toggle_read_thread", title = "Toggle Read / Unread on Active T3 Thread", desc = "Mark the currently active T3 Code thread unread or read", icon = "inbox", key = "alt+shift+u", field = "unread", on_cmd = "mark_unread", off_cmd = "visit", on_toast = "Marked unread", off_toast = "Marked read" },
-	}) do
-		tern.command({
-			id = tog.id,
-			title = tog.title,
-			description = tog.desc,
-			icon = tog.icon,
-			group = "T3 Code",
-			keys = { tog.key },
-			run = function(cx)
-				with_active_thread(cx, function(tid, meta)
-					local is_on = type(meta) == "table" and meta[tog.field] == true
-					api.send_stream_cmd({ cmd = if is_on then tog.off_cmd else tog.on_cmd, threadId = tid })
-					cx:toast("info", "T3 Code", if is_on then tog.off_toast else tog.on_toast)
-				end)
-			end,
-		})
+	-- Register all command handlers in `api.keymap` (keybinds come solely from `keymap.json`)
+	km.register_handler("toggle_sidebar_panel", function(_cx)
+		api.toggle_sidebar_panel()
+	end)
+
+	km.register_handler("quick_switch", function(cx)
+		run_quick_switch(cx, false)
+	end)
+
+	km.register_handler("hub_commands", function(cx)
+		run_quick_switch(cx, true)
+	end)
+
+	for jump_i = 1, 9 do
+		km.register_handler("jump_thread_" .. tostring(jump_i), function(cx)
+			local target = api.sidebar_jump_list()[jump_i]
+			if not api.open_thread_from_meta(cx, target) then
+				cx:toast("info", "T3 Code", string.format("Fewer than %d visible threads in sidebar", jump_i))
+			end
+		end)
 	end
 
-	-- Thread & View Launching commands
-	tern.command({
-		id = "new_thread",
-		title = "New T3 Code Worktree Thread…",
-		description = "Pick a project and open a new T3 Code draft thread tab",
-		icon = "pen",
-		group = "T3 Code",
-		keys = { "alt+shift+n" },
-		run = function(cx)
-			run_quick_new_thread(cx)
-		end,
-	})
+	km.register_handler("prev_thread", function(cx) api.step_sidebar_thread(cx, -1) end)
+	km.register_handler("next_thread", function(cx) api.step_sidebar_thread(cx, 1) end)
+	km.register_handler("recent_prev_thread", function(cx) api.step_recent_history(cx, -1) end)
+	km.register_handler("recent_next_thread", function(cx) api.step_recent_history(cx, 1) end)
 
-	tern.command({
-		id = "new_thread_tab",
-		title = "Open Thread Picker Tab",
-		description = "Open a new Tern tab for a T3 Code thread",
-		icon = "sparkle",
-		group = "T3 Code",
-		keys = { "alt+shift+t" },
-		run = function(cx)
-			api.open_in_tab(cx, { "--pinned" }, nil)
-		end,
-	})
+	km.register_handler("next_waiting_thread", function(cx)
+		api.jump_to_next_waiting(cx, api.find_active_thread_id(cx), "Inbox Zero — nothing waiting on you")
+	end)
 
-	tern.command({
-		id = "thread_pane",
-		title = "Open Thread in Split",
-		description = "Open a T3 Code thread beside the current pane",
-		icon = "message",
-		group = "T3 Code",
-		keys = { "alt+shift+k" },
-		run = function(cx)
-			api.open_in_split(cx, { "--pinned" }, nil)
-		end,
-	})
+	km.register_handler("settle_and_next", function(cx)
+		local tid = api.find_active_thread_id(cx)
+		if not tid then
+			api.jump_to_next_waiting(cx, nil, "Inbox Zero — nothing waiting on you")
+			return
+		end
+		local cur_name = thread_name(api.find_thread_meta(tid), tid)
+		api.send_stream_cmd({ cmd = "settle", threadId = tid })
+		local target = api.pick_next_waiting(tid)
+		if not target then
+			cx:toast("info", "T3 Code", string.format("Settled “%s” · Inbox Zero!", cur_name))
+			return
+		end
+		api.open_waiting_target(cx, target)
+		if target.kind == "workflows" then
+			cx:toast("info", "T3 Code", string.format("Settled “%s” · opened Workflows", cur_name))
+		elseif type(target.thread) == "table" then
+			cx:toast(
+				"info",
+				"T3 Code",
+				string.format("Settled “%s” → “%s”", cur_name, thread_name(target.thread, ""))
+			)
+		end
+	end)
 
-	tern.command({
-		id = "open_workflows",
-		title = "Open Workflows Tab",
-		description = "Open or focus the T3 Code Workflows tab (questions, runs, definitions)",
-		icon = "list",
-		group = "T3 Code",
-		run = function(cx)
-			api.open_or_focus_special_tab(cx, "workflows", "workflows", "T3 Code · Workflows")
-		end,
-	})
+	km.register_handler("settle_thread", function(cx)
+		with_active_thread(cx, function(tid, meta)
+			local is_on = type(meta) == "table" and meta.settled == true
+			local name = thread_name(meta, tid)
+			api.send_stream_cmd({ cmd = if is_on then "unsettle" else "settle", threadId = tid })
+			cx:toast(
+				"info",
+				"T3 Code",
+				if is_on then string.format("Moved “%s” back to Inbox", name) else string.format("Settled “%s”", name)
+			)
+		end)
+	end)
 
-	tern.command({
-		id = "open_limits",
-		title = "Open Limits & Usage Tab",
-		description = "Open or focus the T3 Code Limits & Usage tab (provider rate limits and token spend)",
-		icon = "chart",
-		group = "T3 Code",
-		run = function(cx)
-			api.open_or_focus_special_tab(cx, "limits", "limits", "T3 Code · Limits & Usage")
-		end,
-	})
+	km.register_handler("snooze_thread", function(cx)
+		with_active_thread(cx, function(tid, meta)
+			pick_snooze_for_thread(cx, tid, meta, nil)
+		end)
+	end)
 
-	-- Shell, Editor, Git, and Multi-Host commands
-	tern.command({
-		id = "send_last_command",
-		title = "Send Last Terminal Output to T3 Thread",
-		description = "Forward the focused terminal pane's recent command and output to the active T3 Code thread",
-		icon = "terminal",
-		group = "T3 Code",
-		keys = { "alt+shift+e" },
-		run = function(cx)
-			local focused = cx.session:focused()
-			if type(focused) ~= "number" then
-				cx:toast("warning", "T3 Code", "Focus a terminal pane first")
+	km.register_handler("pin_thread", function(cx)
+		with_active_thread(cx, function(tid, meta)
+			local is_on = type(meta) == "table" and meta.pinned == true
+			local name = thread_name(meta, tid)
+			api.send_stream_cmd({ cmd = if is_on then "unpin" else "pin", threadId = tid })
+			cx:toast(
+				"info",
+				"T3 Code",
+				if is_on then string.format("Unpinned “%s”", name) else string.format("Pinned “%s”", name)
+			)
+		end)
+	end)
+
+	km.register_handler("toggle_read_thread", function(cx)
+		with_active_thread(cx, function(tid, meta)
+			local is_on = type(meta) == "table" and meta.unread == true
+			local name = thread_name(meta, tid)
+			api.send_stream_cmd({ cmd = if is_on then "visit" else "mark_unread", threadId = tid })
+			cx:toast(
+				"info",
+				"T3 Code",
+				if is_on then string.format("Marked “%s” read", name) else string.format("Marked “%s” unread", name)
+			)
+		end)
+	end)
+
+	km.register_handler("triage_inbox", function(cx)
+		run_triage_loop(cx)
+	end)
+
+	km.register_handler("undo_triage", function(cx)
+		if not api.send_stream_cmd({ cmd = "undo_triage" }) then
+			cx:toast("error", "T3 Code", "Status stream offline")
+		end
+	end)
+
+	km.register_handler("stop_thread", function(cx)
+		with_active_thread(cx, function(tid, meta)
+			local name = thread_name(meta, tid)
+			if api.is_thread_focused(cx, tid) then
+				api.send_stream_cmd({ cmd = "stop", threadId = tid })
+				cx:toast("info", "T3 Code", string.format("Stop requested · “%s”", name))
 				return
 			end
-			local ok_read, data = pcall(function()
-				return cx.session:read(focused, { lines = 120, max_chars = 12000 })
+			-- Confirm when unfocused so you never stop the wrong background run
+			cx:pick({
+				placeholder = string.format("Stop background run on “%s”?", name),
+				icon = "x",
+				action = "confirm",
+				items = {
+					{ label = "Cancel", detail = "Keep run going", icon = "x", confirm = false },
+					{ label = string.format("Stop “%s”", name), detail = "Interrupt running turn", icon = "x", confirm = true },
+				},
+			}):next(function(choice: any, _err: any, ncx: any)
+				if type(choice) == "table" and choice.confirm == true then
+					api.send_stream_cmd({ cmd = "stop", threadId = tid })
+					if ncx then
+						ncx:toast("info", "T3 Code", string.format("Stop requested · “%s”", name))
+					end
+				end
 			end)
-			local text = ""
-			if ok_read then
-				if type(data) == "string" then
-					text = data
-				elseif type(data) == "table" then
-					text = tostring(data.text or data.screen or data.output or "")
-				end
-			end
-			if text == "" then
-				cx:toast("warning", "T3 Code", "No terminal output found in focused pane")
-				return
-			end
-			local last_cmd = api.get_last_cmd(focused)
-			local header = "Terminal output from Tern"
-			if last_cmd and last_cmd.command ~= "" then
-				header = header .. " (`" .. last_cmd.command .. "`"
-				if last_cmd.status ~= nil then
-					header = header .. ", exit " .. tostring(last_cmd.status)
-				end
-				header = header .. ")"
-			end
-			if last_cmd and last_cmd.cwd and last_cmd.cwd ~= "" then
-				header = header .. " in `" .. last_cmd.cwd .. "`"
-			end
-			send_payload_to_thread(cx, header .. ":\n```\n" .. text .. "\n```", "Sent terminal output to T3 Code thread")
-		end,
-	})
+		end)
+	end)
 
-	tern.command({
-		id = "open_worktree_shell",
-		title = "Open Active Thread Worktree Shell",
-		description = "Split a native Tern shell in the active T3 Code thread's worktree directory",
-		icon = "terminal",
-		group = "T3 Code",
-		run = function(cx)
-			local tid = api.find_active_thread_id(cx)
-			local target = if tid then api.find_thread_meta(tid) else nil
-			local dir = if target then (target.worktreePath or target.cwd) else nil
-			local threads = api.get_status().threads
-			if (not dir or dir == "") and type(threads) == "table" and #threads > 0 then
-				local first = threads[1]
-				if type(first) == "table" then
-					dir = first.worktreePath or first.cwd
-				end
+	km.register_handler("archive_thread", function(cx)
+		with_active_thread(cx, function(tid, meta)
+			confirm_archive_thread(cx, tid, meta, nil)
+		end)
+	end)
+
+	km.register_handler("new_thread", function(cx)
+		run_quick_new_thread(cx)
+	end)
+
+	km.register_handler("new_thread_tab", function(cx)
+		api.open_in_tab(cx, { "--pinned" }, nil)
+	end)
+
+	km.register_handler("thread_pane", function(cx)
+		api.open_in_split(cx, { "--pinned" }, nil)
+	end)
+
+	km.register_handler("open_workflows", function(cx)
+		api.open_or_focus_special_tab(cx, "workflows", "workflows", "T3 Code · Workflows")
+	end)
+
+	km.register_handler("open_limits", function(cx)
+		api.open_or_focus_special_tab(cx, "limits", "limits", "T3 Code · Limits & Usage")
+	end)
+
+	km.register_handler("send_last_command", function(cx)
+		if not send_last_terminal_output(cx) then
+			cx:toast("warning", "T3 Code", "Focus a terminal pane with output first")
+		end
+	end)
+
+	km.register_handler("open_worktree_shell", function(cx)
+		local tid = api.find_active_thread_id(cx)
+		local target = if tid then api.find_thread_meta(tid) else nil
+		local dir = if target then (target.worktreePath or target.cwd) else nil
+		local threads = api.get_status().threads
+		if (not dir or dir == "") and type(threads) == "table" and #threads > 0 then
+			local first = threads[1]
+			if type(first) == "table" then
+				dir = first.worktreePath or first.cwd
 			end
-			if not dir or dir == "" then
-				cx:toast("warning", "T3 Code", "No active thread worktree available")
-				return
-			end
-			if type(target) == "table" and target.isRemote == true then
-				if type(target.sshHost) == "string" and target.sshHost ~= "" then
-					api.open_remote_ssh_pane(cx, target.sshHost, dir, "down", nil)
-				else
-					cx:toast("info", "T3 Code", "Remote path: " .. dir .. " (set --ssh <host> for remote shell)")
-				end
-				return
-			end
-			local focused = cx.session:focused()
-			if type(focused) == "number" then
-				cx.layout:split(focused, "down", { cwd = dir })
+		end
+		if not dir or dir == "" then
+			cx:toast("warning", "T3 Code", "No active thread worktree available")
+			return
+		end
+		if type(target) == "table" and target.isRemote == true then
+			if type(target.sshHost) == "string" and target.sshHost ~= "" then
+				api.open_remote_ssh_pane(cx, target.sshHost, dir, "down", nil)
 			else
-				cx.layout:new_tab({ cwd = dir })
+				cx:toast("info", "T3 Code", "Remote path: " .. dir .. " (set --ssh <host> for remote shell)")
 			end
-		end,
-	})
+			return
+		end
+		local focused = cx.session:focused()
+		if type(focused) == "number" then
+			cx.layout:split(focused, "down", { cwd = dir })
+		else
+			cx.layout:new_tab({ cwd = dir })
+		end
+	end)
 
-	tern.command({
-		id = "connect_host",
-		title = "Connect Remote T3 Code Host…",
-		description = "Pair and connect a remote T3 Code server by URL and pairing code or bearer token",
-		icon = "server",
-		group = "T3 Code",
-		run = function(cx)
-			run_connect_remote_host(cx)
-		end,
-	})
+	km.register_handler("connect_host", function(cx)
+		run_connect_remote_host(cx)
+	end)
 
-	tern.command({
-		id = "sync_peers",
-		title = "Sync Linked Peer Environments",
-		description = "Auto-pair all reachable peer-linked T3 Code machines from your local server",
-		icon = "repeat",
-		group = "T3 Code",
-		run = function(cx)
-			if api.send_stream_cmd({ cmd = "env_sync_peers" }) then
-				cx:toast("info", "T3 Code", "Syncing linked peer environments…")
+	km.register_handler("sync_peers", function(cx)
+		if api.send_stream_cmd({ cmd = "env_sync_peers" }) then
+			cx:toast("info", "T3 Code", "Syncing linked peer environments…")
+		else
+			cx:toast("error", "T3 Code", "Status stream offline")
+		end
+	end)
+
+	km.register_handler("rename_thread", function(cx)
+		with_active_thread(cx, function(tid)
+			prompt_rename_thread(cx, tid)
+		end)
+	end)
+
+	km.register_handler("fork_thread", function(cx)
+		with_active_thread(cx, function(tid, meta)
+			api.send_stream_cmd({ cmd = "fork", threadId = tid })
+			cx:toast("info", "T3 Code", string.format("Forking “%s”…", thread_name(meta, tid)))
+		end)
+	end)
+
+	km.register_handler("review_changes", function(cx)
+		local tid = api.find_active_thread_id(cx)
+		local target = if tid then api.find_thread_meta(tid) else nil
+		if type(target) == "table" and target.isRemote == true then
+			if tid then
+				api.open_or_focus_thread(cx, tid, nil, target.environmentId)
+			end
+			cx:toast(
+				"info",
+				"T3 Code",
+				"Remote host (" .. tostring(target.environment or "remote") .. "): press Ctrl+D to inspect remote diffs"
+			)
+			return
+		end
+		cx:command("review_changes")
+	end)
+
+	km.register_handler("git_block", function(cx)
+		local tid = api.find_active_thread_id(cx)
+		local target = if tid then api.find_thread_meta(tid) else nil
+		if type(target) == "table" and target.isRemote == true then
+			local dir = target.worktreePath or target.cwd
+			if type(target.sshHost) == "string" and target.sshHost ~= "" and type(dir) == "string" and dir ~= "" then
+				api.open_remote_ssh_pane(cx, target.sshHost, dir, "right", "git status -sb")
 			else
-				cx:toast("error", "T3 Code", "Status stream offline")
+				cx:toast("info", "T3 Code", "Remote git checkout — set --ssh <host> or press Ctrl+D in the thread tab")
 			end
-		end,
-	})
+			return
+		end
+		cx:command("new_git_block")
+	end)
 
-	tern.command({
-		id = "rename_thread",
-		title = "Rename Active T3 Thread…",
-		description = "Rename the currently active T3 Code thread inline",
-		icon = "pencil",
-		group = "T3 Code",
-		run = function(cx)
-			with_active_thread(cx, function(tid)
-				prompt_rename_thread(cx, tid)
-			end)
-		end,
-	})
+	km.register_handler("board_block", function(cx)
+		cx:command("new_board_block")
+	end)
 
-	tern.command({
-		id = "fork_thread",
-		title = "Fork Active T3 Thread",
-		description = "Create a forked branch of the currently active T3 Code thread",
-		icon = "branch",
-		group = "T3 Code",
-		run = function(cx)
-			with_active_thread(cx, function(tid)
-				api.send_stream_cmd({ cmd = "fork", threadId = tid })
-				cx:toast("info", "T3 Code", "Forking thread…")
-			end)
-		end,
-	})
+	km.register_handler("canvas_block", function(cx)
+		cx:command("new_canvas_block")
+	end)
 
-	tern.command({
-		id = "review_changes",
-		title = "Review Active Thread Changes",
-		description = "Open Tern's native Review Changes diff overlay for the focused thread checkout",
-		icon = "diff",
-		group = "T3 Code",
-		run = function(cx)
-			local tid = api.find_active_thread_id(cx)
-			local target = if tid then api.find_thread_meta(tid) else nil
-			if type(target) == "table" and target.isRemote == true then
-				if tid then
-					api.open_or_focus_thread(cx, tid, nil, target.environmentId)
-				end
-				cx:toast(
-					"info",
-					"T3 Code",
-					"Remote host (" .. tostring(target.environment or "remote") .. "): press Ctrl+D to inspect remote diffs"
-				)
-				return
-			end
-			cx:command("review_changes")
-		end,
-	})
+	km.register_handler("send_selection", function(cx)
+		if not send_selection_to_thread(cx) then
+			cx:toast("warning", "T3 Code", "Select lines in a file or diff pane first")
+		end
+	end)
 
-	tern.command({
-		id = "git_block",
-		title = "Open Git Block for Active Thread",
-		description = "Open Tern's native Git block (graph, diffs, staging) beside the focused thread",
-		icon = "branch",
-		group = "T3 Code",
-		run = function(cx)
-			local tid = api.find_active_thread_id(cx)
-			local target = if tid then api.find_thread_meta(tid) else nil
-			if type(target) == "table" and target.isRemote == true then
-				local dir = target.worktreePath or target.cwd
-				if type(target.sshHost) == "string" and target.sshHost ~= "" and type(dir) == "string" and dir ~= "" then
-					api.open_remote_ssh_pane(cx, target.sshHost, dir, "right", "git status -sb")
-				else
-					cx:toast("info", "T3 Code", "Remote git checkout — set --ssh <host> or press Ctrl+D in the thread tab")
-				end
-				return
-			end
-			cx:command("new_git_block")
-		end,
-	})
+	km.register_handler("change_leader", function(cx)
+		km.run_change_leader(cx, api.on_leader_changed)
+	end)
 
-	tern.command({
-		id = "board_block",
-		title = "Open Project Board (TODO.md)",
-		description = "Open Tern's native Kanban Board block for the active thread's checkout",
-		icon = "kanban",
-		group = "T3 Code",
-		run = function(cx)
-			cx:command("new_board_block")
-		end,
-	})
-
-	tern.command({
-		id = "canvas_block",
-		title = "Open Whiteboard Canvas Beside Thread",
-		description = "Open Tern's native Canvas block beside the focused thread",
-		icon = "canvas",
-		group = "T3 Code",
-		run = function(cx)
-			cx:command("new_canvas_block")
-		end,
-	})
-
-	tern.command({
-		id = "send_selection",
-		title = "Send Selection to Active T3 Thread",
-		description = "Forward the current Tern editor/diff selection as a review note to your active T3 Code thread",
-		icon = "send",
-		group = "T3 Code",
-		run = function(cx)
-			local sel = cx.session:selection()
-			if not sel or not sel.text or sel.text == "" then
-				cx:toast("warning", "T3 Code", "Select lines in a file or diff pane first")
-				return
-			end
-			local header = "Review note from Tern"
-			local sel_pane = if type(sel.pane) == "number" then cx.session:pane(sel.pane) else nil
-			local sel_loc = if sel_pane then (sel_pane.path or sel_pane.title) else nil
-			if type(sel_loc) == "string" and sel_loc ~= "" then
-				header = header .. " (" .. sel_loc .. ")"
-			end
-			send_payload_to_thread(cx, header .. ":\n```\n" .. tostring(sel.text) .. "\n```", "Sent selection to active T3 Code thread")
-		end,
-	})
+	km.register_handler("check_keybinds", function(cx)
+		km.run_check_keybinds(cx, false)
+	end)
 
 	tern.files.button({
 		id = "send_to_t3",
@@ -780,7 +1018,7 @@ function M.register(api: PluginApi): PluginFlows
 			send_payload_to_thread(
 				cx,
 				"Context from Tern Files pane:\n" .. table.concat(lines, "\n"),
-				string.format("Sent %d file reference(s) to T3 Code", #paths)
+				string.format("Sent %d file reference(s)", #paths)
 			)
 		end,
 	})
@@ -790,6 +1028,9 @@ function M.register(api: PluginApi): PluginFlows
 		run_quick_new_thread = run_quick_new_thread,
 		run_connect_remote_host = run_connect_remote_host,
 		prompt_rename_thread = prompt_rename_thread,
+		send_payload_to_thread = send_payload_to_thread,
+		send_last_terminal_output = send_last_terminal_output,
+		send_selection_to_thread = send_selection_to_thread,
 	}
 end
 

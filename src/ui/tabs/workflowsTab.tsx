@@ -9,7 +9,7 @@ import type {
   WorkflowSummary,
 } from "../../t3/contracts.ts";
 import type { T3Backend } from "../../t3/backend.ts";
-import { applyNativeEdit, createDraft, type DraftState } from "../composer/draft.ts";
+import { applyDraftKey, applyNativeEdit, createDraft, type DraftState } from "../composer/draft.ts";
 import { openUrlInTern } from "../tern/ternBlocks.ts";
 import {
   cycleTabHostId,
@@ -98,7 +98,7 @@ function openThreadTab(threadId: string, repoDir: string, envId?: string): void 
           : existsSync(join(distDir, "t3-tern.js"))
             ? [bunBin, join(distDir, "t3-tern.js")]
             : [bunBin, "--cwd", repoDir, "run", join(repoDir, "src", "cli.tsx")];
-    Bun.spawn(["tern", "tab", "new", "--", ...launcher, ...tail], {
+    Bun.spawn(["tern", "new", "tab", "--", ...launcher, ...tail], {
       stdin: "ignore",
       stdout: "ignore",
       stderr: "ignore",
@@ -126,6 +126,7 @@ export async function runWorkflowsTab(options: WorkflowsTabOptions): Promise<voi
   let filterTab: WorkflowFilterTab = "needs-you";
   let selectedKey: string | undefined;
   let confirmCancelKey: string | null = null;
+  let customInputFocused = false;
   let lastError: string | null = null;
   let lastToast: { readonly id: number; readonly text: string } | null = null;
   let toastSeq = 0;
@@ -502,10 +503,15 @@ export async function runWorkflowsTab(options: WorkflowsTabOptions): Promise<voi
                               <row key="qfree_row" gap="xs" align="center">
                                 <input
                                   key={`qfree_${activeQuestionEntry.key}`}
-                                  placeholder="Or type a custom answer and press Enter…"
+                                  placeholder={
+                                    customInputFocused
+                                      ? "Typing custom answer… (Enter send, Esc leave)"
+                                      : "Press / to type a custom answer…"
+                                  }
                                   text={draftVal}
                                   cursor={draftCursor}
                                   onEdit={(ev) => {
+                                    customInputFocused = true;
                                     const cur =
                                       freeTextDrafts.get(activeQuestionEntry.key) ?? createDraft();
                                     applyNativeEdit(cur, ev);
@@ -745,9 +751,11 @@ export async function runWorkflowsTab(options: WorkflowsTabOptions): Promise<voi
         prefix: "wf",
         icon: "list",
         statusLabel: `T3 Code Workflows · ${headerEnvLabel}`,
-        hint: multiHost
-          ? "↑/↓ select · Tab filter · h host · 1-9 answer · q close"
-          : "↑/↓ select · Tab filter · 1-9 answer · q / Ctrl+C close",
+        hint: customInputFocused
+          ? "Typing custom answer · Enter send · Esc leave field"
+          : multiHost
+            ? "↑↓/jk select · Tab filter · h host · 1-9 answer · / custom · p resume · x cancel · q close"
+            : "↑↓/jk select · Tab filter · 1-9 answer · / custom · p resume · x cancel · q close",
         toast: lastToast,
       }),
     });
@@ -782,22 +790,95 @@ export async function runWorkflowsTab(options: WorkflowsTabOptions): Promise<voi
   render();
 
   try {
+    const openLinkedThread = (env: WorkflowEnvClient, targetTid: ThreadId): void => {
+      if (env.client.viaMux && env.client.notifyActiveThread) {
+        void env.client.notifyActiveThread(targetTid, "triage:open").catch(() => {
+          openThreadTab(targetTid, repoDir, multiHost ? env.id : undefined);
+        });
+      } else {
+        openThreadTab(targetTid, repoDir, multiHost ? env.id : undefined);
+      }
+      notify("Focused agent thread tab");
+    };
+
+    const submitCustomForQuestion = (activeQ: TaggedQuestion): boolean => {
+      const custom = (freeTextDrafts.get(activeQ.key)?.text ?? "").trim();
+      if (custom.length === 0) return false;
+      void activeQ.env.client
+        .answerWorkflow(activeQ.question.runId, activeQ.question.name, custom)
+        .then(() => {
+          freeTextDrafts.delete(activeQ.key);
+          customInputFocused = false;
+          surface.focus(null);
+          notify("Sent custom workflow answer");
+        })
+        .catch((err) => {
+          lastError = err instanceof Error ? err.message : String(err);
+          render();
+        });
+      return true;
+    };
+
     await runTabEventLoop(session, {
+      isTextInputFocused: () => customInputFocused,
+      onFocus: (id) => {
+        if (id.includes("qfree_")) {
+          customInputFocused = true;
+          render();
+        }
+      },
       onError: (msg) => {
         lastError = msg;
         render();
       },
       onKey: (key) => {
+        const { questions, runs, keys } = getVisibleRows();
+        const activeQ = questions.find((q) => q.key === selectedKey);
+        const activeRun =
+          runs.find((r) => r.key === selectedKey) ??
+          (activeQ
+            ? runs.find(
+                (r) => r.env.id === activeQ.env.id && r.run.runId === activeQ.question.runId,
+              )
+            : undefined);
+
+        if (customInputFocused) {
+          if (!activeQ) {
+            customInputFocused = false;
+            surface.focus(null);
+            render();
+            return;
+          }
+          if (key.name === "escape") {
+            customInputFocused = false;
+            surface.focus(null);
+            render();
+            return;
+          }
+          if (key.name === "enter" && !key.shift && !key.ctrl && !key.alt) {
+            submitCustomForQuestion(activeQ);
+            return;
+          }
+          const cur = freeTextDrafts.get(activeQ.key) ?? createDraft();
+          if (applyDraftKey(cur, key)) {
+            freeTextDrafts.set(activeQ.key, cur);
+            render();
+          }
+          return;
+        }
+
         if (key.name === "escape" && confirmCancelKey) {
           confirmCancelKey = null;
           render();
           return;
         }
         if (key.name === "tab") {
-          filterTab =
-            filterTab === "needs-you" ? "all" : filterTab === "all" ? "definitions" : "needs-you";
+          const order: readonly WorkflowFilterTab[] = ["needs-you", "all", "definitions"];
+          const curIdx = order.indexOf(filterTab);
+          filterTab = order[(curIdx + (key.shift ? order.length - 1 : 1)) % order.length]!;
           selectedKey = undefined;
           confirmCancelKey = null;
+          customInputFocused = false;
           render();
           return;
         }
@@ -808,56 +889,97 @@ export async function runWorkflowsTab(options: WorkflowsTabOptions): Promise<voi
           render();
           return;
         }
+        if (key.text === "/" && !key.ctrl && !key.alt && !key.meta && activeQ) {
+          customInputFocused = true;
+          render();
+          return;
+        }
+        if (key.text === "r" && !key.ctrl && !key.alt && !key.meta) {
+          lastError = null;
+          render();
+          return;
+        }
+        if (
+          key.text === "p" &&
+          !key.ctrl &&
+          !key.alt &&
+          !key.meta &&
+          activeRun &&
+          activeRun.run.status === "paused"
+        ) {
+          void activeRun.env.client
+            .resumeWorkflow(activeRun.run.runId)
+            .then(() => notify(`Resumed ${activeRun.run.title}`))
+            .catch((err) => {
+              lastError = err instanceof Error ? err.message : String(err);
+              render();
+            });
+          return;
+        }
+        if (
+          key.text === "x" &&
+          !key.ctrl &&
+          !key.alt &&
+          !key.meta &&
+          activeRun &&
+          (activeRun.run.status === "running" ||
+            activeRun.run.status === "waiting" ||
+            activeRun.run.status === "paused")
+        ) {
+          if (confirmCancelKey === activeRun.key) {
+            confirmCancelKey = null;
+            void activeRun.env.client
+              .cancelWorkflow(activeRun.run.runId)
+              .then(() => notify(`Cancelled ${activeRun.run.title}`))
+              .catch((err) => {
+                lastError = err instanceof Error ? err.message : String(err);
+                render();
+              });
+          } else {
+            confirmCancelKey = activeRun.key;
+            notify(`Press x again to cancel “${activeRun.run.title}” (Esc aborts)`);
+          }
+          return;
+        }
 
-        const { questions, keys } = getVisibleRows();
-        if ((key.name === "down" || key.name === "up") && keys.length > 0) {
+        const isDown =
+          key.name === "down" || (key.text === "j" && !key.ctrl && !key.alt && !key.meta);
+        const isUp = key.name === "up" || (key.text === "k" && !key.ctrl && !key.alt && !key.meta);
+        if ((isDown || isUp) && keys.length > 0) {
           const idx = keys.indexOf(selectedKey ?? "");
-          selectedKey =
-            keys[
-              key.name === "down" ? (idx + 1) % keys.length : (idx <= 0 ? keys.length : idx) - 1
-            ];
+          selectedKey = keys[isDown ? (idx + 1) % keys.length : (idx <= 0 ? keys.length : idx) - 1];
           confirmCancelKey = null;
           render();
           return;
         }
 
         if (key.name === "enter" && !key.ctrl && !key.alt && !key.meta) {
-          const activeQ = questions.find((q) => q.key === selectedKey);
-          if (!activeQ) return;
-          const custom = (freeTextDrafts.get(activeQ.key)?.text ?? "").trim();
-          if (custom.length > 0) {
-            void activeQ.env.client
-              .answerWorkflow(activeQ.question.runId, activeQ.question.name, custom)
-              .then(() => {
-                freeTextDrafts.delete(activeQ.key);
-                notify("Sent custom workflow answer");
-              })
-              .catch((err) => {
-                lastError = err instanceof Error ? err.message : String(err);
-                render();
-              });
+          if (activeQ) {
+            if (submitCustomForQuestion(activeQ)) return;
+            if (activeQ.question.thread) {
+              openLinkedThread(activeQ.env, activeQ.question.thread.threadId as ThreadId);
+            }
             return;
           }
-          if (activeQ.question.thread) {
-            const targetTid = activeQ.question.thread.threadId as ThreadId;
-            if (activeQ.env.client.viaMux && activeQ.env.client.notifyActiveThread) {
-              void activeQ.env.client.notifyActiveThread(targetTid, "triage:open").catch(() => {
-                openThreadTab(targetTid, repoDir, multiHost ? activeQ.env.id : undefined);
-              });
-            } else {
-              openThreadTab(targetTid, repoDir, multiHost ? activeQ.env.id : undefined);
-            }
-            notify("Focused agent thread tab");
+          const runThreads = activeRun?.run.threads
+            ? Object.values(activeRun.run.threads as Record<string, { readonly threadId?: string }>)
+            : [];
+          const runThreadId = runThreads[0]?.threadId;
+          if (activeRun && runThreadId) {
+            openLinkedThread(activeRun.env, runThreadId as ThreadId);
           }
           return;
         }
 
-        if (key.text && /^[1-9]$/.test(key.text) && !key.ctrl && !key.alt && !key.meta) {
-          const activeQ = questions.find((q) => q.key === selectedKey);
-          const ch = activeQ
-            ? extractWorkflowQuestion(activeQ.question).choices[Number(key.text) - 1]
-            : undefined;
-          if (activeQ && ch) {
+        const digitStr =
+          !key.alt && !key.meta && /^[1-9]$/.test(key.name)
+            ? key.name
+            : !key.ctrl && !key.alt && !key.meta && key.text && /^[1-9]$/.test(key.text)
+              ? key.text
+              : null;
+        if (digitStr && activeQ) {
+          const ch = extractWorkflowQuestion(activeQ.question).choices[Number(digitStr) - 1];
+          if (ch) {
             void activeQ.env.client
               .answerWorkflow(activeQ.question.runId, activeQ.question.name, ch.value)
               .then(() => notify(`Answered: ${ch.label}`))

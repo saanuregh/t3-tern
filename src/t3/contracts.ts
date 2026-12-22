@@ -86,6 +86,8 @@ export const WS_METHODS = {
   secretsAnswerRequest: "secrets.answerRequest",
   terminalAttach: "terminal.attach",
   terminalObserve: "terminal.observe",
+  subscribeWorktreeSetup: "subscribeWorktreeSetup",
+  worktreeSetupCancel: "worktreeSetup.cancel",
 } as const;
 
 export const ORCHESTRATION_V2_WS_METHODS = {
@@ -366,18 +368,66 @@ export interface OrchestrationV2AppThreadLineage {
   readonly [key: string]: unknown;
 }
 
+export interface ThreadPullRequestWatch {
+  readonly startedAt?: IsoDateTime;
+  readonly failedChecks?: readonly string[];
+  readonly passed?: boolean;
+  readonly passedChecks?: readonly string[];
+  readonly checksPending?: boolean;
+  readonly conflicting?: boolean;
+  readonly rebaseRequired?: boolean;
+  readonly awaitingApproval?: readonly string[];
+  readonly until?: "merged" | string;
+  readonly stoppedAt?: IsoDateTime | null;
+  readonly [key: string]: unknown;
+}
+
 export interface ThreadPullRequestLink {
   readonly host: string;
   readonly repository: string;
   readonly number: number;
   readonly url: string;
   readonly source?: string;
-  readonly watch?: unknown;
+  readonly watch?: ThreadPullRequestWatch | null;
   readonly snapshot?: {
     readonly title?: string;
     readonly state?: string;
+    readonly isDraft?: boolean;
+    readonly checksState?: string | null;
+    readonly reviewDecision?: string | null;
+    readonly mergeability?: string | null;
+    readonly rebaseRequired?: boolean;
     readonly [key: string]: unknown;
   } | null;
+}
+
+export interface WorktreeSetupStage {
+  readonly id: string;
+  readonly status: "pending" | "running" | "done" | "skipped" | "warning" | "failed" | string;
+  readonly startedAt?: IsoDateTime | null;
+  readonly endedAt?: IsoDateTime | null;
+  readonly percent?: number | null;
+  readonly detail?: string | null;
+  readonly tail?: readonly string[];
+}
+
+export interface WorktreeSetupSnapshot {
+  readonly threadId: ThreadId;
+  readonly phase: "running" | "done" | "failed" | "cancelled" | string;
+  readonly startedAt: IsoDateTime;
+  readonly endedAt?: IsoDateTime | null;
+  readonly branch?: string | null;
+  readonly baseRef?: string | null;
+  readonly worktreePath?: string | null;
+  readonly setupScript?: {
+    readonly name: string;
+    readonly command: string;
+    readonly terminalId: string;
+  } | null;
+  readonly stages: readonly WorktreeSetupStage[];
+  readonly error?: string | null;
+  readonly sequence: number;
+  readonly attemptId?: string;
 }
 
 export interface ThreadIssueLink {
@@ -546,6 +596,13 @@ export interface OrchestrationV2Checkpoint {
   readonly [key: string]: unknown;
 }
 
+export interface RestartCancelledBackgroundWorkItem {
+  readonly kind: "subagent" | "shell" | "monitor" | "task" | string;
+  readonly label: string;
+  readonly id?: string;
+  readonly awaited?: boolean;
+}
+
 export interface OrchestrationV2Run {
   readonly id: RunId;
   readonly ordinal: number;
@@ -555,6 +612,7 @@ export interface OrchestrationV2Run {
     | "starting"
     | "running"
     | "waiting"
+    | "compacting"
     | "completed"
     | "failed"
     | "cancelled"
@@ -564,7 +622,8 @@ export interface OrchestrationV2Run {
   readonly completedAt?: IsoDateTime | null;
   readonly createdAt?: IsoDateTime;
   readonly output?: unknown;
-  readonly restartCancelledBackgroundWork?: unknown;
+  readonly restartCancelledBackgroundWork?: readonly RestartCancelledBackgroundWorkItem[];
+  readonly workspacePreparation?: { readonly type?: string };
   readonly [key: string]: unknown;
 }
 
@@ -679,6 +738,13 @@ export type OrchestrationV2Plan =
       readonly markdown: string;
     };
 
+export interface DeferredWorkMarker {
+  readonly cursor: string;
+  readonly itemCount: number;
+  readonly lastOrdinal?: number;
+  readonly deferredTurn?: boolean;
+}
+
 export interface OrchestrationV2TurnItemBase {
   readonly id: TurnItemId;
   readonly threadId: ThreadId;
@@ -692,7 +758,13 @@ export interface OrchestrationV2TurnItemBase {
   readonly completedAt?: IsoDateTime | null;
   readonly updatedAt: IsoDateTime;
   readonly providerThreadId?: ProviderThreadId | null;
-  readonly deferredWork?: unknown;
+  readonly deferredWork?: DeferredWorkMarker;
+}
+
+export interface LinkedSenderRef {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly title: string;
 }
 
 export type OrchestrationV2TurnItem =
@@ -703,6 +775,16 @@ export type OrchestrationV2TurnItem =
       readonly textOmitted?: true;
       readonly attachments?: readonly ChatAttachment[];
       readonly inputIntent?: string;
+      readonly idleCompaction?: "beforeCacheExpires" | "onReturn" | string;
+      readonly freshContext?: boolean;
+      readonly scheduledTaskId?: string;
+      readonly senderThreadId?: ThreadId;
+      readonly linkedSender?: LinkedSenderRef;
+      readonly workflowScript?: boolean;
+      readonly modelSwitch?: {
+        readonly from?: ModelSelection | null;
+        readonly to?: ModelSelection | null;
+      } | null;
     })
   | (OrchestrationV2TurnItemBase & {
       readonly type: "assistant_message";
@@ -889,6 +971,8 @@ export type OrchestrationV2TurnItem =
       readonly toModel?: string | null;
       readonly toProviderInstanceId: string;
       readonly summary?: string | null;
+      readonly strategy?: string | null;
+      readonly fromModelSelections?: readonly ModelSelection[];
     })
   | (OrchestrationV2TurnItemBase & {
       readonly type: "handoff_request";

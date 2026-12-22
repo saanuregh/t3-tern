@@ -70,7 +70,7 @@ export function applyDraftKey(draft: DraftState, key: Key): boolean {
     return true;
   }
 
-  if (key.name === "enter" && (key.shift || key.alt)) {
+  if (key.name === "enter" && key.shift && !key.ctrl && !key.alt && !key.meta) {
     insertDraftText(draft, "\n");
     return true;
   }
@@ -90,22 +90,40 @@ export function applyDraftKey(draft: DraftState, key: Key): boolean {
     return true;
   }
 
-  if (key.name === "delete") {
+  if (key.name === "delete" || (key.alt && !key.ctrl && !key.meta && key.name === "d")) {
     if (draft.cursor >= draft.text.length) return false;
     pushUndo(draft);
-    draft.text = draft.text.slice(0, draft.cursor) + draft.text.slice(draft.cursor + 1);
+    if (key.alt || key.ctrl) {
+      const after = draft.text.slice(draft.cursor);
+      const rest = after.replace(/^\s*\S+/, "");
+      draft.text = draft.text.slice(0, draft.cursor) + rest;
+    } else {
+      draft.text = draft.text.slice(0, draft.cursor) + draft.text.slice(draft.cursor + 1);
+    }
     return true;
   }
 
-  if (key.name === "left") {
+  if (key.name === "left" || (key.alt && !key.ctrl && !key.meta && key.name === "b")) {
     if (draft.cursor === 0) return false;
-    draft.cursor -= 1;
+    if (key.ctrl || key.alt) {
+      const before = draft.text.slice(0, draft.cursor);
+      const trimmed = before.replace(/\s*\S+\s*$/, "");
+      draft.cursor = trimmed.length;
+    } else {
+      draft.cursor -= 1;
+    }
     return true;
   }
 
-  if (key.name === "right") {
+  if (key.name === "right" || (key.alt && !key.ctrl && !key.meta && key.name === "f")) {
     if (draft.cursor >= draft.text.length) return false;
-    draft.cursor += 1;
+    if (key.ctrl || key.alt) {
+      const after = draft.text.slice(draft.cursor);
+      const match = /^\s*\S+/.exec(after);
+      draft.cursor = match ? draft.cursor + match[0].length : draft.text.length;
+    } else {
+      draft.cursor += 1;
+    }
     return true;
   }
 

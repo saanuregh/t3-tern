@@ -24,6 +24,14 @@ const SNOOZE_FOREVER_THRESHOLD_MS = 365 * 24 * 60 * 60 * 1000;
 export type InboxRowBadgeKind =
   "done" | "approval" | "input" | "action" | "failed" | "limited" | "woke" | null;
 
+export interface InboxPendingRequestSummary {
+  readonly id: string;
+  readonly kind: "approval" | "user_input" | "secret" | "other";
+  readonly summary: string;
+  readonly multiline?: boolean;
+  readonly truncated?: boolean;
+}
+
 export interface InboxThreadItem {
   readonly id: string;
   readonly title: string;
@@ -45,12 +53,13 @@ export interface InboxThreadItem {
   readonly worktreePath?: string;
   readonly cwd?: string;
   readonly status: string;
-  readonly workingLabel?: "Setting up" | "Working" | "Waiting";
+  readonly workingLabel?: "Setting up" | "Compacting" | "Working" | "Waiting";
   readonly statusBadge: InboxRowBadgeKind;
   readonly statusBadgeLabel?: string;
   readonly unread: boolean;
   readonly receded: boolean;
   readonly needsYou: boolean;
+  readonly pendingRequest?: InboxPendingRequestSummary;
   readonly running: boolean;
   readonly runningSubagentCount: number;
   readonly prCount: number;
@@ -252,6 +261,43 @@ function resolveRowBadge(input: {
   return { kind: null };
 }
 
+function extractPendingRequestSummary(
+  thread: OrchestrationV2ThreadShell,
+): InboxPendingRequestSummary | undefined {
+  const req = thread.pendingRuntimeRequest;
+  if (!req) return undefined;
+  const rawId = req.id ?? (req as { readonly requestId?: unknown }).requestId;
+  const id = typeof rawId === "string" ? rawId : "";
+  if (!id) return undefined;
+  const kind: InboxPendingRequestSummary["kind"] =
+    req.kind === "user_input"
+      ? "user_input"
+      : req.kind === "secret"
+        ? "secret"
+        : req.kind === "approval" || req.kind === "command" || req.kind === "file-change"
+          ? "approval"
+          : "other";
+  const inputObj =
+    req.input && typeof req.input === "object" ? (req.input as Record<string, unknown>) : undefined;
+  const rawText =
+    (typeof req.detail === "string" && req.detail.trim()) ||
+    (typeof inputObj?.command === "string" && inputObj.command.trim()) ||
+    (typeof inputObj?.description === "string" && inputObj.description.trim()) ||
+    (typeof req.questions?.[0]?.question === "string" && req.questions[0].question.trim()) ||
+    "";
+  const multiline = rawText.includes("\n");
+  const singleLine = rawText.replace(/\s+/g, " ").trim();
+  const truncated = singleLine.length > 140;
+  const summary = truncated ? `${singleLine.slice(0, 139)}…` : singleLine;
+  return {
+    id,
+    kind,
+    summary,
+    ...(multiline ? { multiline: true } : {}),
+    ...(truncated ? { truncated: true } : {}),
+  };
+}
+
 export function computeInboxSnapshot(input: {
   readonly descriptor: ExecutionEnvironmentDescriptor;
   readonly serverConfig?: ServerConfig | null;
@@ -365,15 +411,18 @@ export function computeInboxSnapshot(input: {
         Boolean(t.blockedOnThreadWait));
 
     const needsYou = Boolean(t.pendingRuntimeRequest !== null || t.hasActionableProposedPlan);
-    const workingLabel: "Setting up" | "Working" | "Waiting" | undefined = isWorking
+    const pendingRequest = extractPendingRequestSummary(t);
+    const workingLabel: "Setting up" | "Compacting" | "Working" | "Waiting" | undefined = isWorking
       ? effectiveStatus === "preparing"
         ? "Setting up"
-        : parkAtIdle ||
-            Boolean(t.blockedOnThreadWait) ||
-            effectiveStatus === "waiting" ||
-            effectiveStatus === "idle"
-          ? "Waiting"
-          : "Working"
+        : effectiveStatus === "compacting"
+          ? "Compacting"
+          : parkAtIdle ||
+              Boolean(t.blockedOnThreadWait) ||
+              effectiveStatus === "waiting" ||
+              effectiveStatus === "idle"
+            ? "Waiting"
+            : "Working"
       : undefined;
 
     const unread = !isWorking && hasUnseenCompletionForShell(t);
@@ -416,6 +465,7 @@ export function computeInboxSnapshot(input: {
       unread,
       receded,
       needsYou,
+      ...(pendingRequest ? { pendingRequest } : {}),
       running: isWorking,
       runningSubagentCount: subagents,
       prCount: countPullRequests(t),

@@ -37,6 +37,7 @@ import type {
   VcsListRefsResult,
   VcsSwitchRefResult,
   WorkflowRunsSnapshot,
+  WorktreeSetupSnapshot,
 } from "./contracts.ts";
 import type { ThreadStreamState } from "./reducers.ts";
 
@@ -124,6 +125,20 @@ export interface StatusSummary {
   readonly updatedAt: number;
 }
 
+export interface TriageUndoResult {
+  readonly undone: boolean;
+  readonly label?: string;
+  readonly threadId?: string;
+  readonly threadTitle?: string;
+}
+
+export interface TriageUndoPreview {
+  readonly available: boolean;
+  readonly label?: string;
+  readonly threadId?: string;
+  readonly threadTitle?: string;
+}
+
 export interface NavSelectionEvent {
   readonly threadId: ThreadId;
   readonly source?: string;
@@ -175,6 +190,16 @@ export interface T3Backend {
       readonly onError?: (error: unknown) => void;
     },
   ): T3SubscriptionHandle;
+
+  subscribeWorktreeSetup?(
+    threadId: ThreadId,
+    handlers: {
+      readonly onSnapshot: (snapshot: WorktreeSetupSnapshot | null) => void;
+      readonly onError?: (error: unknown) => void;
+    },
+  ): T3SubscriptionHandle;
+
+  cancelWorktreeSetup?(threadId: ThreadId): Promise<{ readonly cancelled: boolean }>;
 
   notifyActiveThread?(threadId: ThreadId, source?: string): Promise<void>;
 
@@ -236,6 +261,8 @@ export interface T3Backend {
   markThreadUnread(threadId: ThreadId): Promise<{ readonly sequence: number }>;
   pinThread(threadId: ThreadId): Promise<{ readonly sequence: number }>;
   unpinThread(threadId: ThreadId): Promise<{ readonly sequence: number }>;
+  undoLastTriage?(): Promise<TriageUndoResult>;
+  getLastTriageUndo?(): Promise<TriageUndoPreview>;
   renameThread(threadId: ThreadId, title: string): Promise<{ readonly sequence: number }>;
   forkThread(
     sourceThreadId: ThreadId,
@@ -333,7 +360,14 @@ export interface T3Backend {
   close(): Promise<void>;
 }
 
-const ACTIVE_RUN_STATUSES = new Set(["preparing", "queued", "starting", "running", "waiting"]);
+const ACTIVE_RUN_STATUSES = new Set([
+  "preparing",
+  "queued",
+  "starting",
+  "running",
+  "waiting",
+  "compacting",
+]);
 
 export function isActiveRunStatus(status: string | undefined): boolean {
   return status !== undefined && ACTIVE_RUN_STATUSES.has(status);

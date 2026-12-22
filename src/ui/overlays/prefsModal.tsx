@@ -1,6 +1,7 @@
 import type { JSX } from "@stencil-hq/tern";
 import type { ProviderInteractionMode, RuntimeMode } from "../../t3/contracts.ts";
 
+import { actionHint } from "../keys/threadActions.ts";
 import { RUNTIME_MODES } from "./modals.tsx";
 
 export interface ThreadPrefsCallbacks {
@@ -29,6 +30,7 @@ export function renderThreadPrefs(input: {
   readonly isPinned?: boolean;
   readonly hasWorktree?: boolean;
   readonly page: "thread" | "connection";
+  readonly focusRowId?: string;
   readonly onPage: (page: "thread" | "connection") => void;
   readonly callbacks: ThreadPrefsCallbacks;
 }): JSX.Element {
@@ -38,6 +40,7 @@ export function renderThreadPrefs(input: {
       title="T3 Code Preferences"
       lead={`${input.environmentLabel} · ${input.serverUrl}`}
       page={input.page}
+      focus={input.focusRowId}
       pages={[
         { id: "thread", label: "Thread", icon: "sliders" },
         { id: "connection", label: "Connection", icon: "server" },
@@ -84,7 +87,7 @@ export function renderThreadPrefs(input: {
                   {
                     id: "settle",
                     label: input.isSettled ? "Thread is settled" : "Thread is active",
-                    hint: "Settled threads move out of your active inbox (Ctrl+S).",
+                    hint: `Settled threads move out of your active inbox (${actionHint("settle")}).`,
                     control: {
                       k: "action",
                       act: "toggle-settle",
@@ -170,7 +173,7 @@ export function renderThreadPrefs(input: {
                         {
                           id: "new_thread",
                           label: "New thread",
-                          hint: "Launch a new thread or worktree (Ctrl+N).",
+                          hint: `Launch a new thread or worktree (${actionHint("newThread")}).`,
                           control: {
                             k: "action" as const,
                             act: "new-thread",

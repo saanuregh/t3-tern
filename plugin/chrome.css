@@ -6,11 +6,7 @@
       single unobtrusive 32×32 sidebar toggle button at top-left, giving main#panel 100% width.
    3. Vertical tabs (`html.tabs-v`): sits cleanly beneath Tern's vertical tab list. */
 
-html.tabs-h:has(aside#sidebar > .plugin-mount[data-plugin="t3code"][data-ui="main"] .t3p-sidebar) {
-	--t3-sb-w: 272px;
-}
-
-/* Drag-to-resize sidebar widths (8px steps, 200px..480px) */
+/* Drag-to-resize sidebar widths (8px steps, 200px..480px; defaults to 272px via var(--t3-sb-w, 272px)) */
 html.tabs-h:has(.t3p-w-200) { --t3-sb-w: 200px; }
 html.tabs-h:has(.t3p-w-208) { --t3-sb-w: 208px; }
 html.tabs-h:has(.t3p-w-216) { --t3-sb-w: 216px; }
@@ -59,6 +55,10 @@ html.tabs-h:has(aside#sidebar > .plugin-mount[data-plugin="t3code"][data-ui="mai
 	padding: 0;
 	background: var(--bg-2);
 	border-right: 1px solid var(--l1);
+}
+
+html.tabs-h:has(aside#sidebar > .plugin-mount[data-plugin="t3code"][data-ui="main"] .t3p-resizing) aside#sidebar {
+	z-index: 9000 !important;
 }
 
 html.tabs-h:has(aside#sidebar > .plugin-mount[data-plugin="t3code"][data-ui="main"]) aside#sidebar > :not(.plugin-mount[data-plugin="t3code"][data-ui="main"]) {

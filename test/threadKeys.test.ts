@@ -8,11 +8,13 @@ import type {
   RuntimeMode,
   ThreadId,
 } from "../src/t3/contracts.ts";
-import { createDiffPanelState } from "../src/ui/overlays/diffSheet.tsx";
 import { createDraft } from "../src/ui/composer/draft.ts";
+import { createDiffPanelState } from "../src/ui/overlays/diffSheet.tsx";
 import {
+  dispatchSheetPaste,
   dispatchThreadGlobalKey,
   dispatchThreadModalKey,
+  type ModalKeyUiSlice,
   type ThreadGlobalKeyContext,
   type ThreadModalKeyContext,
   type ThreadModalKind,
@@ -68,7 +70,9 @@ const SAMPLE_PROJECTS: OrchestrationProjectShell[] = [
 
 function createModalCtx(modal: ThreadModalKind) {
   let activeModal = modal;
-  const ui = {
+  const ui: ModalKeyUiSlice = {
+    paletteQuery: "",
+    paletteSelectedId: undefined,
     projectPickerQuery: "",
     projectPickerSelectedId: SAMPLE_PROJECTS[0]!.id as ProjectId | undefined,
     modelPickerQuery: "",
@@ -76,6 +80,11 @@ function createModalCtx(modal: ThreadModalKind) {
     modelPickerSelectedId: SAMPLE_MODELS[0]!.id as string | undefined,
     effortPickerSelectedId: "medium" as string | undefined,
     runtimePickerSelected: "auto-accept-edits" as RuntimeMode,
+    agentsFilter: "all",
+    agentsSelectedId: undefined,
+    agentsExpandedId: null,
+    prefsPage: "thread",
+    prefsFocusRowId: undefined,
   };
   let pickedModel: ModelChoice | null = null;
   let pickedEffort: string | null = null;
@@ -91,22 +100,12 @@ function createModalCtx(modal: ThreadModalKind) {
     },
     render: () => {},
     ui,
-    search: {
-      threadPickerQuery: "",
-      threadPickerTab: "active",
-      threadPickerSelectedId: undefined,
-      findQuery: "",
-      getMergedShellThreads: () => [],
-      getServerSearchThreads: () => [],
-      getServerSearchMatches: () => [],
-      scheduleServerThreadSearch: () => {},
-      getFindResult: () => null,
-      clearFindResult: () => {},
-      runInThreadFind: () => {},
-    },
     sheets: {
       diffState: createDiffPanelState(),
-      loadDiffs: async () => {},
+      diffSelectedCheckpointId: undefined,
+      loadDiffs: async (tab) => {
+        if (tab) ctx.sheets.diffState.tab = tab;
+      },
       attachPickerQuery: "",
       attachPickerSelectedPath: undefined,
       getAttachPickerEntries: () => [],
@@ -177,7 +176,7 @@ function createModalCtx(modal: ThreadModalKind) {
 }
 
 describe("threadKeys modal and global key dispatcher", () => {
-  test("models modal cycles provider scopes with Tab, steps effort with Left/Right, and picks model on Enter", () => {
+  test("models modal cycles provider scopes with Tab, steps effort with Left/Right, picks model on Enter, and toggles closed on Ctrl+M", () => {
     const harness = createModalCtx("models");
 
     dispatchThreadModalKey(makeKey({ name: "tab" }), harness.ctx);
@@ -193,7 +192,7 @@ describe("threadKeys modal and global key dispatcher", () => {
     dispatchThreadModalKey(makeKey({ name: "enter" }), harness.ctx);
     expect(harness.getState().pickedModel?.id).toBe("claude::sonnet");
 
-    dispatchThreadModalKey(makeKey({ name: "escape" }), harness.ctx);
+    dispatchThreadModalKey(makeKey({ name: "m", ctrl: true }), harness.ctx);
     expect(harness.getState().activeModal).toBe("none");
   });
 
@@ -206,7 +205,7 @@ describe("threadKeys modal and global key dispatcher", () => {
     expect(harness.getState().pickedProject).toBe("p2" as ProjectId);
   });
 
-  test("global keys route Ctrl+Enter (steer vs send-and-next), Ctrl+Alt+Enter, Tab ghost accept, Ctrl+E, and Ctrl+W in draft mode", () => {
+  test("global keys route Ctrl+Enter (steer vs send-and-next), Ctrl+Alt+Enter, Tab ghost accept, Ctrl+P palette, Alt+W in draft mode, and preserve Ctrl+E / Ctrl+W readline editing", () => {
     const events: string[] = [];
     let running = false;
     let draftMode = true;
@@ -223,28 +222,12 @@ describe("threadKeys modal and global key dispatcher", () => {
       promptSuggestion: { runId: "run_1" as RunId, text: "run the 26.11 check too" },
       acceptPromptSuggestion: (text) => {
         draft.text = text;
+        draft.cursor = text.length;
         events.push(`accept:${text}`);
       },
       isCurrentThreadRunning: () => running,
-      togglePlanMode: async () => {
-        events.push("plan");
-      },
-      openThreadPicker: () => events.push("threads"),
-      openNewThreadDialog: () => events.push("new"),
-      openModelPicker: () => events.push("models"),
-      openRuntimePicker: () => events.push("runtime"),
-      openDiffSheet: () => events.push("diffs"),
-      openAgentsSheet: () => events.push("agents"),
-      openFindBar: () => events.push("find"),
-      stopActiveRun: async () => {
-        events.push("stop");
-      },
-      toggleSettleThread: async () => {
-        events.push("settle");
-      },
       isDraftMode: () => draftMode,
-      toggleDraftWorkspaceMode: () => events.push("toggle-ws"),
-      openPrefs: () => events.push("prefs"),
+      runAction: (id) => events.push(`action:${id}`),
       submitText: async (text, mode) => {
         events.push(`submit:${mode ?? "auto"}:${text}`);
       },
@@ -262,17 +245,29 @@ describe("threadKeys modal and global key dispatcher", () => {
     dispatchThreadGlobalKey(makeKey({ name: "tab" }), ctx);
     expect(events).toContain("accept:run the 26.11 check too");
 
-    // Ctrl+E opens unified model+effort picker
+    // Ctrl+A moves to line start, Ctrl+E moves back to line end (NOT hijacked by model picker!)
+    dispatchThreadGlobalKey(makeKey({ name: "a", ctrl: true }), ctx);
+    expect(draft.cursor).toBe(0);
     dispatchThreadGlobalKey(makeKey({ name: "e", ctrl: true }), ctx);
-    expect(events).toContain("models");
+    expect(draft.cursor).toBe(draft.text.length);
 
-    // Ctrl+W toggles workspace mode only in draft mode
+    // Ctrl+W deletes word backward even in draft mode (NOT hijacked by worktree toggle!)
     dispatchThreadGlobalKey(makeKey({ name: "w", ctrl: true }), ctx);
-    expect(events).toContain("toggle-ws");
+    expect(draft.text).toBe("run the 26.11 check");
+
+    // Alt+W toggles workspace mode in draft mode only
+    dispatchThreadGlobalKey(makeKey({ name: "w", alt: true }), ctx);
+    expect(events.at(-1)).toBe("action:toggleWorktree");
     draftMode = false;
     const before = events.length;
-    dispatchThreadGlobalKey(makeKey({ name: "w", ctrl: true }), ctx);
+    dispatchThreadGlobalKey(makeKey({ name: "w", alt: true }), ctx);
     expect(events.length).toBe(before);
+
+    // Ctrl+P opens Action Palette, Shift+Tab toggles plan mode, Ctrl+B opens branch sheet
+    dispatchThreadGlobalKey(makeKey({ name: "p", ctrl: true }), ctx);
+    dispatchThreadGlobalKey(makeKey({ name: "tab", shift: true }), ctx);
+    dispatchThreadGlobalKey(makeKey({ name: "b", ctrl: true }), ctx);
+    expect(events.slice(-3)).toEqual(["action:palette", "action:plan", "action:branch"]);
 
     // Ctrl+Enter when idle -> submitAndNextThread; when running -> steer
     dispatchThreadGlobalKey(makeKey({ name: "enter", ctrl: true }), ctx);
@@ -291,7 +286,7 @@ describe("threadKeys modal and global key dispatcher", () => {
     expect(events.at(-1)).toBe(`submit:queue:${draft.text}`);
   });
 
-  test("routes Ctrl+Shift+O fold-all, prompt history Up/Down, and diff sheet o/a actions", () => {
+  test("routes Ctrl+O fold-all, Alt+G subagents, Alt+, prefs, Alt+A attach, prompt history, diff sheet o/a, and PR sheet paste", () => {
     const events: string[] = [];
     const draft = createDraft("");
     const ctx: ThreadGlobalKeyContext = {
@@ -305,24 +300,12 @@ describe("threadKeys modal and global key dispatcher", () => {
       promptSuggestion: null,
       acceptPromptSuggestion: () => {},
       isCurrentThreadRunning: () => false,
-      togglePlanMode: async () => {},
-      openThreadPicker: () => {},
-      openNewThreadDialog: () => {},
-      openModelPicker: () => {},
-      openRuntimePicker: () => {},
-      openDiffSheet: () => {},
-      openAgentsSheet: () => {},
-      openFindBar: () => {},
-      toggleFoldAllTools: () => events.push("fold-all"),
+      isDraftMode: () => false,
+      runAction: (id) => events.push(id),
       recallPromptHistory: (dir) => {
         events.push(`history:${dir}`);
         return true;
       },
-      stopActiveRun: async () => {},
-      toggleSettleThread: async () => {},
-      isDraftMode: () => false,
-      toggleDraftWorkspaceMode: () => {},
-      openPrefs: () => {},
       submitText: async () => {},
       submitAndNextThread: async () => {},
       submitAndNewThread: async () => {},
@@ -330,25 +313,42 @@ describe("threadKeys modal and global key dispatcher", () => {
       render: () => {},
     };
 
-    dispatchThreadGlobalKey(makeKey({ name: "o", ctrl: true, shift: true }), ctx);
+    dispatchThreadGlobalKey(makeKey({ name: "o", ctrl: true }), ctx);
+    dispatchThreadGlobalKey(makeKey({ name: "g", alt: true }), ctx);
+    dispatchThreadGlobalKey(makeKey({ name: ",", text: ",", alt: true }), ctx);
+    dispatchThreadGlobalKey(makeKey({ name: "a", alt: true }), ctx);
     dispatchThreadGlobalKey(makeKey({ name: "up" }), ctx);
     dispatchThreadGlobalKey(makeKey({ name: "down" }), ctx);
-    expect(events).toEqual(["fold-all", "history:-1", "history:1"]);
+    expect(events).toEqual(["foldAll", "agents", "prefs", "attachFile", "history:-1", "history:1"]);
 
     const diffEvents: string[] = [];
     const diffHarness = createModalCtx("diffs");
+    diffHarness.ctx.sheets.diffState.tab = "thread";
     diffHarness.ctx.sheets.diffState.files = [
       { path: "src/cli.tsx", patch: "", additions: 2, deletions: 1 },
     ];
     diffHarness.ctx.sheets.diffState.selectedFile = "src/cli.tsx";
-    const diffCtx = {
+    const diffCtx: ThreadModalKeyContext = {
       ...diffHarness.ctx,
-      openDiffFileInEditor: (p: string) => diffEvents.push(`open:${p}`),
-      askAboutDiffFile: (p: string) => diffEvents.push(`ask:${p}`),
+      openDiffFileInEditor: (p) => diffEvents.push(`open:${p}`),
+      askAboutDiffFile: (p) => diffEvents.push(`ask:${p}`),
     };
     dispatchThreadModalKey(makeKey({ name: "o" }), diffCtx);
     dispatchThreadModalKey(makeKey({ name: "a" }), diffCtx);
     expect(diffEvents).toEqual(["open:src/cli.tsx", "ask:src/cli.tsx"]);
+
+    // Diffs Tab cycles only between checkpoints and thread
+    dispatchThreadModalKey(makeKey({ name: "tab" }), diffCtx);
+    expect(diffCtx.sheets.diffState.tab).toBe("checkpoints");
+    dispatchThreadModalKey(makeKey({ name: "tab" }), diffCtx);
+    expect(diffCtx.sheets.diffState.tab).toBe("thread");
+
+    // Branch/PR sheet accepts pasted PR URLs
+    const branchHarness = createModalCtx("branch");
+    branchHarness.ctx.sheets.branchSheetTab = "pr";
+    const pasted = dispatchSheetPaste("https://github.com/org/repo/pull/42\n", branchHarness.ctx);
+    expect(pasted).toBe(true);
+    expect(branchHarness.ctx.sheets.prReference).toBe("https://github.com/org/repo/pull/42");
   });
 });
 

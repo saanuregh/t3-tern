@@ -9,6 +9,7 @@ import type {
   RuntimeMode,
   ServerConfig,
   ThreadId,
+  WorktreeSetupSnapshot,
 } from "../../t3/contracts.ts";
 import type { ThreadStreamState } from "../../t3/reducers.ts";
 import type { DraftState } from "../composer/draft.ts";
@@ -20,8 +21,12 @@ import type { ComposerToastNotice } from "./composer.tsx";
 import type { ThreadModalKind } from "./keys.ts";
 
 export interface ThreadPickerUiState {
+  paletteQuery: string;
+  paletteSelectedId: string | undefined;
   prefsPage: "thread" | "connection";
+  prefsFocusRowId: string | undefined;
   agentsFilter: SubagentFilterTab;
+  agentsSelectedId: string | undefined;
   agentsExpandedId: string | null;
   bgDetailsOpen: boolean;
   modelPickerQuery: string;
@@ -31,6 +36,8 @@ export interface ThreadPickerUiState {
   runtimePickerSelected: RuntimeMode;
   projectPickerQuery: string;
   projectPickerSelectedId: ProjectId | undefined;
+  secretItemId: string | null;
+  secretFocusedFieldIdx: number;
 }
 
 export interface ThreadPaneState {
@@ -41,6 +48,13 @@ export interface ThreadPaneState {
   threadState: ThreadStreamState | null;
   loadedHistoryPages: OrchestrationV2ThreadHistoryPage[];
   loadingEarlierHistory: boolean;
+  loadedDeferredPages: {
+    readonly cursor: string;
+    readonly page: OrchestrationV2ThreadHistoryPage;
+  }[];
+  readonly expandingDeferredCursors: Set<string>;
+  worktreeSetup: WorktreeSetupSnapshot | null;
+  cancellingWorktreeSetup: boolean;
   reconnectingNotice: string | null;
   lastError: string | null;
   lastToast: ComposerToastNotice | null;

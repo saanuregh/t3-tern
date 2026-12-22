@@ -6,6 +6,7 @@ import {
   type ModelSelection,
   type OrchestrationV2ShellSnapshot,
   type ProjectId,
+  type RunId,
   type RuntimeRequestId,
   type ThreadId,
 } from "../../t3/contracts.ts";
@@ -24,13 +25,14 @@ import {
   renderProjectedTurnItem,
   type TurnItemRenderCallbacks,
 } from "../turn/renderTurnItem.tsx";
-import { openUrlInTern } from "../tern/ternBlocks.ts";
 import type { ThreadActions } from "./actions.ts";
 import type { ThreadAssetManager } from "./assets.ts";
 import type { CommandOutputManager } from "./commandOutput.ts";
 import { renderThreadComposerDock, type ComposerToastNotice } from "./composer.tsx";
 import { renderThreadMainBlocks } from "./helpers.tsx";
 import { buildTurnItemCallbacks } from "./itemCallbacks.ts";
+import { derivePendingAsk } from "../keys/ask.ts";
+import type { PaletteItem, SecretFieldDescriptor } from "../keys/sheets.ts";
 import type { ThreadModalKind } from "./keys.ts";
 import { renderThreadOverlayLayer } from "./overlays.tsx";
 import type { ThreadSearchController } from "./search.ts";
@@ -63,7 +65,12 @@ export interface RenderThreadSurfaceInput {
   readonly syncLiveCommandOutputSubs: () => void;
   readonly selectThread: (threadId: ThreadId) => Promise<void>;
   readonly loadEarlierTurns: () => Promise<void>;
+  readonly expandDeferredWork: (cursor: string) => Promise<void>;
+  readonly cancelWorktreeSetup: () => Promise<void>;
   readonly openNewThreadDialog: () => void;
+  readonly openThreadHub: () => void;
+  readonly openTernReview: () => void;
+  readonly openTernGit: () => void;
   readonly openProjectPicker: () => void;
   readonly pickDraftProject: (projectId: ProjectId) => void;
   readonly toggleDraftWorkspaceMode: () => void;
@@ -73,6 +80,19 @@ export interface RenderThreadSurfaceInput {
   readonly openThreadShell: (cwd: string) => void;
   readonly openDiffFileInEditor: (relPath: string) => void;
   readonly askAboutDiffFile: (relPath: string) => void;
+  readonly openSecretSheet: (turnItemId: import("../../t3/contracts.ts").TurnItemId) => void;
+  readonly getPaletteTitle?: () => string | undefined;
+  readonly getPaletteItems: () => readonly PaletteItem[];
+  readonly getSecretSheetView: () => {
+    readonly label: string;
+    readonly reason?: string;
+    readonly fields: readonly SecretFieldDescriptor[];
+    readonly values: Readonly<Record<string, string>>;
+    readonly canSubmit: boolean;
+    readonly setFieldValue: (fieldKey: string, next: string) => void;
+    readonly submit: () => void;
+    readonly decline: () => void;
+  } | null;
   readonly setModal: (next: ThreadModalKind) => void;
   readonly focusEditor: () => void;
   readonly render: () => void;
@@ -165,6 +185,13 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
       .filter((req) => req.status === "pending")
       .map((req) => req.id),
   );
+  const pendingAsk = derivePendingAsk({
+    visibleItems,
+    pendingRuntimeRequestIds,
+    hasActionableProposedPlan: Boolean(shellThread?.hasActionableProposedPlan),
+    planComments: state.planComments,
+    isRunning: running,
+  });
 
   const turnItemCallbacks = buildTurnItemCallbacks({
     client,
@@ -183,6 +210,8 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
     planComments: state.planComments,
     liveCommandOutputs: commandOutput.liveCommandOutputs,
     pendingRuntimeRequestIds,
+    primaryPendingAskId: pendingAsk?.id ?? null,
+    onOpenSecretSheet: (turnItemId) => ctx.openSecretSheet(turnItemId),
     collapsedOverrides: state.collapsedOverrides,
     questionDrafts: state.questionDrafts,
     secretDrafts: state.secretDrafts,
@@ -202,9 +231,15 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
     setError,
   });
 
+  const activeRunIds = new Set<RunId>(
+    (projection?.runs ?? []).filter((r) => isActiveRunStatus(r.status)).map((r) => r.id),
+  );
   const transcriptCallbacks: TurnItemRenderCallbacks = {
     ...turnItemCallbacks,
     deferPendingRequestsToDock: true,
+    activeRunIds,
+    expandingDeferredCursors: state.expandingDeferredCursors,
+    onExpandDeferredWork: (cursor) => void ctx.expandDeferredWork(cursor),
   };
 
   const pendingRequestNodes = visibleItems
@@ -222,6 +257,34 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
     transcriptCallbacks,
     state.assetsVersion,
   );
+  const restartNotices = (projection?.runs ?? [])
+    .filter(
+      (r) =>
+        Array.isArray(r.restartCancelledBackgroundWork) &&
+        r.restartCancelledBackgroundWork.length > 0,
+    )
+    .map((r) => {
+      const items = r.restartCancelledBackgroundWork!;
+      const summary =
+        items.length === 1
+          ? `${items[0]!.kind}: ${items[0]!.label.slice(0, 72)}`
+          : `${items.length} background tasks`;
+      return (
+        <rule
+          key={`rcbw_${r.id}`}
+          variant="line"
+          icon="warn"
+          tone="warn"
+          label={
+            [
+              "Server restart cancelled background work",
+              { t: ` · ${summary}`, s: ["muted"] },
+            ] as unknown as string
+          }
+        />
+      );
+    });
+  const combinedTranscriptItems = [...renderedItems, ...restartNotices];
 
   const mainBlocks = renderThreadMainBlocks({
     activeThreadId,
@@ -233,10 +296,15 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
     threadTitle,
     projectTitle,
     branchLabel,
-    renderedItems,
+    renderedItems: combinedTranscriptItems,
+    worktreeSetup: state.worktreeSetup,
+    cancellingWorktreeSetup: state.cancellingWorktreeSetup,
+    onCancelWorktreeSetup: client.cancelWorktreeSetup
+      ? () => void ctx.cancelWorktreeSetup()
+      : undefined,
     hasEarlierHistory: Boolean(threadState?.historyCursor && client.getThreadHistoryPage),
     loadingEarlierHistory: state.loadingEarlierHistory,
-    onOpenThreadPicker: () => search.openThreadPicker(),
+    onOpenThreadPicker: () => ctx.openThreadHub(),
     onOpenNewThread: () => ctx.openNewThreadDialog(),
     onSubmitSuggestion: (text) => void actions.submitText(text),
     onLoadEarlierTurns: () => void ctx.loadEarlierTurns(),
@@ -306,15 +374,13 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
       ? "Worktree"
       : "Local checkout";
   const primaryPr =
+    thread?.pullRequests?.[0] ??
     shellThread?.pullRequests?.[0] ??
-    (shellThread?.linkedPullRequest
-      ? {
-          number: shellThread.linkedPullRequest.number,
-          url: shellThread.linkedPullRequest.url,
-          snapshot: undefined,
-        }
-      : undefined);
-  const primaryIssue = !primaryPr ? shellThread?.issues?.[0] : undefined;
+    thread?.linkedPullRequest ??
+    shellThread?.linkedPullRequest ??
+    undefined;
+  const linkedIssues = (thread?.issues ?? shellThread?.issues ?? []).slice(0, 3);
+  const primaryIssue = linkedIssues[0];
   const parentThreadId = (thread?.lineage?.parentThreadId ??
     shellThread?.lineage?.parentThreadId ??
     null) as ThreadId | null;
@@ -345,9 +411,9 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
         ctx.render();
       },
       projection,
-      visibleItems,
       childShellsById,
       pendingRequestNodes,
+      pendingAsk,
       parentThreadId,
       parentThreadTitle,
       pendingAttachments,
@@ -369,6 +435,7 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
       ctxMeter,
       primaryPr,
       primaryIssue,
+      linkedIssues,
       branchLabel,
       reconnectingNotice: state.reconnectingNotice,
       lastError: state.lastError,
@@ -377,22 +444,6 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
         ctx.render();
       },
       lastToast: state.lastToast,
-      findOpen: activeModal === "find",
-      findQuery: search.findQuery,
-      findLoading: search.isFindLoading(),
-      findResult: search.getFindResult(),
-      onClearFind: () => {
-        search.findQuery = "";
-        search.clearFindResult();
-        ctx.render();
-      },
-      onStepFind: (offset) => {
-        search.runInThreadFind(search.findQuery, {
-          index: search.getFindResult()?.activeIndex ?? 0,
-          offset,
-        });
-      },
-      onCloseFind: () => ctx.setModal("none"),
       onStopRun: () => void actions.stopActiveRun(),
       onPromoteQueuedToSteer: (queuedRunId, targetRunId) => {
         if (!activeThreadId) return;
@@ -467,10 +518,9 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
       onOpenRuntimePicker: () => ctx.openRuntimePicker(),
       onToggleFastMode: () => void actions.toggleFastMode(),
       onOpenModelPicker: () => ctx.openModelPicker(),
-      onOpenThreadPicker: () => search.openThreadPicker(),
+      onOpenThreadPicker: () => ctx.openThreadHub(),
       onOpenPrefs: () => ctx.setModal("prefs"),
       onOpenShell: (cwd) => ctx.openThreadShell(cwd),
-      onOpenUrl: (url) => openUrlInTern(url, "beside"),
       onOpenBranchSheet: () => workspaceSheets.openBranchSheet("branches"),
     }),
     layer: layerContent,

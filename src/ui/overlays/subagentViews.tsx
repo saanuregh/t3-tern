@@ -8,6 +8,7 @@ import {
   type ThreadId,
 } from "../../t3/contracts.ts";
 import { formatSubagentDisplayTitle } from "../../t3/helpers.ts";
+import { actionHint } from "../keys/threadActions.ts";
 import { withTspProps } from "../tern/tspProps.ts";
 
 function mapSubagentTrayStatus(status: OrchestrationV2Subagent["status"]): string {
@@ -197,7 +198,7 @@ export function renderMinimalSubagentStrip(input: {
           role="t3.agents.pill"
           gap="xs"
           align="center"
-          title="View all subagents (Ctrl+G)"
+          title={`View all subagents (${actionHint("agents")})`}
           onClick={() => input.onOpenSheet()}
         >
           <icon key="ico" name="agents" />
@@ -220,7 +221,7 @@ export function renderMinimalSubagentStrip(input: {
         role="t3.agents.pill"
         gap="xs"
         align="center"
-        title="View subagents (Ctrl+G)"
+        title={`View subagents (${actionHint("agents")})`}
         onClick={() => input.onOpenSheet()}
       >
         <icon key="ico" name="agents" />
@@ -250,7 +251,7 @@ export function renderQuietSubagentsPill(input: {
       role="t3.agents.pill"
       gap="xs"
       align="center"
-      title="View subagents (Ctrl+G)"
+      title="View subagents (Alt+G)"
       onClick={() => input.onOpenSheet()}
     >
       <icon key="ico" name="agents" />

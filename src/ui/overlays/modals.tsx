@@ -1,23 +1,27 @@
-import type { JSX, PickerGroup, PickerItem } from "@stencil-hq/tern";
+import type { EditEvent, JSX, PickerGroup, PickerItem } from "@stencil-hq/tern";
 import type {
   OrchestrationProjectShell,
-  OrchestrationThreadSearchMatch,
   OrchestrationV2ThreadShell,
   ProjectEntry,
   ProjectId,
   ProviderInteractionMode,
   RuntimeMode,
-  ThreadId,
 } from "../../t3/contracts.ts";
 export { renderBranchAndPrSheet, renderRemoteFileSheet } from "./sheets.tsx";
 
 import { isActiveRunStatus, type ModelChoice } from "../../t3/backend.ts";
+import { applyNativeEdit, createDraft } from "../composer/draft.ts";
 import type { MentionCandidate } from "../composer/mentions.ts";
 import type {
   ResolvedEffortControl,
   ResolvedExtraModelOption,
   ResolvedFastModeControl,
 } from "../composer/ompDock.tsx";
+import {
+  filterPaletteItems,
+  type PaletteItem,
+  type SecretFieldDescriptor,
+} from "../keys/sheets.ts";
 import { withTspProps } from "../tern/tspProps.ts";
 
 export const RUNTIME_MODES: readonly {
@@ -78,222 +82,6 @@ export function sortThreadsForPicker(
     if (aRunning !== bRunning) return bRunning - aRunning;
     return String(b.updatedAt).localeCompare(String(a.updatedAt));
   });
-}
-
-export function filterThreadsForPicker(
-  threads: ReadonlyArray<OrchestrationV2ThreadShell>,
-  projectsById: ReadonlyMap<string, string>,
-  query: string,
-  tab: "active" | "needs-you" | "all",
-): OrchestrationV2ThreadShell[] {
-  const q = query.trim().toLowerCase();
-  return sortThreadsForPicker(
-    threads.filter((thread) => {
-      if (tab === "needs-you" && thread.pendingRuntimeRequest === null) return false;
-      if (tab === "active" && thread.settledAt && q.length === 0) return false;
-      if (q.length === 0) return true;
-      const project = projectsById.get(thread.projectId)?.toLowerCase() ?? "";
-      return (
-        thread.title.toLowerCase().includes(q) ||
-        project.includes(q) ||
-        (thread.branch?.toLowerCase().includes(q) ?? false) ||
-        thread.id.toLowerCase().includes(q)
-      );
-    }),
-  );
-}
-
-export function renderThreadPicker(input: {
-  readonly environmentLabel: string;
-  readonly allThreads: readonly OrchestrationV2ThreadShell[];
-  readonly projectsById: ReadonlyMap<string, string>;
-  readonly query: string;
-  readonly tab: "active" | "needs-you" | "all";
-  readonly selectedId: string | undefined;
-  readonly activeThreadId: ThreadId | null;
-  readonly loading: boolean;
-  readonly serverMatches?: readonly OrchestrationThreadSearchMatch[];
-  readonly serverThreads?: readonly OrchestrationV2ThreadShell[];
-  readonly searchingServer?: boolean;
-  readonly hasMoreSettled?: boolean;
-  readonly loadingMoreSettled?: boolean;
-  readonly onLoadOlderSettled?: () => void;
-  readonly onSelect: (id: string) => void;
-  readonly onActivate: (id: ThreadId) => void;
-  readonly onTab: (tab: "active" | "needs-you" | "all") => void;
-  readonly onClear: () => void;
-  readonly onNewThread: () => void;
-  readonly onClose: () => void;
-}): JSX.Element {
-  const threadsById = new Map<string, OrchestrationV2ThreadShell>();
-  for (const t of input.allThreads) threadsById.set(t.id, t);
-  for (const t of input.serverThreads ?? []) {
-    if (!threadsById.has(t.id)) threadsById.set(t.id, t);
-  }
-  const mergedThreads = [...threadsById.values()];
-
-  const matchByThreadId = new Map<string, OrchestrationThreadSearchMatch>();
-  for (const m of input.serverMatches ?? []) {
-    if (!matchByThreadId.has(m.threadId)) {
-      matchByThreadId.set(m.threadId, m);
-    }
-  }
-
-  const localFiltered = filterThreadsForPicker(
-    mergedThreads,
-    input.projectsById,
-    input.query,
-    input.tab,
-  );
-  const seenFiltered = new Set<string>(localFiltered.map((t) => t.id));
-  const combined: OrchestrationV2ThreadShell[] = [...localFiltered];
-  if (input.query.trim().length >= 2) {
-    for (const m of input.serverMatches ?? []) {
-      if (seenFiltered.has(m.threadId)) continue;
-      const t = threadsById.get(m.threadId);
-      if (!t) continue;
-      if (input.tab === "needs-you" && t.pendingRuntimeRequest === null) continue;
-      seenFiltered.add(t.id);
-      combined.push(t);
-    }
-  }
-
-  const filtered = combined.slice(0, 80);
-
-  const selectedId = filtered.some((t) => t.id === input.selectedId)
-    ? input.selectedId
-    : filtered[0]?.id;
-  const selectedThread = filtered.find((t) => t.id === selectedId);
-  const selectedMatch = selectedId ? matchByThreadId.get(selectedId) : undefined;
-
-  const items: PickerItem[] = filtered.map((t) => {
-    const badge = threadStatusBadge(t);
-    const proj = input.projectsById.get(t.projectId) ?? "No project";
-    const match = matchByThreadId.get(t.id);
-    return {
-      id: t.id,
-      label: t.title,
-      detail: match?.snippet
-        ? `${proj} · “${match.snippet.replace(/\s+/g, " ").trim().slice(0, 80)}”`
-        : t.branch
-          ? `${proj} · ${t.branch}`
-          : proj,
-      dot: badge.tone,
-      badges: [
-        ...(match ? [{ text: "match", tone: "accent" as const }] : []),
-        { text: badge.text, tone: badge.tone },
-      ],
-    };
-  });
-
-  const activeCount = input.allThreads.filter((t) => !t.settledAt).length;
-  const needsCount = input.allThreads.filter((t) => t.pendingRuntimeRequest !== null).length;
-
-  return (
-    <picker
-      key="thread_picker"
-      size="lg"
-      layout="rows"
-      preview="side"
-      title="T3 Code threads"
-      subtitle={
-        input.searchingServer
-          ? `${input.environmentLabel} · searching message history…`
-          : input.environmentLabel
-      }
-      placeholder="Search titles, projects, branches, or message content…"
-      noun="threads"
-      focus="list"
-      query={input.query}
-      cursor={input.query.length}
-      selected={selectedId}
-      current={input.activeThreadId ? [input.activeThreadId] : undefined}
-      total={mergedThreads.length}
-      state={input.loading || input.searchingServer ? "loading" : "ready"}
-      empty="No matching threads"
-      items={items}
-      order={items.map((item) => item.id)}
-      tabs={[
-        { id: "active", label: "Active", count: activeCount },
-        { id: "needs-you", label: "Needs you", count: needsCount },
-        { id: "all", label: "All", count: mergedThreads.length },
-      ]}
-      tab={input.tab}
-      actions={[
-        { id: "new", label: "New thread", keys: ["ctrl", "n"] },
-        ...(input.tab === "all" && input.hasMoreSettled && input.onLoadOlderSettled
-          ? [
-              {
-                id: "more",
-                label: input.loadingMoreSettled ? "Loading older…" : "Load older settled",
-                ...(input.loadingMoreSettled ? { disabled: true as const } : {}),
-              },
-            ]
-          : []),
-        {
-          id: "open",
-          label: "Open",
-          keys: ["enter"],
-          primary: true,
-          disabled: !selectedId ? true : undefined,
-        },
-        { id: "close", label: "Close", keys: ["esc"] },
-      ]}
-      onSelect={(ev) => input.onSelect(ev.item)}
-      onActivate={(ev) => input.onActivate(ev.item as ThreadId)}
-      onAction={{
-        tab: (ev) => {
-          if (ev.value === "active" || ev.value === "needs-you" || ev.value === "all") {
-            input.onTab(ev.value);
-          }
-        },
-        clear: () => input.onClear(),
-        new: () => input.onNewThread(),
-        more: () => input.onLoadOlderSettled?.(),
-        open: () => {
-          if (selectedId) input.onActivate(selectedId as ThreadId);
-        },
-        close: () => input.onClose(),
-      }}
-    >
-      {selectedThread ? (
-        <col key="pv" gap="sm">
-          <text key="pvt" tone="accent">
-            {selectedThread.title}
-          </text>
-          <kv
-            key="pvkv"
-            items={[
-              {
-                k: "Project",
-                v: input.projectsById.get(selectedThread.projectId) ?? "No project",
-              },
-              { k: "Status", v: threadStatusBadge(selectedThread).text },
-              { k: "Model", v: selectedThread.modelSelection.model },
-              ...(selectedThread.branch ? [{ k: "Branch", v: selectedThread.branch }] : []),
-              {
-                k: "Mode",
-                v: `${selectedThread.runtimeMode} · ${selectedThread.interactionMode}`,
-              },
-            ]}
-          />
-          {selectedMatch?.snippet ? (
-            <card key="pvmatch" head="Message match" tone="accent">
-              <md key="pvmatch_md">{selectedMatch.snippet}</md>
-            </card>
-          ) : null}
-          {selectedThread.latestVisibleMessage?.text ? (
-            <card key="pvmsg" head="Latest message" tone="neutral">
-              <md key="pvmd">{selectedThread.latestVisibleMessage.text.slice(0, 600)}</md>
-            </card>
-          ) : null}
-          <text key="pvtriage" tone="muted">
-            Ctrl+E settle · Alt+P pin · Alt+S snooze 1h · Ctrl+N new thread
-          </text>
-        </col>
-      ) : undefined}
-    </picker>
-  );
 }
 
 function providerMarkForModel(m: ModelChoice): {
@@ -745,7 +533,7 @@ export function renderAttachFilePicker(input: {
     size: "lg",
     title: `Attach file · ${input.cwd.split("/").pop() || input.cwd}`,
     noun: "files",
-    placeholder: "Filter files to attach…",
+    placeholder: "Filter files… (tip: @file mentions or paste images directly in composer)",
     query: input.query,
     state: input.loading ? "loading" : "ready",
     items,
@@ -829,6 +617,175 @@ export function renderProjectPicker(input: {
             </list>
           )}
         </scroll>
+      </col>
+    </overlay>,
+    { lightDismiss: true },
+  );
+}
+
+export function renderActionPalette(input: {
+  readonly title?: string;
+  readonly items: readonly PaletteItem[];
+  readonly query: string;
+  readonly selectedId: string | undefined;
+  readonly onSelect: (id: string) => void;
+  readonly onPick: (item: PaletteItem) => void;
+  readonly onClear: () => void;
+  readonly onClose: () => void;
+}): JSX.Element {
+  const filtered = filterPaletteItems(input.items, input.query);
+
+  const selectedId = filtered.some((i) => i.id === input.selectedId)
+    ? input.selectedId
+    : filtered[0]?.id;
+
+  const groupOrder: string[] = [];
+  const seenGroups = new Set<string>();
+  for (const item of filtered) {
+    if (!seenGroups.has(item.group)) {
+      seenGroups.add(item.group);
+      groupOrder.push(item.group);
+    }
+  }
+  const groups: PickerGroup[] = groupOrder.map((g) => ({ group: g, label: g }));
+
+  const pickerItems: PickerItem[] = filtered.map((item) => ({
+    id: item.id,
+    label: item.label,
+    detail: item.detail,
+    group: item.group,
+    ...(item.shortcut ? { badges: [{ text: item.shortcut, tone: "muted" as const }] } : {}),
+  }));
+
+  return withTspProps(
+    <picker
+      key="action_palette"
+      size="md"
+      layout="rows"
+      title={input.title ?? "Actions"}
+      subtitle="Alt Alt for global T3 Hub"
+      placeholder="Filter actions…"
+      noun="actions"
+      focus="list"
+      query={input.query}
+      cursor={input.query.length}
+      selected={selectedId}
+      total={input.items.length}
+      state="ready"
+      empty="No matching actions"
+      items={pickerItems}
+      order={pickerItems.map((i) => i.id)}
+      actions={[
+        {
+          id: "run",
+          label: "Run",
+          keys: ["enter"],
+          primary: true,
+          disabled: !selectedId ? true : undefined,
+        },
+        { id: "close", label: "Close", keys: ["esc"] },
+      ]}
+      onSelect={(ev) => input.onSelect(ev.item)}
+      onActivate={(ev) => {
+        const hit = filtered.find((i) => i.id === ev.item);
+        if (hit) input.onPick(hit);
+      }}
+      onAction={{
+        clear: () => input.onClear(),
+        run: () => {
+          const hit = filtered.find((i) => i.id === selectedId);
+          if (hit) input.onPick(hit);
+        },
+        close: () => input.onClose(),
+      }}
+    />,
+    { anchor: "composer", groups: groups as unknown as import("@stencil-hq/tern").Json },
+  );
+}
+
+export function renderSecretSheet(input: {
+  readonly label: string;
+  readonly reason?: string;
+  readonly fields: readonly SecretFieldDescriptor[];
+  readonly focusedFieldIdx: number;
+  readonly values: Readonly<Record<string, string>>;
+  readonly canSubmit: boolean;
+  readonly onFocusField: (idx: number) => void;
+  readonly onChangeField?: (fieldKey: string, next: string) => void;
+  readonly onSubmit: () => void;
+  readonly onDecline: () => void;
+  readonly onClose: () => void;
+}): JSX.Element {
+  return withTspProps(
+    <overlay
+      key="secret_sheet"
+      side="bottom"
+      size={0.42}
+      modal
+      head={`Enter secret · ${input.label}`}
+      meta="Tab next field · Enter save · Esc cancel"
+      end={
+        <button
+          key="close_sec"
+          size="sm"
+          variant="quiet"
+          keys={["esc"]}
+          onClick={() => input.onClose()}
+        >
+          Cancel
+        </button>
+      }
+      onAction={{ close: () => input.onClose() }}
+    >
+      <col key="sec_col" gap="sm">
+        {input.reason ? <text key="sec_reason">{input.reason}</text> : null}
+        <text key="sec_safe" tone="muted">
+          Native masked input — keystrokes and paste stay inside this sheet and never touch chat
+          history.
+        </text>
+        {input.fields.map((field, idx) => {
+          const val = input.values[field.key] ?? "";
+          const isFocused = idx === input.focusedFieldIdx;
+          return (
+            <col key={`sf_${field.key}`} gap="xs">
+              <text key="lbl" tone={isFocused ? "accent" : "muted"}>
+                {`${isFocused ? "▸ " : ""}${field.label}${field.optional ? " (optional)" : ""}`}
+              </text>
+              <input
+                key="in"
+                secret
+                mono
+                placeholder="Type or paste secret…"
+                text={val}
+                cursor={val.length}
+                onFocus={() => input.onFocusField(idx)}
+                onEdit={(ev: EditEvent) => {
+                  const d = createDraft(val);
+                  applyNativeEdit(d, ev);
+                  input.onChangeField?.(field.key, d.text);
+                }}
+                onAction={{
+                  submit: () => input.onSubmit(),
+                }}
+              />
+            </col>
+          );
+        })}
+        <buttons key="sec_btns">
+          <button
+            key="sec_save"
+            size="sm"
+            variant="primary"
+            keys={["enter"]}
+            disabled={!input.canSubmit ? "Enter required secret value" : undefined}
+            onClick={() => input.onSubmit()}
+          >
+            Save secret
+          </button>
+          <button key="sec_decline" size="sm" variant="danger" onClick={() => input.onDecline()}>
+            Decline request
+          </button>
+        </buttons>
       </col>
     </overlay>,
     { lightDismiss: true },

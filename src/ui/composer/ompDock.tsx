@@ -11,7 +11,9 @@ import {
   type RunId,
   type RuntimeMode,
 } from "../../t3/contracts.ts";
+import { isActiveRunStatus } from "../../t3/backend.ts";
 import { RUNTIME_MODES } from "../overlays/modals.tsx";
+import { detectCompactionTriggerUserMessage } from "../turn/renderTurnItem.tsx";
 import { shortRuntimeModeLabel } from "./modelOptions.ts";
 
 export {
@@ -61,7 +63,75 @@ export function mapChecklistStatus(status: string): ChecklistStatus {
   }
 }
 
-const LIVE_TODO_RUN_STATUSES = new Set(["preparing", "queued", "starting", "running", "waiting"]);
+const LIVE_TODO_RUN_STATUSES = new Set([
+  "preparing",
+  "queued",
+  "starting",
+  "running",
+  "waiting",
+  "compacting",
+]);
+
+export function resolveActivityPhaseLabel(
+  projection: OrchestrationV2ThreadProjection | null,
+): string | null {
+  if (!projection) return null;
+  const activeRuns = projection.runs.filter((r) => isActiveRunStatus(r.status));
+  const latestActiveRun = activeRuns[activeRuns.length - 1];
+  const activeRunIds = new Set(activeRuns.map((r) => r.id));
+
+  // Check active compaction first (explicit status, live compaction item, or active /compact trigger)
+  if (
+    projection.thread.status === "compacting" ||
+    projection.thread.activityRunStatus === "compacting" ||
+    activeRuns.some((r) => r.status === "compacting")
+  ) {
+    return "Compacting context…";
+  }
+
+  const rows = projection.visibleTurnItems ?? [];
+  const checkItems = (items: readonly OrchestrationV2TurnItem[]): string | null => {
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      const it = items[i]!;
+      const liveItem = it.status === "running" || it.status === "pending";
+      if (it.type === "compaction" && liveItem) {
+        return "Compacting context…";
+      }
+      if (it.type === "run_interrupt_request" && liveItem) {
+        return "Stopping…";
+      }
+      if ((it.type === "handoff" || it.type === "handoff_request") && liveItem) {
+        return it.type === "handoff" && it.title === "Recovered context"
+          ? "Recovering context…"
+          : "Handing off context…";
+      }
+      if (it.type === "user_message" && it.runId && activeRunIds.has(it.runId)) {
+        const trigger = detectCompactionTriggerUserMessage(it);
+        if (trigger === "beforeCacheExpires") return "Compacting before the cache expires…";
+        if (trigger !== null) return "Compacting context…";
+      }
+    }
+    return null;
+  };
+
+  const itemPhase = checkItems(rows.map((r) => r.item)) ?? checkItems(projection.turnItems ?? []);
+  if (itemPhase) return itemPhase;
+
+  if (latestActiveRun?.status === "preparing") {
+    return latestActiveRun.workspacePreparation?.type === "worktree"
+      ? "Setting up worktree…"
+      : "Preparing workspace…";
+  }
+  if (latestActiveRun?.status === "starting" || latestActiveRun?.status === "queued") {
+    return "Starting…";
+  }
+  return null;
+}
+
+export function isThreadCompacting(projection: OrchestrationV2ThreadProjection | null): boolean {
+  const phase = resolveActivityPhaseLabel(projection);
+  return phase !== null && phase.startsWith("Compacting");
+}
 
 export function extractLatestTodoPhases(
   projection: OrchestrationV2ThreadProjection | null,
@@ -262,8 +332,10 @@ export function renderOmpActivityRow(input: {
 }): JSX.Element | null {
   const todoPhases = extractLatestTodoPhases(input.projection);
   const bgTasks = extractPendingBackgroundTasks(input.projection, input.pendingBackgroundTasks);
-  const showWaiting = !input.running && bgTasks.length > 0;
-  if (!input.running && !showWaiting && !todoPhases) return null;
+  const phaseLabel = resolveActivityPhaseLabel(input.projection);
+  const showActive = input.running || phaseLabel !== null;
+  const showWaiting = !showActive && bgTasks.length > 0;
+  if (!showActive && !showWaiting && !todoPhases) return null;
 
   const elapsedMs = input.startedAtMs !== null ? Math.max(0, Date.now() - input.startedAtMs) : 0;
   const waitingElapsedMs =
@@ -280,10 +352,10 @@ export function renderOmpActivityRow(input: {
       gap="sm"
       align="center"
     >
-      {input.running ? (
+      {showActive ? (
         <row key="working" role="omp.working" gap="xs" align="center">
           <spinner key="sp" style="starburst" />
-          <shimmer key="sh" text="Working…" />
+          <shimmer key="sh" text={phaseLabel ?? "Working…"} />
           <elapsed key="el" age={elapsedMs} format="short" />
         </row>
       ) : showWaiting && waitingMeta ? (
@@ -448,7 +520,7 @@ export function buildThreadActionMenuItems(input: {
       disabled: !input.hasWorktree ? "Thread has no local workspace path" : undefined,
     },
     "-",
-    { id: "open-prefs", label: "Preferences…", icon: "sliders", keys: ["ctrl", ","] },
+    { id: "open-prefs", label: "Preferences…", icon: "sliders", keys: ["alt", ","] },
   ];
 }
 

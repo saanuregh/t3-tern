@@ -48,8 +48,11 @@ export interface StatusStreamCommand {
   readonly text?: string;
   readonly successMessage?: string;
   readonly hours?: number | null;
+  readonly untilIso?: string | null;
   readonly projectId?: string;
   readonly prompt?: string;
+  readonly query?: string;
+  readonly cwd?: string;
   readonly workspaceMode?: "root" | "worktree";
   readonly url?: string;
   readonly pairingCode?: string;
@@ -57,6 +60,7 @@ export interface StatusStreamCommand {
   readonly label?: string;
   readonly sshHost?: string;
   readonly decision?: ProviderApprovalDecision;
+  readonly approvalRequestId?: string;
   readonly requestId?: string;
 }
 
@@ -221,6 +225,128 @@ async function handleStatusStreamCommand(
     }
     return;
   }
+  if (cmd.cmd === "search_threads") {
+    const query = (cmd.query ?? "").trim();
+    if (!query || !backend.searchThreads) {
+      emitJson({ event: "search_threads_result", query, matches: [], requestId: cmd.requestId });
+      return;
+    }
+    try {
+      const [res, snap] = await Promise.all([
+        backend.searchThreads(query, { limit: 30 }),
+        backend.waitForShellSnapshot(5_000),
+      ]);
+      const byId = new Map(snap.threads.map((t) => [t.id, t]));
+      const projById = new Map(snap.projects.map((p) => [p.id, p.title]));
+      const matches = (res.matches ?? []).map((m) => {
+        const th = byId.get(m.threadId);
+        return {
+          threadId: m.threadId,
+          title: th?.title ?? m.threadId,
+          project: th ? (projById.get(th.projectId) ?? "") : "",
+          snippet: m.snippet,
+          environmentId: backend.descriptor.id,
+        };
+      });
+      emitJson({
+        event: "search_threads_result",
+        query,
+        matches,
+        requestId: cmd.requestId,
+      });
+    } catch (err) {
+      emitJson({
+        event: "search_threads_result",
+        query,
+        matches: [],
+        error: err instanceof Error ? err.message : String(err),
+        requestId: cmd.requestId,
+      });
+    }
+    return;
+  }
+  if (cmd.cmd === "prepare_pr_thread") {
+    const ref = (cmd.url ?? "").trim();
+    if (!ref || !backend.preparePullRequestThread) {
+      emitJson({
+        event: "thread_create_error",
+        error: "PR thread preparation is unavailable on this server.",
+        requestId: cmd.requestId,
+      });
+      return;
+    }
+    try {
+      const snap = await backend.waitForShellSnapshot(5_000);
+      const proj =
+        (cmd.cwd ? snap.projects.find((p) => p.workspaceRoot === cmd.cwd) : undefined) ??
+        snap.projects[0];
+      if (!proj) throw new Error("No T3 Code project found for this PR.");
+      const cwd = cmd.cwd || proj.workspaceRoot;
+      const models = extractAvailableModels(backend.serverConfig);
+      const modelSelection = resolveDefaultModelSelection(models);
+      if (!modelSelection) throw new Error("No enabled provider model available.");
+      const prepared = await backend.preparePullRequestThread(cwd, ref, "worktree");
+      const pr = prepared.pullRequest;
+      const createdId = await backend.launchThread({
+        projectId: proj.id,
+        title: `PR #${pr.number}: ${pr.title}`.slice(0, 72),
+        modelSelection,
+        runtimeMode: "auto-accept-edits",
+        interactionMode: "default",
+        workspaceMode: "worktree",
+        branch: prepared.branch,
+      });
+      emitJson({
+        event: "thread_created",
+        threadId: createdId,
+        environmentId: backend.descriptor.id,
+        cwd,
+        requestId: cmd.requestId,
+      });
+    } catch (err) {
+      emitJson({
+        event: "thread_create_error",
+        error: err instanceof Error ? err.message : String(err),
+        requestId: cmd.requestId,
+      });
+    }
+    return;
+  }
+  if (cmd.cmd === "undo_triage") {
+    try {
+      if (!backend.undoLastTriage) {
+        emitJson({
+          event: "triage_undo_error",
+          error: "Nothing to undo",
+          requestId: cmd.requestId,
+        });
+        return;
+      }
+      const res = await backend.undoLastTriage();
+      if (!res.undone) {
+        emitJson({
+          event: "triage_undo_error",
+          error: "Nothing to undo",
+          requestId: cmd.requestId,
+        });
+        return;
+      }
+      emitJson({
+        event: "triage_undone",
+        label: res.label ?? "Undone",
+        threadId: res.threadId,
+        threadTitle: res.threadTitle,
+        requestId: cmd.requestId,
+      });
+    } catch (err) {
+      emitJson({
+        event: "triage_undo_error",
+        error: err instanceof Error ? err.message : String(err),
+        requestId: cmd.requestId,
+      });
+    }
+    return;
+  }
   const tid = cmd.threadId as ThreadId | undefined;
   if (!tid) return;
   const simple = SIMPLE_THREAD_CMDS[cmd.cmd];
@@ -230,9 +356,11 @@ async function handleStatusStreamCommand(
   }
   if (cmd.cmd === "snooze") {
     const untilIso =
-      cmd.hours === null || cmd.hours === undefined
-        ? SNOOZE_FOREVER_ISO
-        : new Date(Date.now() + cmd.hours * 3600_000).toISOString();
+      typeof cmd.untilIso === "string" && cmd.untilIso.length > 0
+        ? cmd.untilIso
+        : cmd.hours === null || cmd.hours === undefined
+          ? SNOOZE_FOREVER_ISO
+          : new Date(Date.now() + cmd.hours * 3600_000).toISOString();
     await backend.snoozeThread(tid, untilIso);
     return;
   }
@@ -244,13 +372,30 @@ async function handleStatusStreamCommand(
     const decision: ProviderApprovalDecision =
       cmd.decision === "acceptForSession" || cmd.decision === "decline" ? cmd.decision : "accept";
     try {
+      const expectedReqId =
+        typeof cmd.approvalRequestId === "string" ? cmd.approvalRequestId.trim() : "";
+      if (!expectedReqId) {
+        throw new Error("Missing approval request id — open thread to approve safely.");
+      }
       const snap = await backend.waitForShellSnapshot(5_000);
       const thread = snap.threads.find((t) => t.id === tid);
       const pending = thread?.pendingRuntimeRequest;
-      if (!pending || pending.kind !== "approval") {
-        throw new Error("No pending approval request on this thread.");
+      const pendingId = pending
+        ? String(pending.id ?? (pending as { readonly requestId?: unknown }).requestId ?? "")
+        : "";
+      const isApprovalKind =
+        pending !== null &&
+        pending !== undefined &&
+        (pending.kind === "approval" ||
+          pending.kind === "command" ||
+          pending.kind === "file-change");
+      if (!pending || !isApprovalKind || !pendingId) {
+        throw new Error("That approval request was already answered.");
       }
-      await backend.respondApproval(tid, pending.requestId as RuntimeRequestId, decision);
+      if (pendingId !== expectedReqId) {
+        throw new Error("That approval request changed — open the thread to inspect it.");
+      }
+      await backend.respondApproval(tid, pendingId as RuntimeRequestId, decision);
       process.stdout.write(
         `${JSON.stringify({
           event: "approval_sent",

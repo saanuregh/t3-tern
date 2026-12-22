@@ -23,6 +23,7 @@ import {
   applyThreadStreamItem,
   applyWorkflowRunsUpdate,
   initialThreadStreamState,
+  mergeDeferredHistoryPage,
   mergeShellSnapshotProjects,
   reuseUnchangedThreadShells,
 } from "../src/t3/reducers.ts";
@@ -270,6 +271,89 @@ describe("pure-TS reducers", () => {
 
     expect(next.runs.map((r) => r.runId)).toEqual(["r2", "r1"]);
     expect(next.questions.length).toBe(1);
+  });
+
+  test("mergeDeferredHistoryPage replaces deferred fold placeholder and sorts by ordinal", () => {
+    let st = applyThreadStreamItem(initialThreadStreamState, {
+      kind: "snapshot",
+      snapshotSequence: 10,
+      projection: {
+        thread: { id: "th_1" } as never,
+        updatedAt: "2026-12-22T04:00:00Z",
+        runs: [],
+        attempts: [],
+        nodes: [],
+        subagents: [],
+        providerSessions: [],
+        providerThreads: [],
+        providerTurns: [],
+        runtimeRequests: [],
+        messages: [],
+        plans: [],
+        turnItems: [],
+        visibleTurnItems: [
+          {
+            position: 0,
+            visibility: "local",
+            sourceThreadId: "th_1",
+            sourceItemId: "u1",
+            item: { id: "u1", type: "user_message", ordinal: 1, status: "completed" } as never,
+          },
+          {
+            position: 1,
+            visibility: "local",
+            sourceThreadId: "th_1",
+            sourceItemId: "dw1",
+            item: {
+              id: "dw1",
+              type: "command_execution",
+              ordinal: 2,
+              status: "completed",
+              deferredWork: { cursor: "cur_1", itemCount: 2 },
+            } as never,
+          },
+          {
+            position: 2,
+            visibility: "local",
+            sourceThreadId: "th_1",
+            sourceItemId: "a1",
+            item: { id: "a1", type: "assistant_message", ordinal: 5, status: "completed" } as never,
+          },
+        ],
+        checkpointScopes: [],
+        checkpoints: [],
+        contextHandoffs: [],
+        contextTransfers: [],
+      },
+    });
+    st = mergeDeferredHistoryPage(st, "cur_1", {
+      snapshotSequence: 10,
+      hasMoreHistory: false,
+      nextCursor: null,
+      items: [
+        {
+          position: 0,
+          visibility: "local",
+          sourceThreadId: "th_1",
+          sourceItemId: "dw1",
+          item: { id: "dw1", type: "command_execution", ordinal: 2, status: "completed" } as never,
+        },
+        {
+          position: 1,
+          visibility: "local",
+          sourceThreadId: "th_1",
+          sourceItemId: "dw2",
+          item: { id: "dw2", type: "file_change", ordinal: 3, status: "completed" } as never,
+        },
+      ],
+    });
+    expect(st.projection?.visibleTurnItems.map((r) => r.sourceItemId)).toEqual([
+      "u1",
+      "dw1",
+      "dw2",
+      "a1",
+    ]);
+    expect(st.projection?.visibleTurnItems[1]?.item.deferredWork).toBeUndefined();
   });
 });
 

@@ -35,6 +35,8 @@ export interface BuildTurnItemCallbacksInput {
   readonly planComments: Map<string, PlanDocComment[]>;
   readonly liveCommandOutputs: ReadonlyMap<string, string>;
   readonly pendingRuntimeRequestIds: ReadonlySet<RuntimeRequestId>;
+  readonly primaryPendingAskId?: string | null;
+  readonly onOpenSecretSheet?: (turnItemId: import("../../t3/contracts.ts").TurnItemId) => void;
   readonly collapsedOverrides: Map<string, boolean>;
   readonly questionDrafts: Map<string, Record<string, string | readonly string[]>>;
   readonly secretDrafts: Map<string, Record<string, string>>;
@@ -90,6 +92,8 @@ export function buildTurnItemCallbacks(
     planComments,
     liveCommandOutputs: input.liveCommandOutputs,
     pendingRuntimeRequestIds: input.pendingRuntimeRequestIds,
+    primaryPendingAskId: input.primaryPendingAskId,
+    onOpenSecretSheet: input.onOpenSecretSheet,
     collapsedOverrides,
     questionDrafts,
     secretDrafts,
