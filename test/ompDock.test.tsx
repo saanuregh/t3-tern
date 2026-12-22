@@ -1,0 +1,516 @@
+import { describe, expect, test } from "bun:test";
+import { Node, plain } from "@stencil-hq/tern";
+
+import {
+  applyEffortChoice,
+  applyFastModeToggle,
+  applyModelOptionValue,
+  buildThreadActionMenuItems,
+  deriveContextMeterProps,
+  extractLatestTodoPhases,
+  extractPendingBackgroundTasks,
+  extractSubagentTitle,
+  formatBackgroundTasksTitle,
+  mapEffortToGlyphLevel,
+  renderMinimalSubagentStrip,
+  renderOmpActivityRow,
+  renderOmpQueuedRunsRow,
+  renderOmpWorkTapeOverlay,
+  renderRuntimeModeSelect,
+  renderSubagentsSheet,
+  resolveEffortControl,
+  resolveExtraModelOptions,
+  resolveFastModeControl,
+  resolveModelDisplayLabel,
+  resolveProviderCapabilities,
+} from "../src/ui/composer/ompDock.tsx";
+import { renderThreadPrefs } from "../src/ui/overlays/prefsModal.tsx";
+
+describe("Tern native omp dock and prefs components", () => {
+  test("renders omp.hud.activity with starburst spinner, shimmer, and elapsed", () => {
+    const el = renderOmpActivityRow({
+      running: true,
+      startedAtMs: Date.now() - 4000,
+      projection: null,
+      onStop: () => {},
+    });
+    expect(el).toBeInstanceOf(Node);
+    const json = (el as unknown as Node).toJSON();
+    expect(json.k).toBe("row");
+    expect(json.p?.role).toBe("omp.hud.activity");
+  });
+
+  test("extractLatestTodoPhases hides stale todo lists from ended runs and maps running to active", () => {
+    const staleProjection = {
+      runs: [
+        { id: "run-42", ordinal: 42, status: "completed" },
+        { id: "run-44", ordinal: 44, status: "running" },
+      ],
+      plans: [
+        {
+          id: "plan-42",
+          runId: "run-42",
+          reportedByRunId: "run-42",
+          kind: "todo_list",
+          status: "active",
+          steps: [{ id: "s1", text: "Old task", status: "running" }],
+        },
+      ],
+      visibleTurnItems: [],
+    } as never;
+    expect(extractLatestTodoPhases(staleProjection)).toBeNull();
+
+    const liveProjection = {
+      runs: [{ id: "run-44", ordinal: 44, status: "running" }],
+      plans: [
+        {
+          id: "plan-44",
+          runId: "run-44",
+          reportedByRunId: "run-44",
+          kind: "todo_list",
+          status: "active",
+          steps: [
+            { id: "s1", text: "Done task", status: "completed" },
+            { id: "s2", text: "Current task", status: "running" },
+          ],
+        },
+      ],
+      visibleTurnItems: [],
+    } as never;
+    const phases = extractLatestTodoPhases(liveProjection);
+    expect(phases).not.toBeNull();
+    expect(phases![0]!.items?.map((i) => i.status)).toEqual(["done", "active"]);
+
+    const allDoneProjection = {
+      runs: [{ id: "run-44", ordinal: 44, status: "running" }],
+      plans: [
+        {
+          id: "plan-44",
+          runId: "run-44",
+          reportedByRunId: "run-44",
+          kind: "todo_list",
+          status: "active",
+          steps: [
+            { id: "s1", text: "Done 1", status: "completed" },
+            { id: "s2", text: "Done 2", status: "completed" },
+          ],
+        },
+      ],
+      visibleTurnItems: [],
+    } as never;
+    expect(extractLatestTodoPhases(allDoneProjection)).toBeNull();
+  });
+
+  test("renders quiet runtime mode button and action menu items", () => {
+    const sel = renderRuntimeModeSelect({
+      value: "auto-accept-edits",
+      onOpen: () => {},
+    });
+    expect(sel).toBeInstanceOf(Node);
+    const json = (sel as unknown as Node).toJSON();
+    expect(json.k).toBe("button");
+    expect(json.p?.variant).toBe("quiet");
+    expect(json.p?.text).toBe("Auto");
+
+    const items = buildThreadActionMenuItems({ isSettled: false, hasWorktree: true });
+    expect(items.length).toBeGreaterThan(5);
+  });
+
+  test("renders native Tern prefs sheet for T3 Code preferences", () => {
+    const prefs = renderThreadPrefs({
+      environmentLabel: "rk-sr-p16v",
+      serverUrl: "http://127.0.0.1:3774",
+      viaMux: true,
+      modelLabel: "gemini-4-neon",
+      runtimeMode: "auto-accept-edits",
+      interactionMode: "default",
+      isSettled: false,
+      page: "thread",
+      onPage: () => {},
+      callbacks: {
+        onChangeRuntimeMode: () => {},
+        onTogglePlanMode: () => {},
+        onOpenModelPicker: () => {},
+        onToggleSettle: () => {},
+        onClose: () => {},
+      },
+    });
+    expect(prefs).toBeInstanceOf(Node);
+    const json = (prefs as unknown as Node).toJSON();
+    expect(json.k).toBe("prefs");
+    expect(plain(prefs as unknown as Node)).toContain("T3 Code Preferences");
+  });
+
+  test("deriveContextMeterProps handles JSON-serialized ISO timestamps without throwing", () => {
+    const fakeProjection = {
+      thread: {
+        id: "t1",
+        activeProviderThreadId: "pt1",
+        modelSelection: { instanceId: "p1", model: "m1" },
+      },
+      providerThreads: [
+        {
+          id: "pt1",
+          updatedAt: "2026-12-21T13:00:00.000Z",
+          contextUsage: {
+            usedTokens: 170_000,
+            maxTokens: 1_000_000,
+          },
+        },
+      ],
+      providerTurns: [],
+      runs: [],
+      attempts: [],
+      contextTransfers: [],
+      visibleTurnItems: [
+        {
+          sourceItemId: "c1",
+          item: {
+            type: "compaction",
+            status: "completed",
+            providerThreadId: "pt1",
+            afterTokenCount: 150_000,
+            beforeTokenCount: 600_000,
+            updatedAt: "2026-12-21T13:05:00.000Z",
+            completedAt: "2026-12-21T13:05:00.000Z",
+          },
+        },
+      ],
+    } as unknown as Parameters<typeof deriveContextMeterProps>[0];
+
+    const meter = deriveContextMeterProps(fakeProjection);
+    expect(meter).not.toBeNull();
+    expect(meter!.label).toBe("15%");
+    expect(meter!.total).toBe("1M");
+  });
+
+  test("renders interactive Work Tape overlay for subagents", () => {
+    const fakeProjection = {
+      subagents: [
+        {
+          id: "sa1",
+          origin: "app_owned",
+          driver: "antigravity",
+          status: "running",
+          prompt: "Audit authentication flow",
+          childThreadId: "child-1",
+          startedAt: "2026-12-21T13:00:00.000Z",
+        },
+      ],
+    } as unknown as Parameters<typeof renderOmpWorkTapeOverlay>[0]["projection"];
+
+    const tape = renderOmpWorkTapeOverlay({
+      projection: fakeProjection,
+      onOpenChildThread: () => {},
+      onClose: () => {},
+    }) as unknown as Node;
+    const tapeJson = tape.toJSON();
+    expect(tapeJson.k).toBe("overlay");
+    expect(tapeJson.p?.role).toBe("omp.overlay.tape");
+    expect(JSON.stringify(tapeJson)).toContain('"omp.tape.lane"');
+  });
+
+  test("resolves reasoning effort control, maps glyph levels, and updates modelSelection options", () => {
+    expect(mapEffortToGlyphLevel("low")).toBe("low");
+    expect(mapEffortToGlyphLevel("medium")).toBe("medium");
+    expect(mapEffortToGlyphLevel("high")).toBe("high");
+    expect(mapEffortToGlyphLevel("xhigh")).toBe("xhigh");
+    expect(mapEffortToGlyphLevel("extra_high")).toBe("xhigh");
+    expect(mapEffortToGlyphLevel("max")).toBe("max");
+    expect(mapEffortToGlyphLevel("off")).toBe("off");
+
+    const fakeConfig = {
+      providers: [
+        {
+          instanceId: "claude-1",
+          driver: "claudeAgent",
+          models: [
+            {
+              slug: "claude-opus-4-6",
+              name: "Claude Opus 4.6",
+              capabilities: {
+                optionDescriptors: [
+                  {
+                    id: "effort",
+                    label: "Effort",
+                    type: "select",
+                    role: "reasoning",
+                    options: [
+                      { id: "low", label: "Low" },
+                      { id: "medium", label: "Medium", isDefault: true },
+                      { id: "high", label: "High" },
+                      { id: "max", label: "Max" },
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    } as unknown as Parameters<typeof resolveEffortControl>[0];
+
+    const sel = {
+      instanceId: "claude-1",
+      model: "claude-opus-4-6",
+      options: [{ id: "effort", value: "high" }],
+    } as unknown as NonNullable<Parameters<typeof resolveEffortControl>[1]>;
+
+    const ctrl = resolveEffortControl(fakeConfig, sel);
+    expect(ctrl).not.toBeNull();
+    expect(ctrl!.currentId).toBe("high");
+    expect(ctrl!.currentLabel).toBe("High");
+    expect(ctrl!.glyphLevel).toBe("high");
+    expect(ctrl!.choices.map((c) => c.id)).toEqual(["low", "medium", "high", "max"]);
+
+    const updated = applyEffortChoice(sel, ctrl!.descriptor, "max");
+    expect(updated.options).toEqual([{ id: "effort", value: "max" }]);
+    expect(resolveModelDisplayLabel(fakeConfig, sel)).toBe("Opus 4.6");
+  });
+
+  test("resolves fast mode toggle when supported by model capabilities", () => {
+    const fakeConfig = {
+      providers: [
+        {
+          instanceId: "claude-1",
+          driver: "claudeAgent",
+          models: [
+            {
+              slug: "claude-opus-4-6",
+              name: "Claude Opus 4.6",
+              capabilities: {
+                optionDescriptors: [
+                  { id: "fastMode", label: "Fast Mode", type: "boolean", currentValue: false },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    } as unknown as Parameters<typeof resolveFastModeControl>[0];
+    const sel = {
+      instanceId: "claude-1",
+      model: "claude-opus-4-6",
+      options: [],
+    } as unknown as NonNullable<Parameters<typeof resolveFastModeControl>[1]>;
+
+    const fast = resolveFastModeControl(fakeConfig, sel);
+    expect(fast).not.toBeNull();
+    expect(fast!.active).toBe(false);
+    const next = applyFastModeToggle(sel, fast!);
+    expect(next.options).toEqual([{ id: "fastMode", value: true }]);
+  });
+
+  test("resolves extra per-model options (contextWindow, ultracode, boolean thinking) and provider capabilities", () => {
+    const serverConfig = {
+      providers: [
+        {
+          instanceId: "claudeAgent",
+          driver: "claudeAgent",
+          showInteractionModeToggle: false,
+          supportedRuntimeModes: ["auto-accept-edits", "full-access"],
+          models: [
+            {
+              slug: "claude-opus-4-7",
+              name: "Claude Opus 4.7",
+              capabilities: {
+                optionDescriptors: [
+                  {
+                    id: "effort",
+                    label: "Effort",
+                    type: "select",
+                    role: "reasoning",
+                    options: [
+                      { id: "medium", label: "Medium" },
+                      { id: "high", label: "High", isDefault: true },
+                    ],
+                  },
+                  {
+                    id: "fastMode",
+                    label: "Fast",
+                    type: "boolean",
+                    defaultValue: false,
+                  },
+                  {
+                    id: "contextWindow",
+                    label: "Context window",
+                    type: "select",
+                    options: [
+                      { id: "200k", label: "200k", isDefault: true },
+                      { id: "1m", label: "1M" },
+                    ],
+                  },
+                  {
+                    id: "ultracode",
+                    label: "Ultracode",
+                    type: "boolean",
+                    defaultValue: false,
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    } as never;
+
+    const sel = { instanceId: "claudeAgent", model: "claude-opus-4-7" } as never;
+    const extras = resolveExtraModelOptions(serverConfig, sel);
+    expect(extras.map((e) => e.id)).toEqual(["contextWindow", "ultracode"]);
+    expect(extras[0]).toMatchObject({ kind: "select", currentId: "200k" });
+    expect(extras[1]).toMatchObject({ kind: "boolean", value: false });
+
+    const updated = applyModelOptionValue(sel, "contextWindow", "1m");
+    expect(updated.options).toEqual([{ id: "contextWindow", value: "1m" }]);
+    const extrasAfter = resolveExtraModelOptions(serverConfig, updated);
+    expect(extrasAfter[0]).toMatchObject({ kind: "select", currentId: "1m" });
+
+    const caps = resolveProviderCapabilities(serverConfig, sel);
+    expect(caps.supportsPlanMode).toBe(false);
+    expect(caps.supportedRuntimeModes).toEqual(["auto-accept-edits", "full-access"]);
+  });
+
+  test("renders queued runs row with Steer now and Cancel buttons", () => {
+    const promoted: Array<[string, string]> = [];
+    const cancelled: string[] = [];
+    const projection = {
+      runs: [
+        { id: "run-active", status: "running" },
+        { id: "run-q1", status: "queued", promptText: "Also update the README" },
+      ],
+    } as never;
+
+    const el = renderOmpQueuedRunsRow({
+      projection,
+      onPromoteToSteer: (qId, tId) => promoted.push([qId, tId]),
+      onCancelQueuedRun: (qId) => cancelled.push(qId),
+    });
+    expect(el).toBeInstanceOf(Node);
+    const json = JSON.stringify((el as unknown as Node).toJSON());
+    expect(json).toContain("1 queued");
+    expect(json).toContain("Also update the README");
+    expect(json).toContain("Steer now");
+    expect(promoted).toEqual([]);
+    expect(cancelled).toEqual([]);
+  });
+
+  test("extracts clean subagent titles and renders minimal T3-style agents strip + slide-over sheet", () => {
+    expect(
+      extractSubagentTitle("## Task\nFix the accepted findings of phase A", "claudeAgent"),
+    ).toBe("Fix the accepted findings of phase A");
+    expect(extractSubagentTitle("raw prompt", "claudeAgent", "Subagent: Audit CSS tokens")).toBe(
+      "Audit CSS tokens",
+    );
+
+    const projection = {
+      subagents: [
+        {
+          id: "sa-1",
+          origin: "app_owned",
+          driver: "claudeAgent",
+          childThreadId: "child-1",
+          prompt: "## Task\nFix the accepted findings of phase A",
+          status: "running",
+          startedAt: "2026-12-21T10:00:00.000Z",
+          completedAt: null,
+          result: null,
+        },
+        {
+          id: "sa-2",
+          origin: "app_owned",
+          driver: "claudeAgent",
+          childThreadId: "child-2",
+          prompt: "Implement task 5 of the plan",
+          status: "failed",
+          startedAt: "2026-12-21T09:50:00.000Z",
+          completedAt: "2026-12-21T09:55:00.000Z",
+          result: null,
+        },
+      ],
+    } as never;
+
+    const strip = renderMinimalSubagentStrip({
+      projection,
+      onOpenSheet: () => {},
+      onOpenChildThread: () => {},
+      onStopChildThread: () => {},
+    });
+    expect(strip).toBeInstanceOf(Node);
+    const stripJson = JSON.stringify((strip as unknown as Node).toJSON());
+    expect(stripJson).toContain("Fix the accepted findings of phase A");
+    expect(stripJson).toContain("2 agents");
+    expect(stripJson).toContain("1 failed");
+    expect(stripJson).not.toContain("claudeAgent");
+
+    const sheet = renderSubagentsSheet({
+      projection,
+      filter: "all",
+      onFilter: () => {},
+      onToggleExpand: () => {},
+      onOpenChildThread: () => {},
+      onStopChildThread: () => {},
+      onClose: () => {},
+    });
+    expect(sheet).toBeInstanceOf(Node);
+    const sheetJson = JSON.stringify((sheet as unknown as Node).toJSON());
+    expect(sheetJson).toContain("Subagents");
+    expect(sheetJson).toContain("Fix the accepted findings of phase A");
+    expect(sheetJson).toContain("Implement task 5 of the plan");
+    expect(sheetJson).toContain('"lightDismiss":true');
+  });
+
+  test("renders Waiting background-task strip and expandable Details when idle with awaited command", () => {
+    const tasks = [
+      {
+        taskId: "pull-request-watch:pr-1",
+        kind: "monitor" as const,
+        description: "Internal PR watcher",
+      },
+      {
+        taskId: "ba7h0hngh",
+        kind: "command" as const,
+        awaited: true,
+        description: "Run the full flake check on nixpkgs unstable",
+        command: "nix flake check -L --keep-going",
+      },
+    ];
+    const extracted = extractPendingBackgroundTasks(null, tasks);
+    expect(extracted.length).toBe(1);
+    expect(extracted[0]!.taskId).toBe("ba7h0hngh");
+
+    const title = formatBackgroundTasksTitle(extracted, true);
+    expect(title.title).toBe("Waiting · Run the full flake check on nixpkgs unstable");
+    expect(title.icon).toBe("terminal");
+
+    const collapsed = renderOmpActivityRow({
+      running: false,
+      startedAtMs: null,
+      projection: null,
+      pendingBackgroundTasks: tasks,
+      waitingStartedAtMs: Date.now() - 683_000,
+      bgDetailsOpen: false,
+      onToggleBgDetails: () => {},
+      onStop: () => {},
+    });
+    expect(collapsed).toBeInstanceOf(Node);
+    const collapsedJson = JSON.stringify((collapsed as unknown as Node).toJSON());
+    expect(collapsedJson).toContain("Waiting · Run the full flake check on nixpkgs unstable");
+    expect(collapsedJson).toContain("Details");
+    expect(collapsedJson).toContain("Stop");
+    expect(collapsedJson).not.toContain("nix flake check -L --keep-going");
+
+    const expanded = renderOmpActivityRow({
+      running: false,
+      startedAtMs: null,
+      projection: null,
+      pendingBackgroundTasks: tasks,
+      waitingStartedAtMs: Date.now() - 683_000,
+      bgDetailsOpen: true,
+      onToggleBgDetails: () => {},
+      onStop: () => {},
+    });
+    const expandedJson = JSON.stringify((expanded as unknown as Node).toJSON());
+    expect(expandedJson).toContain("Hide details");
+    expect(expandedJson).toContain("nix flake check -L --keep-going");
+  });
+});

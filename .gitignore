@@ -1,0 +1,5 @@
+node_modules/
+dist/
+plugin/tern.d.luau
+*.log
+.DS_Store

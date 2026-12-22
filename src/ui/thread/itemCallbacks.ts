@@ -1,0 +1,257 @@
+import type { T3Backend } from "../../t3/backend.ts";
+import type {
+  ProviderApprovalDecision,
+  ProviderInteractionMode,
+  ProviderUserInputAnswers,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+} from "../../t3/contracts.ts";
+import type { DiffPanelState, DiffSourceTab } from "../overlays/diffSheet.tsx";
+import type { DraftState } from "../composer/draft.ts";
+import {
+  formatPlanCommentsPrompt,
+  type PlanDocComment,
+  type TurnItemRenderCallbacks,
+} from "../turn/renderTurnItem.tsx";
+import { openPathInTern, openRemoteFileViaSsh, openUrlInTern } from "../tern/ternBlocks.ts";
+import { writeOsc52Copy } from "./assets.ts";
+import type { ThreadModalKind } from "./keys.ts";
+
+export interface BuildTurnItemCallbacksInput {
+  readonly client: T3Backend;
+  readonly activeThreadId: ThreadId | null;
+  readonly authorLabel: string;
+  readonly currentCwd: string | null;
+  readonly isRemoteEnv: boolean;
+  readonly remoteSshHost?: string;
+  readonly interactionMode: ProviderInteractionMode;
+  readonly running: boolean;
+  readonly supportsWebNode: boolean;
+  readonly supportsDocNode: boolean;
+  readonly supportsJsonNode: boolean;
+  readonly attachmentBlobs: ReadonlyMap<string, string>;
+  readonly assetUrls: ReadonlyMap<string, string>;
+  readonly planComments: Map<string, PlanDocComment[]>;
+  readonly liveCommandOutputs: ReadonlyMap<string, string>;
+  readonly pendingRuntimeRequestIds: ReadonlySet<RuntimeRequestId>;
+  readonly collapsedOverrides: Map<string, boolean>;
+  readonly questionDrafts: Map<string, Record<string, string | readonly string[]>>;
+  readonly secretDrafts: Map<string, Record<string, string>>;
+  readonly draft: DraftState;
+  readonly diffState: DiffPanelState;
+  readonly syncLiveCommandOutputSubs: () => void;
+  readonly selectThread: (threadId: ThreadId) => Promise<void>;
+  readonly openFileViewerSheet: (filePath: string, line?: number) => void;
+  readonly loadDiffs: (tab?: DiffSourceTab) => Promise<void>;
+  readonly forkCurrentThread: (runId?: RunId) => Promise<void>;
+  readonly openThreadShell: (cwd: string) => void;
+  readonly queuePendingImage: (ev: {
+    readonly mimeType: string;
+    readonly bytes: Uint8Array;
+    readonly name: string;
+  }) => void;
+  readonly setModal: (next: ThreadModalKind) => void;
+  readonly focusEditor: () => void;
+  readonly render: () => void;
+  readonly notify: (message: string) => void;
+  readonly setError: (message: string) => void;
+}
+
+export function buildTurnItemCallbacks(
+  input: BuildTurnItemCallbacksInput,
+): TurnItemRenderCallbacks {
+  const {
+    client,
+    activeThreadId,
+    authorLabel,
+    currentCwd,
+    isRemoteEnv,
+    remoteSshHost,
+    interactionMode,
+    running,
+    planComments,
+    collapsedOverrides,
+    questionDrafts,
+    secretDrafts,
+    draft,
+    diffState,
+  } = input;
+
+  return {
+    authorLabel,
+    cwd: currentCwd,
+    isRemote: isRemoteEnv,
+    attachmentBlobs: input.attachmentBlobs,
+    assetUrls: input.assetUrls,
+    supportsWebNode: input.supportsWebNode,
+    supportsDocNode: input.supportsDocNode,
+    supportsJsonNode: input.supportsJsonNode,
+    planComments,
+    liveCommandOutputs: input.liveCommandOutputs,
+    pendingRuntimeRequestIds: input.pendingRuntimeRequestIds,
+    collapsedOverrides,
+    questionDrafts,
+    secretDrafts,
+    onToggleCollapse: (itemId, collapsed) => {
+      collapsedOverrides.set(itemId, collapsed);
+      input.syncLiveCommandOutputSubs();
+      input.render();
+    },
+    onApprovalDecision: (requestId: RuntimeRequestId, decision: ProviderApprovalDecision) => {
+      if (!activeThreadId) return;
+      void client
+        .respondApproval(activeThreadId, requestId, decision)
+        .then(() => input.notify(`Approval: ${decision}`))
+        .catch((err) => {
+          input.setError(err instanceof Error ? err.message : String(err));
+          input.render();
+        });
+    },
+    onQuestionChange: (requestId, questionId, value) => {
+      const existing = questionDrafts.get(requestId) ?? {};
+      questionDrafts.set(requestId, { ...existing, [questionId]: value });
+      input.render();
+    },
+    onQuestionSubmit: (requestId, answers: ProviderUserInputAnswers) => {
+      if (!activeThreadId) return;
+      void client
+        .respondUserInput(activeThreadId, requestId, answers)
+        .then(() => {
+          questionDrafts.delete(requestId);
+          input.notify("Submitted answers");
+        })
+        .catch((err) => {
+          input.setError(err instanceof Error ? err.message : String(err));
+          input.render();
+        });
+    },
+    onSecretDraftChange: (turnItemId, fieldKey, value) => {
+      const existing = secretDrafts.get(turnItemId) ?? {};
+      secretDrafts.set(turnItemId, { ...existing, [fieldKey]: value });
+      input.render();
+    },
+    onAnswerSecretRequest: (turnItemId, answer) => {
+      if (!activeThreadId) return;
+      void client
+        .answerSecretRequest(activeThreadId, turnItemId, answer)
+        .then(() => {
+          secretDrafts.delete(turnItemId);
+          input.notify(answer.type === "save" ? "Secret saved" : "Secret request declined");
+        })
+        .catch((err) => {
+          input.setError(err instanceof Error ? err.message : String(err));
+          input.render();
+        });
+    },
+    onOpenSubagentThread: (childId) => {
+      void input.selectThread(childId);
+    },
+    onOpenFile: (filePath, opts) => {
+      if (!isRemoteEnv) {
+        openPathInTern(filePath, {
+          cwd: currentCwd,
+          line: opts?.line,
+          placement: opts?.placement,
+        });
+        return;
+      }
+      if (client.readProjectFile && currentCwd) {
+        input.openFileViewerSheet(filePath, opts?.line);
+      } else if (remoteSshHost) {
+        openRemoteFileViaSsh(remoteSshHost, filePath, {
+          cwd: currentCwd,
+          line: opts?.line,
+          placement: opts?.placement ?? "beside",
+        });
+        input.notify(`Opened ${filePath} on ${remoteSshHost}`);
+      } else {
+        diffState.selectedFile = filePath;
+        input.setModal("diffs");
+        void input.loadDiffs("working-tree");
+        input.notify(`Remote file — opened diff sheet (${filePath})`);
+      }
+    },
+    onOpenUrl: (url, how) => {
+      openUrlInTern(url, how);
+    },
+    onImplementPlan: () => {
+      if (!activeThreadId) return;
+      const tid = activeThreadId;
+      void (async () => {
+        try {
+          if (interactionMode === "plan") {
+            await client.setInteractionMode(tid, "default");
+          }
+          await client.sendMessage(tid, "Implement the plan.", {
+            dispatchMode: "auto",
+          });
+          input.notify("Started implementing plan");
+        } catch (err) {
+          input.setError(err instanceof Error ? err.message : String(err));
+          input.render();
+        }
+      })();
+    },
+    onSendPlanComments: (sourceItemId, _markdown, comments) => {
+      if (!activeThreadId || comments.length === 0) return;
+      const tid = activeThreadId;
+      const prompt = formatPlanCommentsPrompt(comments);
+      planComments.delete(sourceItemId);
+      input.render();
+      void client
+        .sendMessage(tid, prompt, { dispatchMode: running ? "steer" : "auto" })
+        .then(() =>
+          input.notify(
+            `Sent ${comments.length} plan review comment${comments.length === 1 ? "" : "s"}`,
+          ),
+        )
+        .catch((err) => {
+          input.setError(err instanceof Error ? err.message : String(err));
+          input.render();
+        });
+    },
+    onOpenCheckpointDiffs: (tab) => {
+      input.setModal("diffs");
+      void input.loadDiffs(tab);
+    },
+    onCopyText: (text) => {
+      writeOsc52Copy(text);
+      input.notify("Copied to clipboard");
+    },
+    onQuoteText: (text) => {
+      const quoted = text
+        .trim()
+        .split(/\r?\n/)
+        .slice(0, 6)
+        .map((l) => `> ${l}`)
+        .join("\n");
+      const prefix = draft.text.trim().length > 0 ? `${draft.text.trimEnd()}\n\n` : "";
+      draft.text = `${prefix}${quoted}\n\n`;
+      draft.cursor = draft.text.length;
+      input.render();
+      input.focusEditor();
+    },
+    onAskAbout: (promptText) => {
+      const prefix = draft.text.trim().length > 0 ? `${draft.text.trimEnd()}\n\n` : "";
+      draft.text = `${prefix}${promptText}`;
+      draft.cursor = draft.text.length;
+      input.render();
+      input.focusEditor();
+    },
+    onForkFromRun: (runId) => {
+      void input.forkCurrentThread(runId);
+    },
+    onOpenShell: currentCwd
+      ? () => {
+          input.openThreadShell(currentCwd);
+        }
+      : undefined,
+    onOpenThreadLink: (tid) => {
+      void input.selectThread(tid);
+    },
+    onAnnotatedImage: (ev) => {
+      input.queuePendingImage(ev);
+    },
+  };
+}

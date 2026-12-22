@@ -1,0 +1,552 @@
+/* Native Tern sidebar integration (`aside#sidebar` window mount):
+   1. Horizontal tabs on TOP (`html.tabs-h`) + EXPANDED: full-height T3 Code sidebar
+      (default 272px, drag-resizable 200px–480px via --t3-sb-w) on the left;
+      nav#tabbar, main#panel (accounting for --tn-zoom), and footer#widgetbar shift right.
+   2. Horizontal tabs on TOP (`html.tabs-h`) + COLLAPSED (`.t3p-collapsed`): shrinks to a
+      single unobtrusive 32×32 sidebar toggle button at top-left, giving main#panel 100% width.
+   3. Vertical tabs (`html.tabs-v`): sits cleanly beneath Tern's vertical tab list. */
+
+html.tabs-h:has(aside#sidebar > .plugin-mount[data-plugin="t3code"][data-ui="main"] .t3p-sidebar) {
+	--t3-sb-w: 272px;
+}
+
+/* Drag-to-resize sidebar widths (8px steps, 200px..480px) */
+html.tabs-h:has(.t3p-w-200) { --t3-sb-w: 200px; }
+html.tabs-h:has(.t3p-w-208) { --t3-sb-w: 208px; }
+html.tabs-h:has(.t3p-w-216) { --t3-sb-w: 216px; }
+html.tabs-h:has(.t3p-w-224) { --t3-sb-w: 224px; }
+html.tabs-h:has(.t3p-w-232) { --t3-sb-w: 232px; }
+html.tabs-h:has(.t3p-w-240) { --t3-sb-w: 240px; }
+html.tabs-h:has(.t3p-w-248) { --t3-sb-w: 248px; }
+html.tabs-h:has(.t3p-w-256) { --t3-sb-w: 256px; }
+html.tabs-h:has(.t3p-w-264) { --t3-sb-w: 264px; }
+html.tabs-h:has(.t3p-w-272) { --t3-sb-w: 272px; }
+html.tabs-h:has(.t3p-w-280) { --t3-sb-w: 280px; }
+html.tabs-h:has(.t3p-w-288) { --t3-sb-w: 288px; }
+html.tabs-h:has(.t3p-w-296) { --t3-sb-w: 296px; }
+html.tabs-h:has(.t3p-w-304) { --t3-sb-w: 304px; }
+html.tabs-h:has(.t3p-w-312) { --t3-sb-w: 312px; }
+html.tabs-h:has(.t3p-w-320) { --t3-sb-w: 320px; }
+html.tabs-h:has(.t3p-w-328) { --t3-sb-w: 328px; }
+html.tabs-h:has(.t3p-w-336) { --t3-sb-w: 336px; }
+html.tabs-h:has(.t3p-w-344) { --t3-sb-w: 344px; }
+html.tabs-h:has(.t3p-w-352) { --t3-sb-w: 352px; }
+html.tabs-h:has(.t3p-w-360) { --t3-sb-w: 360px; }
+html.tabs-h:has(.t3p-w-368) { --t3-sb-w: 368px; }
+html.tabs-h:has(.t3p-w-376) { --t3-sb-w: 376px; }
+html.tabs-h:has(.t3p-w-384) { --t3-sb-w: 384px; }
+html.tabs-h:has(.t3p-w-392) { --t3-sb-w: 392px; }
+html.tabs-h:has(.t3p-w-400) { --t3-sb-w: 400px; }
+html.tabs-h:has(.t3p-w-408) { --t3-sb-w: 408px; }
+html.tabs-h:has(.t3p-w-416) { --t3-sb-w: 416px; }
+html.tabs-h:has(.t3p-w-424) { --t3-sb-w: 424px; }
+html.tabs-h:has(.t3p-w-432) { --t3-sb-w: 432px; }
+html.tabs-h:has(.t3p-w-440) { --t3-sb-w: 440px; }
+html.tabs-h:has(.t3p-w-448) { --t3-sb-w: 448px; }
+html.tabs-h:has(.t3p-w-456) { --t3-sb-w: 456px; }
+html.tabs-h:has(.t3p-w-464) { --t3-sb-w: 464px; }
+html.tabs-h:has(.t3p-w-472) { --t3-sb-w: 472px; }
+html.tabs-h:has(.t3p-w-480) { --t3-sb-w: 480px; }
+
+html.tabs-h:has(aside#sidebar > .plugin-mount[data-plugin="t3code"][data-ui="main"] .t3p-sidebar) aside#sidebar {
+	display: flex !important;
+	flex-direction: column;
+	position: fixed;
+	left: 0;
+	top: 0;
+	bottom: 0;
+	width: var(--t3-sb-w, 272px);
+	padding: 0;
+	background: var(--bg-2);
+	border-right: 1px solid var(--l1);
+}
+
+html.tabs-h:has(aside#sidebar > .plugin-mount[data-plugin="t3code"][data-ui="main"]) aside#sidebar > :not(.plugin-mount[data-plugin="t3code"][data-ui="main"]) {
+	display: none !important;
+}
+
+html.tabs-h:has(aside#sidebar > .plugin-mount[data-plugin="t3code"][data-ui="main"] .t3p-sidebar) nav#tabbar {
+	left: var(--t3-sb-w, 272px) !important;
+}
+
+/* main#panel does not inherit --tn-zoom, while aside#sidebar and nav#tabbar do;
+   multiply by var(--tn-zoom, 1) so the Files pane and stage align pixel-perfectly
+   at every ui_font_size (e.g. 13px, 15px, 18px) and density (Compact / Islands). */
+html.tabs-h:has(aside#sidebar > .plugin-mount[data-plugin="t3code"][data-ui="main"] .t3p-sidebar) main#panel {
+	left: calc(var(--t3-sb-w, 272px) * var(--tn-zoom, 1)) !important;
+}
+
+html.tabs-h:has(aside#sidebar > .plugin-mount[data-plugin="t3code"][data-ui="main"] .t3p-sidebar) footer#widgetbar {
+	left: var(--t3-sb-w, 272px) !important;
+}
+
+/* Keep Tern's Files pane (`nav.ft`) flush inside main#panel without negative bleed under aside#sidebar */
+html.tabs-h:has(aside#sidebar > .plugin-mount[data-plugin="t3code"][data-ui="main"] .t3p-sidebar) main#panel > div.tn-stage > nav.ft.on {
+	margin-left: 3px;
+}
+
+/* Collapsed state in horizontal-tabs mode: compact top-left toggle button, full-width panes */
+html.tabs-h:has(aside#sidebar > .plugin-mount[data-plugin="t3code"][data-ui="main"] .t3p-collapsed) aside#sidebar {
+	display: flex !important;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	position: fixed;
+	left: 6px;
+	top: 4px;
+	bottom: auto;
+	width: 32px;
+	height: 32px;
+	padding: 0;
+	background: transparent;
+	border: none;
+	z-index: 20;
+}
+
+html.tabs-h:has(aside#sidebar > .plugin-mount[data-plugin="t3code"][data-ui="main"] .t3p-collapsed) nav#tabbar {
+	left: 36px !important;
+}
+
+html.tabs-h aside#sidebar > .plugin-mount[data-plugin="t3code"][data-ui="main"] {
+	flex: 1 1 0;
+	height: 100%;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+	border-top: none;
+}
+
+html.tabs-v aside#sidebar:has(> .plugin-mount[data-plugin="t3code"][data-ui="main"] .t3p-sidebar) > nav.tn-vt {
+	flex: 0 1 auto;
+	max-height: 28%;
+}
+
+html.tabs-v aside#sidebar > .plugin-mount[data-plugin="t3code"][data-ui="main"]:has(.t3p-sidebar) {
+	flex: 1 1 0;
+	min-height: 240px;
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+	border-top: 1px solid var(--l1);
+}
+
+html.tabs-v aside#sidebar > .plugin-mount[data-plugin="t3code"][data-ui="main"]:has(.t3p-collapsed) {
+	flex: none;
+	height: 36px;
+	border-top: 1px solid var(--l1);
+}
+
+html.tabs-v .t3p-resizer {
+	display: none;
+}
+
+aside#sidebar > .plugin-mount[data-plugin="t3code"][data-ui="main"] > .plugin-ui {
+	flex: 1 1 0;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+}
+
+/* Minimal T3 Code-style composer & unified chat column for omp.session surfaces
+   (uses only official Tern CSS tokens: --bg-3, --bg-4, --fill-*, --l1..--l4, --t1..--t4) */
+.sf-region[data-surface="omp.session"] {
+	--t3-col-w: min(100%, 880px);
+}
+
+.sf-main[data-surface="omp.session"] {
+	padding-left: 40px !important;
+	padding-right: 40px !important;
+}
+
+.sf-main[data-surface="omp.session"] > * {
+	width: 100% !important;
+	max-width: var(--t3-col-w) !important;
+	margin-left: auto !important;
+	margin-right: auto !important;
+	box-sizing: border-box;
+}
+
+.sf-dock[data-surface="omp.session"] {
+	padding-left: 40px !important;
+	padding-right: 40px !important;
+	padding-top: 6px !important;
+	padding-bottom: 8px !important;
+	background: var(--tv-bg, var(--bg-3)) !important;
+	backdrop-filter: none !important;
+}
+
+[data-surface="omp.session"] [data-role="omp.hud.activity"],
+[data-surface="omp.session"] [data-role="omp.queue"],
+[data-surface="omp.session"] [data-role="t3.agents.strip"],
+[data-surface="omp.session"] [data-role="t3.agents.strip-quiet"],
+[data-surface="omp.session"] [data-role="t3.composer.pending"],
+[data-surface="omp.session"] [data-role="omp.editor"],
+[data-surface="omp.session"] [data-role="t3.composer.foot"] {
+	width: 100% !important;
+	max-width: var(--t3-col-w) !important;
+	margin-left: auto !important;
+	margin-right: auto !important;
+	box-sizing: border-box;
+}
+
+[data-surface="omp.session"] [data-role="t3.composer.pending"] {
+	margin-bottom: 8px !important;
+}
+
+/* Minimal T3 Code-style single-line subagents strip above the composer */
+[data-surface="omp.session"] [data-role="t3.agents.strip"],
+[data-surface="omp.session"] [data-role="t3.agents.strip-quiet"] {
+	padding: 2px 4px !important;
+	min-height: 24px;
+	margin-bottom: 2px !important;
+	font-size: 12px;
+	color: var(--t2);
+}
+
+[data-surface="omp.session"] [data-role="t3.agents.lead"] {
+	min-width: 0;
+	max-width: 65%;
+	padding: 2px 6px;
+	border-radius: 6px;
+	cursor: pointer;
+	transition: background 110ms ease, color 110ms ease;
+}
+
+[data-surface="omp.session"] [data-role="t3.agents.lead"]:hover {
+	background: var(--fill-1);
+	color: var(--t1);
+}
+
+[data-surface="omp.session"] [data-role="t3.agents.title"] {
+	color: var(--t1);
+	font-size: 12px;
+	font-weight: 500;
+}
+
+[data-surface="omp.session"] [data-role="t3.agents.pill"] {
+	padding: 2px 7px;
+	border-radius: 6px;
+	cursor: pointer;
+	color: var(--t3);
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+	transition: background 110ms ease, color 110ms ease;
+}
+
+[data-surface="omp.session"] [data-role="t3.agents.pill"]:hover {
+	background: var(--fill-1);
+	color: var(--t1);
+}
+
+[data-surface="omp.session"] [data-role="t3.agents.pill"] .sf-icon,
+[data-surface="omp.session"] [data-role="t3.agents.pill"] svg {
+	width: 13px;
+	height: 13px;
+	opacity: 0.8;
+}
+
+/* Minimal T3 Code-style Subagents right-hand sheet rows */
+[data-role="t3.agents.list"] {
+	gap: 2px;
+}
+
+[data-role="t3.agents.row"],
+[data-role="t3.agents.row-open"] {
+	width: 100%;
+	box-sizing: border-box;
+	min-width: 0;
+	padding: 7px 9px;
+	border-radius: 8px;
+	cursor: pointer;
+	transition: background 110ms ease;
+}
+
+[data-role="t3.agents.row"]:hover {
+	background: var(--fill-1);
+}
+
+[data-role="t3.agents.row-open"] {
+	background: var(--fill-1);
+	box-shadow: inset 0 0 0 1px var(--l2);
+}
+
+[data-role="t3.agents.rtop"] {
+	width: 100%;
+	min-width: 0;
+}
+
+[data-role="t3.agents.rtitle"] {
+	flex: 1 1 0;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 13px;
+	font-weight: 500;
+	color: var(--t1);
+}
+
+[data-role="t3.agents.rtrailing"] {
+	flex: none;
+	font-size: 11.5px;
+	font-variant-numeric: tabular-nums;
+	color: var(--t3);
+}
+
+[data-role="t3.agents.rmeta"] {
+	width: 100%;
+	min-width: 0;
+	box-sizing: border-box;
+	padding-left: 18px;
+	font-size: 11.5px;
+	color: var(--t3);
+}
+
+[data-role="t3.agents.rprev"] {
+	flex: 1 1 0;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+[data-role="t3.agents.exp"] {
+	margin-top: 6px;
+	padding-top: 6px;
+	padding-left: 18px;
+	border-top: 1px solid var(--l1);
+}
+
+[data-surface="omp.session"] [data-role="omp.editor"] {
+	background: var(--bg-4) !important;
+	border: 1px solid var(--l3) !important;
+	border-radius: 16px !important;
+	box-shadow: 0 1px 2px color-mix(in srgb, var(--t1) 5%, transparent) !important;
+	padding: 0 !important;
+	margin-top: 4px !important;
+	margin-bottom: 0 !important;
+	gap: 0 !important;
+	transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+[data-surface="omp.session"] [data-role="omp.editor"]:focus-within {
+	border-color: var(--l4) !important;
+	box-shadow: 0 2px 6px color-mix(in srgb, var(--t1) 7%, transparent) !important;
+}
+
+[data-surface="omp.session"] [data-role="omp.composer.line"] {
+	margin: 0 !important;
+	padding: 12px 16px 4px 16px !important;
+	min-height: 36px !important;
+}
+
+/* Permanently suppress Tern's auto-injected composer decos (git chips + unfocused .sf-caption
+   title overlay) so losing pane focus never superimposes the pane title onto the + button. */
+[data-surface="omp.session"] [data-role="omp.composer.line"] > .sf-deco,
+[data-surface="omp.session"] [data-role="omp.composer.bar"] > .sf-deco,
+[data-surface="omp.session"] .sf-caption {
+	display: none !important;
+}
+
+[data-surface="omp.session"].sf-folded [data-role="omp.composer.line"],
+[data-surface="omp.session"].sf-folded [data-role="omp.editor"] .sf-editor {
+	opacity: 1 !important;
+	visibility: visible !important;
+}
+
+[data-surface="omp.session"].sf-folded [data-role="omp.editor"] .sf-ed-ph {
+	opacity: 0.55 !important;
+	visibility: visible !important;
+}
+
+[data-surface="omp.session"] [data-role="omp.composer.bar"] {
+	margin: 0 !important;
+	padding: 4px 10px 8px 10px !important;
+	min-height: 36px !important;
+}
+
+[data-surface="omp.session"] [data-role="t3.composer.attachments"] {
+	padding: 10px 14px 0 14px;
+}
+
+[data-surface="omp.session"] [data-role="t3.composer.exit_bar"] {
+	padding: 6px 12px 4px 10px;
+	border-bottom: 1px solid var(--l1);
+	font-size: 12px;
+}
+
+[data-surface="omp.session"] [data-role="t3.composer.attach"] {
+	width: 28px !important;
+	height: 28px !important;
+	min-width: 28px !important;
+	padding: 0 !important;
+	border-radius: 8px !important;
+	color: var(--t2);
+}
+
+[data-surface="omp.session"] [data-role="t3.composer.attach"]:hover {
+	background: var(--fill-2) !important;
+	color: var(--t1);
+}
+
+[data-surface="omp.session"] [data-role="t3.composer.right"] {
+	flex: none;
+	gap: 4px;
+}
+
+[data-surface="omp.session"] [data-role="t3.composer.trigger"] {
+	height: 28px;
+	padding: 0 9px;
+	border-radius: 8px;
+	background: transparent;
+	border: none;
+	cursor: pointer;
+	color: var(--t1);
+	font-size: 13px;
+	gap: 5px;
+	transition: background 110ms ease, color 110ms ease;
+}
+
+[data-surface="omp.session"] [data-role="t3.composer.trigger"]:hover {
+	background: var(--fill-2);
+}
+
+[data-surface="omp.session"] [data-role="t3.composer.trigger"] .sf-icon,
+[data-surface="omp.session"] [data-role="t3.composer.trigger"] svg {
+	width: 14px;
+	height: 14px;
+	color: var(--t2);
+}
+
+[data-surface="omp.session"] [data-role="t3.composer.model_lbl"] {
+	font-weight: 500;
+	color: var(--t1);
+}
+
+[data-surface="omp.session"] [data-role="t3.composer.effort_lbl"] {
+	color: var(--t3);
+	font-weight: 400;
+}
+
+[data-surface="omp.session"] [data-role="t3.composer.send"] {
+	flex: none;
+	margin-left: 2px;
+}
+
+[data-surface="omp.session"] [data-role="t3.composer.send"] button {
+	width: 28px !important;
+	height: 28px !important;
+	min-width: 28px !important;
+	padding: 0 !important;
+	border-radius: 999px !important;
+	border: none !important;
+}
+
+[data-surface="omp.session"] [data-role="t3.composer.send"] button:disabled,
+[data-surface="omp.session"] [data-role="t3.composer.send"] button[aria-disabled="true"] {
+	background: var(--fill-2) !important;
+	color: var(--t3) !important;
+	opacity: 1 !important;
+}
+
+[data-surface="omp.session"] [data-role="omp.hud.activity"] {
+	padding: 0 4px 2px 4px;
+	min-height: 22px;
+	font-size: 12px;
+}
+
+[data-surface="omp.session"] [data-role="t3.waiting"] {
+	min-width: 0;
+	flex: 1 1 0;
+	gap: 6px !important;
+	font-size: 12px;
+	color: var(--t3);
+}
+
+[data-surface="omp.session"] [data-role="t3.waiting"] > .sf-text {
+	min-width: 56px;
+	flex: 0 1 auto;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+[data-surface="omp.session"] [data-role="t3.waiting"] > .sf-elapsed {
+	flex: none;
+	white-space: nowrap;
+	margin-left: 2px;
+}
+
+[data-surface="omp.session"] [data-role="t3.agents.pill"] {
+	flex: none;
+	white-space: nowrap;
+}
+
+[data-surface="omp.session"] [data-role="t3.agents.pill"] .sf-text {
+	white-space: nowrap;
+}
+
+[data-surface="omp.session"] [data-role="t3.waiting"] .sf-icon,
+[data-surface="omp.session"] [data-role="t3.waiting"] svg {
+	width: 13px;
+	height: 13px;
+	opacity: 0.72;
+}
+
+[data-surface="omp.session"] [data-role="t3.waiting"] button {
+	height: 20px !important;
+	min-height: 20px !important;
+	padding: 0 6px !important;
+	font-size: 11.5px !important;
+	color: var(--t2);
+}
+
+[data-surface="omp.session"] [data-role="t3.waiting.details"] {
+	padding: 8px 10px;
+	border-radius: 9px;
+	background: var(--bg-3);
+	border: 1px solid var(--l1);
+}
+
+/* Footer strip (<status transparent>) aligned directly beneath the centered omp.editor card */
+[data-surface="omp.session"] [data-role="t3.composer.foot"] {
+	margin-top: 6px !important;
+	margin-bottom: 2px !important;
+	padding: 0 4px !important;
+	min-height: 22px;
+	border: none !important;
+	background: transparent !important;
+	color: var(--t3);
+	font-size: 11.5px;
+}
+
+[data-surface="omp.session"] [data-role="t3.composer.foot"] .sf-seg {
+	padding: 2px 5px;
+	border-radius: 6px;
+	color: var(--t3);
+	font-size: 11.5px;
+	font-variant-numeric: tabular-nums;
+	transition: color 110ms ease, background 110ms ease;
+}
+
+[data-surface="omp.session"] [data-role="t3.composer.foot"] .sf-seg[data-act]:hover {
+	color: var(--t1);
+	background: var(--fill-1);
+}
+
+[data-surface="omp.session"] [data-role="t3.composer.foot"] .sf-seg .sf-icon,
+[data-surface="omp.session"] [data-role="t3.composer.foot"] .sf-seg svg {
+	width: 12px;
+	height: 12px;
+	opacity: 0.78;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	[data-surface="omp.session"] [data-role="t3.composer.model"],
+	[data-surface="omp.session"] [data-role="t3.composer.effort"],
+	[data-surface="omp.session"] [data-role="t3.composer.foot_btn"] {
+		transition: none;
+	}
+}

@@ -1,0 +1,469 @@
+import { join } from "node:path";
+import type { JSX } from "@stencil-hq/tern";
+import type {
+  CheckpointId,
+  CheckpointScopeId,
+  OrchestrationProjectShell,
+  OrchestrationV2ThreadProjection,
+  ProjectId,
+  ProviderInteractionMode,
+  RuntimeMode,
+  ThreadId,
+} from "../../t3/contracts.ts";
+import type { MentionCandidate } from "../composer/mentions.ts";
+import {
+  renderOmpWorkTapeOverlay,
+  renderSubagentsSheet,
+  type ResolvedEffortControl,
+  type ResolvedExtraModelOption,
+  type ResolvedFastModeControl,
+} from "../composer/ompDock.tsx";
+import { renderDiffOverlaySheet } from "../overlays/diffSheet.tsx";
+import {
+  renderAttachFilePicker,
+  renderBranchAndPrSheet,
+  renderMentionPopup,
+  renderProjectPicker,
+  renderRemoteFileSheet,
+  renderRuntimeModePicker,
+  renderThreadPicker,
+  renderUnifiedModelOverlay,
+} from "../overlays/modals.tsx";
+import { renderThreadPrefs } from "../overlays/prefsModal.tsx";
+import { openPathInTern, openRemoteFileViaSsh } from "../tern/ternBlocks.ts";
+import { writeOsc52Copy } from "./assets.ts";
+import type { RenderThreadSurfaceInput } from "./render.tsx";
+
+export interface ThreadOverlayDerived {
+  readonly projects: readonly OrchestrationProjectShell[];
+  readonly projectsById: ReadonlyMap<ProjectId, string>;
+  readonly childShellsById: ReadonlyMap<ThreadId, { readonly title: string }>;
+  readonly projection: OrchestrationV2ThreadProjection | null;
+  readonly draftProject: OrchestrationProjectShell | undefined;
+  readonly threadTitle: string;
+  readonly modelLabel: string;
+  readonly branchLabel: string | undefined;
+  readonly runtimeMode: RuntimeMode;
+  readonly interactionMode: ProviderInteractionMode;
+  readonly isSettled: boolean;
+  readonly isPinned: boolean;
+  readonly currentCwd: string | null;
+  readonly effortControl: ResolvedEffortControl | null;
+  readonly fastModeControl: ResolvedFastModeControl | null;
+  readonly extraModelOptions: readonly ResolvedExtraModelOption[];
+  readonly supportedRuntimeModes: readonly RuntimeMode[];
+  readonly supportsPlanMode: boolean;
+  readonly mentionCandidates: readonly MentionCandidate[];
+}
+
+export function renderThreadOverlayLayer(
+  ctx: RenderThreadSurfaceInput,
+  d: ThreadOverlayDerived,
+): JSX.Element | undefined {
+  const { client, state, assets, workspaceSheets, search, actions, isRemoteEnv, remoteSshHost } =
+    ctx;
+  const { activeModal, activeThreadId, ui } = state;
+  const onClose = () => ctx.setModal("none");
+  const setError = (err: unknown) => {
+    state.lastError = err instanceof Error ? err.message : String(err);
+  };
+  const wrap = (node: JSX.Element | null | undefined) =>
+    node ? <col key="layer_root">{node}</col> : undefined;
+
+  switch (activeModal) {
+    case "threads":
+      return wrap(
+        renderThreadPicker({
+          environmentLabel: client.descriptor.label,
+          allThreads: search.getMergedShellThreads(),
+          projectsById: d.projectsById,
+          query: search.threadPickerQuery,
+          tab: search.threadPickerTab,
+          selectedId: search.threadPickerSelectedId,
+          activeThreadId,
+          loading: state.shellSnapshot === null,
+          serverMatches: search.getServerSearchMatches(),
+          serverThreads: search.getServerSearchThreads(),
+          searchingServer: search.isServerSearchLoading(),
+          hasMoreSettled: search.hasMoreOlderSettled(),
+          loadingMoreSettled: search.isOlderSettledLoading(),
+          onLoadOlderSettled: () => void search.loadOlderSettledThreads(),
+          onSelect: (id) => {
+            search.threadPickerSelectedId = id;
+            ctx.render();
+          },
+          onActivate: (id) => void ctx.selectThread(id),
+          onTab: (tab) => {
+            search.threadPickerTab = tab;
+            ctx.render();
+          },
+          onClear: () => {
+            search.threadPickerQuery = "";
+            search.scheduleServerThreadSearch("");
+          },
+          onNewThread: ctx.openNewThreadDialog,
+          onClose,
+        }),
+      );
+
+    case "projects":
+      return wrap(
+        renderProjectPicker({
+          projects: d.projects,
+          currentProjectId: d.draftProject?.id ?? null,
+          query: ui.projectPickerQuery,
+          selectedId: ui.projectPickerSelectedId,
+          onSelect: (id) => {
+            ui.projectPickerSelectedId = id;
+            ctx.render();
+          },
+          onPick: ctx.pickDraftProject,
+          onClear: () => {
+            ui.projectPickerQuery = "";
+            ctx.render();
+          },
+          onClose,
+        }),
+      );
+
+    case "models":
+      return wrap(
+        renderUnifiedModelOverlay({
+          models: state.availableModels,
+          currentModelId: ctx.getCurrentModelId(),
+          query: ui.modelPickerQuery,
+          scope: ui.modelPickerScope,
+          selectedModelId: ui.modelPickerSelectedId,
+          effortControl: d.effortControl,
+          selectedEffortId: ui.effortPickerSelectedId,
+          fastModeControl: d.fastModeControl,
+          extraOptions: d.extraModelOptions,
+          supportedRuntimeModes: d.supportedRuntimeModes,
+          supportsPlanMode: d.supportsPlanMode,
+          runtimeMode: d.runtimeMode,
+          interactionMode: d.interactionMode,
+          onScope: (scope) => {
+            ui.modelPickerScope = scope;
+            ctx.render();
+          },
+          onSelectModel: (id) => {
+            ui.modelPickerSelectedId = id;
+            ctx.render();
+          },
+          onPickModel: (choice) => void actions.pickModelChoice(choice, false),
+          onPickEffort: (id) => void actions.pickEffortChoice(id, false),
+          onToggleFast: () => void actions.toggleFastMode(),
+          onChangeExtraOption: (optId, val) => void actions.changeExtraModelOption(optId, val),
+          onPickRuntimeMode: (mode) => void actions.pickRuntimeMode(mode),
+          onTogglePlan: () => void actions.togglePlanMode(),
+          onClearQuery: () => {
+            ui.modelPickerQuery = "";
+            ctx.render();
+          },
+          onClose,
+        }),
+      );
+
+    case "runtime":
+      return wrap(
+        renderRuntimeModePicker({
+          currentMode: d.runtimeMode,
+          selectedId: ui.runtimePickerSelected,
+          supportedModes: d.supportedRuntimeModes,
+          onSelect: (mode) => {
+            ui.runtimePickerSelected = mode;
+            ctx.render();
+          },
+          onPick: (mode) => void actions.pickRuntimeMode(mode),
+          onClose,
+        }),
+      );
+
+    case "diffs": {
+      const { diffState } = workspaceSheets;
+      return wrap(
+        renderDiffOverlaySheet({
+          state: diffState,
+          projection: d.projection,
+          title: d.threadTitle,
+          callbacks: {
+            onSelectTab: (tab) => void workspaceSheets.loadDiffs(tab),
+            onRefresh: () => void workspaceSheets.loadDiffs(diffState.tab),
+            onSelectFile: (path) => {
+              diffState.selectedFile = path;
+              ctx.render();
+            },
+            onRequestRevert: (cpId) => {
+              diffState.confirmRevertId = cpId;
+              ctx.render();
+            },
+            onConfirmRevert: (scopeId: CheckpointScopeId, checkpointId: CheckpointId) => {
+              if (!activeThreadId) return;
+              void client
+                .revertCheckpoint(activeThreadId, scopeId, checkpointId, true)
+                .then(() => {
+                  diffState.confirmRevertId = null;
+                  ctx.notify("Reverted to checkpoint");
+                  void workspaceSheets.loadDiffs(diffState.tab);
+                })
+                .catch((err) => {
+                  diffState.error = err instanceof Error ? err.message : String(err);
+                  diffState.confirmRevertId = null;
+                  ctx.render();
+                });
+            },
+            onOpenInEditor: ctx.openDiffFileInEditor,
+            onAskAboutFile: ctx.askAboutDiffFile,
+            onClose,
+          },
+        }),
+      );
+    }
+
+    case "prefs": {
+      const runPref = (work: Promise<unknown>, okMsg: string) => {
+        void work
+          .then(() => {
+            onClose();
+            ctx.notify(okMsg);
+          })
+          .catch((err) => {
+            setError(err);
+            onClose();
+          });
+      };
+      return wrap(
+        renderThreadPrefs({
+          environmentLabel: client.descriptor.label,
+          serverUrl: client.endpoint.httpBaseUrl,
+          viaMux: client.viaMux,
+          modelLabel: d.modelLabel,
+          runtimeMode: d.runtimeMode,
+          interactionMode: d.interactionMode,
+          isSettled: d.isSettled,
+          isPinned: d.isPinned,
+          hasWorktree: d.currentCwd !== null,
+          page: ui.prefsPage,
+          onPage: (page) => {
+            ui.prefsPage = page;
+            ctx.render();
+          },
+          callbacks: {
+            onChangeRuntimeMode: (mode) => void actions.pickRuntimeMode(mode),
+            onTogglePlanMode: (enabled) => {
+              if (!activeThreadId) return;
+              void client
+                .setInteractionMode(activeThreadId, enabled ? "plan" : "default")
+                .then(() => ctx.notify(`Mode: ${enabled ? "plan" : "default"}`));
+            },
+            onOpenModelPicker: ctx.openModelPicker,
+            onToggleSettle: () => void actions.toggleSettleThread(),
+            onTogglePin: () => void actions.togglePinThread(),
+            onForkThread: () => {
+              onClose();
+              void actions.forkCurrentThread();
+            },
+            onMarkUnread: () => {
+              if (!activeThreadId) return;
+              state.manuallyMarkedUnread = true;
+              runPref(client.markThreadUnread(activeThreadId), "Marked unread");
+            },
+            onSnooze1h: () => {
+              if (!activeThreadId) return;
+              runPref(
+                client.snoozeThread(
+                  activeThreadId,
+                  new Date(Date.now() + 60 * 60_000).toISOString(),
+                ),
+                "Snoozed 1 hour",
+              );
+            },
+            onArchive: () => {
+              if (!activeThreadId) return;
+              runPref(client.archiveThread(activeThreadId), "Archived thread");
+            },
+            onNewThread: ctx.openNewThreadDialog,
+            onOpenShell: () => {
+              if (d.currentCwd) {
+                onClose();
+                ctx.openThreadShell(d.currentCwd);
+              }
+            },
+            onClose,
+          },
+        }),
+      );
+    }
+
+    case "agents":
+      return wrap(
+        renderSubagentsSheet({
+          projection: d.projection,
+          childShellsById: d.childShellsById,
+          filter: ui.agentsFilter,
+          expandedId: ui.agentsExpandedId,
+          onFilter: (tab) => {
+            ui.agentsFilter = tab;
+            ctx.render();
+          },
+          onToggleExpand: (id) => {
+            ui.agentsExpandedId = ui.agentsExpandedId === id ? null : id;
+            ctx.render();
+          },
+          onOpenChildThread: (childId) => void ctx.selectThread(childId),
+          onStopChildThread: (childId) => {
+            void client
+              .stopThread(childId)
+              .then(() => ctx.notify("Stopped subagent"))
+              .catch((err) => {
+                setError(err);
+                ctx.render();
+              });
+          },
+          onOpenTimeline: () => ctx.setModal("tape"),
+          onClose,
+        }),
+      );
+
+    case "tape":
+      return wrap(
+        renderOmpWorkTapeOverlay({
+          projection: d.projection,
+          onOpenChildThread: (childId) => void ctx.selectThread(childId),
+          onClose,
+        }),
+      );
+
+    case "attach-file":
+      return wrap(
+        renderAttachFilePicker({
+          cwd: d.currentCwd ?? process.cwd(),
+          entries: workspaceSheets.getAttachPickerEntries(),
+          query: workspaceSheets.attachPickerQuery,
+          selectedPath: workspaceSheets.attachPickerSelectedPath,
+          loading: workspaceSheets.isAttachPickerLoading(),
+          onSelect: (relPath) => {
+            workspaceSheets.attachPickerSelectedPath = relPath;
+            ctx.render();
+          },
+          onPick: (relPath) => {
+            onClose();
+            void assets.attachLocalFilePaths([join(d.currentCwd ?? process.cwd(), relPath)]);
+          },
+          onClear: () => {
+            workspaceSheets.attachPickerQuery = "";
+            workspaceSheets.refreshAttachFilePicker();
+          },
+          onClose,
+        }),
+      );
+
+    case "file-view":
+      return wrap(
+        renderRemoteFileSheet({
+          filePath: workspaceSheets.getFileViewPath(),
+          line: workspaceSheets.getFileViewLine(),
+          hostLabel: client.descriptor.label,
+          isRemote: isRemoteEnv,
+          sshHost: remoteSshHost,
+          loading: workspaceSheets.isFileViewLoading(),
+          error: workspaceSheets.getFileViewError(),
+          file: workspaceSheets.getFileViewResult(),
+          onOpenExternal:
+            !isRemoteEnv || remoteSshHost
+              ? () => {
+                  const viewPath = workspaceSheets.getFileViewPath();
+                  const viewLine = workspaceSheets.getFileViewLine();
+                  if (!isRemoteEnv) {
+                    openPathInTern(viewPath, { cwd: d.currentCwd, line: viewLine });
+                    onClose();
+                  } else if (remoteSshHost) {
+                    openRemoteFileViaSsh(remoteSshHost, viewPath, {
+                      cwd: d.currentCwd,
+                      line: viewLine,
+                      placement: "beside",
+                    });
+                    onClose();
+                    ctx.notify(`Opened ${viewPath} on ${remoteSshHost} via SSH`);
+                  }
+                }
+              : undefined,
+          onCopyPath: () => {
+            const viewPath = workspaceSheets.getFileViewPath();
+            writeOsc52Copy(d.currentCwd ? `${d.currentCwd}/${viewPath}` : viewPath);
+            ctx.notify("Copied file path");
+          },
+          onCopyContents: () => {
+            const result = workspaceSheets.getFileViewResult();
+            if (result) {
+              writeOsc52Copy(result.contents);
+              ctx.notify("Copied file contents");
+            }
+          },
+          onClose,
+        }),
+      );
+
+    case "branch":
+      return wrap(
+        renderBranchAndPrSheet({
+          tab: workspaceSheets.branchSheetTab,
+          currentBranch: d.branchLabel,
+          cwd: d.currentCwd ?? "",
+          query: workspaceSheets.branchQuery,
+          refs: workspaceSheets.getBranchRefs(),
+          selectedRef: workspaceSheets.branchSelectedRef,
+          loading: workspaceSheets.isBranchLoading(),
+          switching: workspaceSheets.isBranchSwitching(),
+          prReference: workspaceSheets.prReference,
+          prMode: workspaceSheets.prMode,
+          prPreparing: workspaceSheets.isPrPreparing(),
+          error: workspaceSheets.getBranchError(),
+          onTab: (tab) => {
+            workspaceSheets.branchSheetTab = tab;
+            workspaceSheets.clearBranchError();
+            ctx.render();
+            if (tab === "branches" && workspaceSheets.getBranchRefs().length === 0) {
+              workspaceSheets.refreshBranchRefs(workspaceSheets.branchQuery);
+            }
+          },
+          onSelectRef: (name) => {
+            workspaceSheets.branchSelectedRef = name;
+            ctx.render();
+          },
+          onSwitchRef: (name) => void workspaceSheets.switchToBranch(name),
+          onClearQuery: () => {
+            workspaceSheets.branchQuery = "";
+            workspaceSheets.refreshBranchRefs("");
+          },
+          onTogglePrMode: (mode) => {
+            workspaceSheets.prMode = mode;
+            ctx.render();
+          },
+          onPreparePr: () => void workspaceSheets.launchPrThread(),
+          onOpenDiffs: () => workspaceSheets.openDiffSheet(),
+          onClose,
+        }),
+      );
+
+    case "none": {
+      const activeMention = search.getActiveMention();
+      if (activeMention && d.mentionCandidates.length > 0) {
+        return wrap(
+          renderMentionPopup({
+            anchorEditorId: ctx.editorNodeId,
+            trigger: activeMention.trigger,
+            query: activeMention.query,
+            candidates: d.mentionCandidates,
+            selectedIndex: search.mentionSelectedIdx,
+            onPick: (candidate) => search.pickMentionCandidate(candidate),
+          }),
+        );
+      }
+      return undefined;
+    }
+
+    default:
+      return undefined;
+  }
+}

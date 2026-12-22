@@ -1,0 +1,12 @@
+schema = 1
+id = "t3code"
+name = "T3 Code"
+version = "0.4.0"
+description = "Native Tern companion for T3 Code: resizable left sidebar, live footer widgets & status segments, multi-host inbox, worktree shell handoff, and Tern surface bridges."
+icon = "sparkle"
+window = "window.luau"
+styles = ["chrome.css"]
+
+[ui.main]
+entry = "inbox_panel.luau"
+styles = ["inbox_panel.css"]

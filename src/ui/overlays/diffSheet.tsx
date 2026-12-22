@@ -1,0 +1,313 @@
+import type { JSX } from "@stencil-hq/tern";
+import type {
+  CheckpointId,
+  CheckpointScopeId,
+  OrchestrationV2Checkpoint,
+  OrchestrationV2ThreadProjection,
+  ReviewDiffPreviewSource,
+} from "../../t3/contracts.ts";
+
+import { withTspProps } from "../tern/tspProps.ts";
+
+export type DiffSourceTab = "working-tree" | "branch-range" | "thread" | "checkpoints";
+
+export interface ParsedDiffFile {
+  readonly path: string;
+  readonly patch: string;
+  readonly additions: number;
+  readonly deletions: number;
+}
+
+export interface DiffPanelState {
+  tab: DiffSourceTab;
+  loading: boolean;
+  error: string | null;
+  rawDiff: string;
+  files: ParsedDiffFile[];
+  selectedFile: string | null;
+  confirmRevertId: CheckpointId | null;
+}
+
+export function createDiffPanelState(): DiffPanelState {
+  return {
+    tab: "checkpoints",
+    loading: false,
+    error: null,
+    rawDiff: "",
+    files: [],
+    selectedFile: null,
+    confirmRevertId: null,
+  };
+}
+
+export function splitUnifiedDiff(rawDiff: string): ParsedDiffFile[] {
+  const trimmed = rawDiff.trim();
+  if (trimmed.length === 0) return [];
+  const chunks = trimmed.split(/(?=^diff --git )/m).filter((part) => part.trim().length > 0);
+  if (chunks.length === 0) {
+    return [{ path: "changes.diff", patch: trimmed, additions: 0, deletions: 0 }];
+  }
+
+  return chunks.map((chunk, idx) => {
+    const header = /^diff --git a\/(.+?) b\/(.+)$/m.exec(chunk);
+    const path = header?.[2] ?? header?.[1] ?? `file-${idx + 1}`;
+    let additions = 0;
+    let deletions = 0;
+    for (const line of chunk.split("\n")) {
+      if (line.startsWith("+") && !line.startsWith("+++")) additions += 1;
+      else if (line.startsWith("-") && !line.startsWith("---")) deletions += 1;
+    }
+    return { path, patch: chunk, additions, deletions };
+  });
+}
+
+export function extractDiffFromPreviewSources(
+  sources: readonly ReviewDiffPreviewSource[],
+  kind: "working-tree" | "branch-range",
+): string {
+  const preferred = sources.find((s) => s.kind === kind) ?? sources[0];
+  return preferred?.diff ?? "";
+}
+
+export interface DiffPanelCallbacks {
+  readonly onSelectTab: (tab: DiffSourceTab) => void;
+  readonly onRefresh: () => void;
+  readonly onSelectFile: (path: string) => void;
+  readonly onRequestRevert: (checkpointId: CheckpointId | null) => void;
+  readonly onConfirmRevert: (scopeId: CheckpointScopeId, checkpointId: CheckpointId) => void;
+  readonly onOpenInEditor?: (path: string) => void;
+  readonly onAskAboutFile?: (path: string) => void;
+  readonly onClose?: () => void;
+}
+
+export function renderDiffPanelBody(input: {
+  readonly state: DiffPanelState;
+  readonly projection: OrchestrationV2ThreadProjection | null;
+  readonly callbacks: DiffPanelCallbacks;
+}): JSX.Element {
+  const { state, projection, callbacks } = input;
+  const checkpoints: readonly OrchestrationV2Checkpoint[] = projection?.checkpoints ?? [];
+  const selectedFile =
+    state.files.find((f) => f.path === state.selectedFile) ?? state.files[0] ?? null;
+
+  return (
+    <col key="diff_body" gap="sm">
+      <row key="diff_tabs_row" gap="sm" align="center">
+        <tabs
+          key="diff_tabs"
+          variant="segmented"
+          active={state.tab === "checkpoints" || state.tab === "thread" ? state.tab : "checkpoints"}
+          items={[
+            { id: "checkpoints", label: `Checkpoints (${checkpoints.length})` },
+            { id: "thread", label: "Thread diff" },
+          ]}
+          onSelect={(ev) => {
+            if (ev.item === "thread" || ev.item === "checkpoints") {
+              callbacks.onSelectTab(ev.item);
+            }
+          }}
+        />
+        <spacer key="sp" grow={1} />
+        <button key="ref" size="sm" variant="quiet" onClick={() => callbacks.onRefresh()}>
+          Refresh
+        </button>
+      </row>
+      <text key="tern_git_hint" tone="muted">
+        For working-tree & branch diffs, click Tern's branch pill in the composer or press
+        Ctrl+Alt+Shift+G.
+      </text>
+
+      {state.error ? (
+        <card key="diff_err" head="Diff error" tone="error">
+          <text key="msg">{state.error}</text>
+        </card>
+      ) : null}
+
+      {state.tab === "checkpoints" ? (
+        checkpoints.length === 0 ? (
+          <empty
+            key="cp_empty"
+            title="No checkpoints yet"
+            text="T3 Code records a hidden Git snapshot at the end of each completed turn."
+          />
+        ) : (
+          <col key="cp_list" gap="xs">
+            {[...checkpoints].reverse().map((cp) => {
+              const confirming = state.confirmRevertId === cp.id;
+              const fileCount = cp.files.length;
+              const statusTone =
+                cp.status === "ready" ? "ok" : cp.status === "error" ? "error" : "muted";
+              return (
+                <card
+                  key={`cp_${cp.id}`}
+                  head={`Turn ${cp.appRunOrdinal ?? cp.ordinalWithinScope} · ${fileCount} file${fileCount === 1 ? "" : "s"}`}
+                  tone={confirming ? "warn" : "neutral"}
+                >
+                  <row key="row" gap="sm" align="center">
+                    <badge key="st" tone={statusTone}>
+                      {cp.status}
+                    </badge>
+                    <text key="ref" tone="muted">
+                      {cp.ref.slice(0, 24)}
+                    </text>
+                    <spacer key="sp" />
+                    {confirming ? (
+                      <buttons key="confirm_btns">
+                        <button
+                          key="do_rev"
+                          size="sm"
+                          variant="danger"
+                          onClick={() => callbacks.onConfirmRevert(cp.scopeId, cp.id)}
+                        >
+                          Revert files & chat
+                        </button>
+                        <button
+                          key="cancel_rev"
+                          size="sm"
+                          variant="quiet"
+                          onClick={() => callbacks.onRequestRevert(null)}
+                        >
+                          Cancel
+                        </button>
+                      </buttons>
+                    ) : (
+                      <button
+                        key="ask_rev"
+                        size="sm"
+                        variant="default"
+                        disabled={
+                          cp.status !== "ready" ? "Checkpoint snapshot is not ready" : undefined
+                        }
+                        onClick={() => callbacks.onRequestRevert(cp.id)}
+                      >
+                        Revert…
+                      </button>
+                    )}
+                  </row>
+                </card>
+              );
+            })}
+          </col>
+        )
+      ) : state.loading ? (
+        <skeleton key="diff_loading" shape="rows" rows={6} />
+      ) : state.files.length === 0 ? (
+        <empty
+          key="diff_empty"
+          title="No changes"
+          text={`No diff output for ${state.tab === "working-tree" ? "uncommitted working tree" : state.tab === "branch-range" ? "branch comparison" : "this thread"}.`}
+        />
+      ) : (
+        <col key="diff_files_wrap" gap="sm">
+          <table
+            key="file_tbl"
+            selectable
+            selected={selectedFile?.path}
+            cols={[
+              { id: "path", head: "File", mono: true, grow: 1 },
+              { id: "add", head: "+", align: "end", mono: true },
+              { id: "del", head: "−", align: "end", mono: true },
+            ]}
+            rows={state.files.slice(0, 40).map((f) => ({
+              id: f.path,
+              cells: {
+                path: f.path,
+                add: f.additions > 0 ? { text: `+${f.additions}`, tone: "ok" } : "0",
+                del: f.deletions > 0 ? { text: `−${f.deletions}`, tone: "error" } : "0",
+              },
+            }))}
+            onSelect={(ev) => callbacks.onSelectFile(ev.item)}
+            onActivate={(ev) => {
+              callbacks.onSelectFile(ev.item);
+              callbacks.onOpenInEditor?.(ev.item);
+            }}
+          />
+          {selectedFile ? (
+            <card
+              key="active_diff"
+              head={selectedFile.path}
+              end={
+                callbacks.onOpenInEditor || callbacks.onAskAboutFile ? (
+                  <buttons key="diff_acts" size="sm">
+                    {callbacks.onAskAboutFile ? (
+                      <button
+                        key="ask_ed"
+                        size="sm"
+                        variant="quiet"
+                        icon="message"
+                        title="Ask thread about this file (a)"
+                        onClick={() => callbacks.onAskAboutFile?.(selectedFile.path)}
+                      >
+                        Ask agent
+                      </button>
+                    ) : null}
+                    {callbacks.onOpenInEditor ? (
+                      <button
+                        key="open_ed"
+                        size="sm"
+                        variant="quiet"
+                        title="Open in Tern editor (o)"
+                        onClick={() => callbacks.onOpenInEditor?.(selectedFile.path)}
+                      >
+                        Open in Tern
+                      </button>
+                    ) : null}
+                  </buttons>
+                ) : undefined
+              }
+            >
+              <diff
+                key={`d_${selectedFile.path}`}
+                path={selectedFile.path}
+                mode="unified"
+                text={selectedFile.patch.slice(0, 12_000)}
+              />
+            </card>
+          ) : null}
+        </col>
+      )}
+    </col>
+  );
+}
+
+export function renderDiffOverlaySheet(input: {
+  readonly state: DiffPanelState;
+  readonly projection: OrchestrationV2ThreadProjection | null;
+  readonly title: string;
+  readonly callbacks: DiffPanelCallbacks;
+}): JSX.Element {
+  return withTspProps(
+    <overlay
+      key="diff_sheet"
+      side="right"
+      variant="edge"
+      size={0.58}
+      modal
+      head="Diffs & Checkpoints"
+      meta={input.title}
+      end={
+        input.callbacks.onClose ? (
+          <button
+            key="close_diff"
+            size="sm"
+            variant="quiet"
+            keys={["esc"]}
+            onClick={() => input.callbacks.onClose?.()}
+          >
+            Close
+          </button>
+        ) : undefined
+      }
+      onAction={{
+        close: () => input.callbacks.onClose?.(),
+      }}
+    >
+      {renderDiffPanelBody({
+        state: input.state,
+        projection: input.projection,
+        callbacks: input.callbacks,
+      })}
+    </overlay>,
+    { lightDismiss: true },
+  );
+}

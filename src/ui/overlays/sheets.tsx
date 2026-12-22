@@ -1,0 +1,340 @@
+/** @jsxImportSource @stencil-hq/tern */
+import type { JSX } from "@stencil-hq/tern";
+import type { ProjectReadFileResult, VcsRef } from "../../t3/contracts.ts";
+import { withTspProps } from "../tern/tspProps.ts";
+
+export function renderRemoteFileSheet(input: {
+  readonly filePath: string;
+  readonly line?: number;
+  readonly hostLabel: string;
+  readonly isRemote: boolean;
+  readonly sshHost?: string;
+  readonly loading: boolean;
+  readonly error: string | null;
+  readonly file: ProjectReadFileResult | null;
+  readonly onOpenExternal?: () => void;
+  readonly onCopyPath: () => void;
+  readonly onCopyContents: () => void;
+  readonly onClose: () => void;
+}): JSX.Element {
+  const displayPath = input.file?.relativePath ?? input.filePath;
+  const isMarkdown = /\.(md|markdown|mdx)$/i.test(displayPath);
+  const sizeLabel =
+    input.file !== null
+      ? input.file.byteLength >= 1024
+        ? `${(input.file.byteLength / 1024).toFixed(1)} KB`
+        : `${input.file.byteLength} B`
+      : null;
+
+  return withTspProps(
+    <overlay
+      key="remote_file_sheet"
+      side="right"
+      variant="edge"
+      size={0.58}
+      modal
+      head={displayPath}
+      meta={input.hostLabel}
+      end={
+        <button
+          key="rfs_close"
+          size="sm"
+          variant="quiet"
+          keys={["esc"]}
+          onClick={() => input.onClose()}
+        >
+          Close
+        </button>
+      }
+      onAction={{ close: () => input.onClose() }}
+    >
+      <col key="rfs_root" gap="sm">
+        <row key="rfs_meta" gap="xs" align="center">
+          <badge key="rfs_host" tone={input.isRemote ? "accent" : "muted"}>
+            {input.hostLabel}
+          </badge>
+          {sizeLabel ? (
+            <badge key="rfs_sz" tone="muted">
+              {sizeLabel}
+            </badge>
+          ) : null}
+          {input.line ? (
+            <badge key="rfs_ln" tone="muted">
+              {`L${input.line}`}
+            </badge>
+          ) : null}
+          {input.file?.truncated ? (
+            <badge key="rfs_tr" tone="warn">
+              truncated
+            </badge>
+          ) : null}
+          <spacer key="rfs_sp" grow={1} />
+          <buttons key="rfs_btns">
+            {input.onOpenExternal ? (
+              <button
+                key="rfs_ext"
+                size="sm"
+                variant="primary"
+                icon={input.isRemote ? "terminal" : "file"}
+                onClick={() => input.onOpenExternal?.()}
+              >
+                {input.isRemote && input.sshHost ? "Open via SSH" : "Open in Tern"}
+              </button>
+            ) : null}
+            <button
+              key="rfs_cp_path"
+              size="sm"
+              variant="quiet"
+              icon="copy"
+              onClick={() => input.onCopyPath()}
+            >
+              Copy path
+            </button>
+            {input.file ? (
+              <button
+                key="rfs_cp_body"
+                size="sm"
+                variant="quiet"
+                icon="copy"
+                onClick={() => input.onCopyContents()}
+              >
+                Copy file
+              </button>
+            ) : null}
+          </buttons>
+        </row>
+
+        {input.loading ? (
+          <skeleton key="rfs_skel" shape="rows" rows={10} />
+        ) : input.error ? (
+          <card key="rfs_err" head="Could not read file" tone="error">
+            <text key="rfs_em">{input.error}</text>
+          </card>
+        ) : input.file ? (
+          <scroll key="rfs_scroll" grow={1}>
+            {isMarkdown ? (
+              <md key="rfs_md">{input.file.contents}</md>
+            ) : (
+              withTspProps(
+                <code key="rfs_code" path={displayPath}>
+                  {input.file.contents}
+                </code>,
+                { lines: true },
+              )
+            )}
+          </scroll>
+        ) : null}
+      </col>
+    </overlay>,
+    { lightDismiss: true },
+  );
+}
+
+export function renderBranchAndPrSheet(input: {
+  readonly tab: "branches" | "pr";
+  readonly currentBranch?: string;
+  readonly cwd: string;
+  readonly query: string;
+  readonly refs: readonly VcsRef[];
+  readonly selectedRef?: string;
+  readonly loading: boolean;
+  readonly switching: boolean;
+  readonly prReference: string;
+  readonly prMode: "worktree" | "local";
+  readonly prPreparing: boolean;
+  readonly error: string | null;
+  readonly onTab: (tab: "branches" | "pr") => void;
+  readonly onSelectRef: (refName: string) => void;
+  readonly onSwitchRef: (refName: string) => void;
+  readonly onClearQuery: () => void;
+  readonly onTogglePrMode: (mode: "worktree" | "local") => void;
+  readonly onPreparePr: () => void;
+  readonly onOpenDiffs: () => void;
+  readonly onClose: () => void;
+}): JSX.Element {
+  const q = input.query.trim().toLowerCase();
+  const filteredRefs = input.refs.filter((r) =>
+    q.length === 0 ? true : r.name.toLowerCase().includes(q),
+  );
+  const selectedName =
+    input.selectedRef && filteredRefs.some((r) => r.name === input.selectedRef)
+      ? input.selectedRef
+      : filteredRefs[0]?.name;
+
+  return withTspProps(
+    <overlay
+      key="branch_pr_sheet"
+      side="right"
+      variant="edge"
+      size={0.44}
+      modal
+      head="Git branch & PR"
+      meta={input.currentBranch}
+      end={
+        <button
+          key="bp_close"
+          size="sm"
+          variant="quiet"
+          keys={["esc"]}
+          onClick={() => input.onClose()}
+        >
+          Close
+        </button>
+      }
+      onAction={{ close: () => input.onClose() }}
+    >
+      <col key="bp_root" gap="sm">
+        <row key="bp_head" gap="xs" align="center">
+          <tabs
+            key="bp_tabs"
+            variant="segmented"
+            active={input.tab}
+            items={[
+              { id: "branches", label: `Branches (${input.refs.length})` },
+              { id: "pr", label: "Pull Request" },
+            ]}
+            onSelect={(ev) => {
+              if (ev.item === "branches" || ev.item === "pr") {
+                input.onTab(ev.item);
+              }
+            }}
+          />
+          <spacer key="bp_sp" grow={1} />
+          <button
+            key="bp_diff"
+            size="sm"
+            variant="quiet"
+            icon="diff"
+            onClick={() => input.onOpenDiffs()}
+          >
+            Diffs
+          </button>
+        </row>
+
+        {input.error ? (
+          <card key="bp_err" head="Git error" tone="error">
+            <text key="bp_em">{input.error}</text>
+          </card>
+        ) : null}
+
+        {input.tab === "branches" ? (
+          <col key="bp_br" gap="sm" grow={1}>
+            <input
+              key="bp_q"
+              icon="search"
+              clear
+              placeholder="Filter branches…"
+              text={input.query}
+              cursor={input.query.length}
+              onAction={{ clear: () => input.onClearQuery() }}
+            />
+            {input.loading ? (
+              <skeleton key="bp_skel" shape="rows" rows={6} />
+            ) : filteredRefs.length === 0 ? (
+              <empty
+                key="bp_empty"
+                title="No matching branches"
+                text={`No git refs found in ${input.cwd}.`}
+              />
+            ) : (
+              <scroll key="bp_scroll" grow={1}>
+                <list
+                  key="bp_list"
+                  selected={selectedName}
+                  onSelect={(ev) => input.onSelectRef(ev.item)}
+                  onActivate={(ev) => input.onSwitchRef(ev.item)}
+                >
+                  {filteredRefs.slice(0, 80).map((r) => (
+                    <item
+                      key={r.name}
+                      label={r.name}
+                      detail={
+                        r.current
+                          ? "current branch"
+                          : r.isRemote
+                            ? r.remoteName
+                              ? `remote · ${r.remoteName}`
+                              : "remote"
+                            : "local"
+                      }
+                      icon="git-branch"
+                      tone={r.current ? "accent" : undefined}
+                      value={r.current ? "current" : r.isDefault ? "default" : undefined}
+                    />
+                  ))}
+                </list>
+              </scroll>
+            )}
+            <row key="bp_foot" gap="xs" align="center">
+              <text key="bp_hint" tone="muted">
+                Enter to switch · type to filter
+              </text>
+              <spacer key="bp_fsp" grow={1} />
+              <button
+                key="bp_sw"
+                size="sm"
+                variant="primary"
+                disabled={!selectedName || input.switching}
+                onClick={() => {
+                  if (selectedName) input.onSwitchRef(selectedName);
+                }}
+              >
+                {input.switching ? "Switching…" : "Switch branch"}
+              </button>
+            </row>
+          </col>
+        ) : (
+          <col key="bp_pr" gap="sm">
+            <field
+              key="bp_pr_field"
+              label="Pull Request URL or #number"
+              hint="Type a GitHub PR URL or #123, then press Enter to launch a thread on that PR."
+            >
+              <input
+                key="bp_pr_in"
+                icon="pr"
+                clear
+                placeholder="https://github.com/org/repo/pull/123 or #123"
+                text={input.prReference}
+                cursor={input.prReference.length}
+              />
+            </field>
+            <row key="bp_mode" gap="xs" align="center">
+              <text key="bp_mlbl" tone="muted">
+                Checkout
+              </text>
+              <tabs
+                key="bp_mtabs"
+                variant="segmented"
+                active={input.prMode}
+                items={[
+                  { id: "worktree", label: "Isolated worktree" },
+                  { id: "local", label: "Current checkout" },
+                ]}
+                onSelect={(ev) => {
+                  if (ev.item === "worktree" || ev.item === "local") {
+                    input.onTogglePrMode(ev.item);
+                  }
+                }}
+              />
+            </row>
+            <row key="bp_pr_btns" gap="xs" align="center">
+              <spacer key="bp_psp" grow={1} />
+              <button
+                key="bp_pr_go"
+                size="sm"
+                variant="primary"
+                icon="pr"
+                disabled={input.prReference.trim().length === 0 || input.prPreparing}
+                onClick={() => input.onPreparePr()}
+              >
+                {input.prPreparing ? "Preparing PR…" : "Launch PR thread"}
+              </button>
+            </row>
+          </col>
+        )}
+      </col>
+    </overlay>,
+    { lightDismiss: true },
+  );
+}
