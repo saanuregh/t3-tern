@@ -44,6 +44,7 @@ export interface StatusStreamCommand {
   readonly cmd: string;
   readonly environmentId?: string;
   readonly threadId?: string;
+  readonly paneId?: number;
   readonly title?: string;
   readonly text?: string;
   readonly successMessage?: string;
@@ -152,6 +153,12 @@ async function handleStatusStreamCommand(
   if (cmd.cmd === "refresh_limits") {
     await backend.refreshUsageLimits(true);
     onRefresh?.();
+    return;
+  }
+  if (cmd.cmd === "switch_pane") {
+    if (cmd.threadId && typeof cmd.paneId === "number") {
+      await backend.notifyActiveThread?.(cmd.threadId as ThreadId, `pane:${cmd.paneId}`);
+    }
     return;
   }
   if (cmd.cmd === "new_thread") {

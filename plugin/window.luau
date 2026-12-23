@@ -613,6 +613,118 @@ local function toast_from_stream(level: string, msg: string)
 	end)
 end
 
+local function is_t3_thread_pane(pid: number, info: any): boolean
+	if thread_by_pane[pid] ~= nil then
+		return true
+	end
+	if type(info) == "table" and type(info.title) == "string" then
+		local clean = strip_title_env_prefix(info.title)
+		if clean == "New thread" or string.sub(clean, 1, 13) == "New thread · " then
+			return true
+		end
+	end
+	return false
+end
+
+local function find_t3_pane_in_current_tab(cx: any): (number?, number?)
+	if not cx or not cx.session then
+		return nil, nil
+	end
+	local focused = cx.session:focused()
+	if type(focused) ~= "number" then
+		return nil, nil
+	end
+	local live_by_id = live_panes_by_id(cx)
+	local focused_info = live_by_id[focused]
+	if is_t3_thread_pane(focused, focused_info) then
+		return focused, focused
+	end
+	local cur_tab = if type(focused_info) == "table" then focused_info.tab else nil
+	if type(cur_tab) == "number" then
+		for pid, p in pairs(live_by_id) do
+			if p.tab == cur_tab and is_t3_thread_pane(pid, p) then
+				return pid, focused
+			end
+		end
+	end
+	return nil, focused
+end
+
+local function open_thread_in_current_tab(cx: any, tid: string, explicit_cwd: string?, explicit_env_id: string?)
+	record_thread_visit_history(tid)
+	latest_status.activeThreadId = tid
+	push_panel_updates()
+	local meta = find_thread_meta(tid)
+	local env_id = explicit_env_id or thread_env_id(meta)
+	local subargs = { "thread", tid, "--pinned" }
+	if env_id then
+		table.insert(subargs, "--env")
+		table.insert(subargs, env_id)
+	end
+	if not cx or not cx.session then
+		run_tern_spawn({ "tern", "split", "@focused", "right" }, subargs)
+		return
+	end
+
+	local is_remote = type(meta) == "table" and meta.isRemote == true
+	local cwd = if is_remote then nil else (explicit_cwd or thread_local_cwd(meta))
+	local target_pane, focused = find_t3_pane_in_current_tab(cx)
+
+	if type(target_pane) == "number" then
+		local cur_tid = thread_by_pane[target_pane]
+		if cur_tid == tid then
+			cx.layout:focus(target_pane)
+			return
+		end
+		local cur_meta = if type(cur_tid) == "string" then find_thread_meta(cur_tid) else nil
+		local cur_env = thread_env_id(cur_meta)
+		if cur_env == env_id then
+			-- Instant in-place switch inside the existing T3 thread pane via mux nav
+			local sent = send_stream_cmd({
+				cmd = "switch_pane",
+				threadId = tid,
+				paneId = target_pane,
+				environmentId = env_id,
+			})
+			if sent then
+				bind_pane_thread(target_pane, tid)
+				cx.layout:focus(target_pane)
+				return
+			end
+		end
+		-- Different host/environment (or stream offline): atomically replace pane in current tab
+		local opts: { [string]: any } = { command = build_cmd(subargs) }
+		if type(cwd) == "string" and cwd ~= "" then
+			opts.cwd = cwd
+		end
+		local opened = extract_pane_id(cx.layout:split(target_pane, "right", opts))
+		if type(opened) == "number" then
+			unbind_pane(target_pane)
+			pcall(function()
+				cx.layout:close(target_pane)
+			end)
+			bind_pane_thread(opened, tid)
+			cx.layout:focus(opened)
+			return
+		end
+	end
+
+	-- Current tab has no T3 thread pane yet: open in a split inside the current tab
+	if type(focused) == "number" then
+		local opened = open_in_split(cx, subargs, cwd)
+		if type(opened) == "number" then
+			bind_pane_thread(opened, tid)
+			cx.layout:focus(opened)
+			return
+		end
+	end
+
+	local opened = open_in_tab(cx, subargs, cwd)
+	if type(opened) == "number" then
+		bind_pane_thread(opened, tid)
+	end
+end
+
 local function open_or_focus_thread(cx: any, tid: string, explicit_cwd: string?, explicit_env_id: string?)
 	record_thread_visit_history(tid)
 	latest_status.activeThreadId = tid
@@ -1169,6 +1281,18 @@ local function handle_panel_event(ev: any, cx: any)
 	local cwd = thread_local_cwd(meta)
 
 	if action == "select" then
+		-- If the current tab already has a T3 thread/draft pane and this thread isn't open elsewhere,
+		-- switch in-place in the current tab; otherwise focus its existing tab or open a new tab.
+		local t3_pane, _ = find_t3_pane_in_current_tab(cx)
+		local existing = find_pane_for_thread(cx, value)
+		if type(t3_pane) == "number" and existing == nil then
+			open_thread_in_current_tab(cx, value, cwd, env_id)
+		else
+			open_or_focus_thread(cx, value, cwd, env_id)
+		end
+	elseif action == "open_here" then
+		open_thread_in_current_tab(cx, value, cwd, env_id)
+	elseif action == "open_tab" then
 		open_or_focus_thread(cx, value, cwd, env_id)
 	elseif action == "split" then
 		latest_status.activeThreadId = value
@@ -1490,6 +1614,7 @@ local api: PluginApi = {
 	open_in_split = open_in_split,
 	open_remote_ssh_pane = open_remote_ssh_pane,
 	open_or_focus_thread = open_or_focus_thread,
+	open_thread_in_current_tab = open_thread_in_current_tab,
 	open_thread_from_meta = open_thread_from_meta,
 	open_or_focus_special_tab = open_or_focus_special_tab,
 	pick_next_waiting = pick_next_waiting,

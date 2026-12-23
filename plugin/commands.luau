@@ -943,6 +943,38 @@ function M.register(api: PluginApi): PluginFlows
 		api.open_in_split(cx, { "--pinned" }, nil)
 	end)
 
+	km.register_handler("open_thread_here", function(cx)
+		local threads = api.all_listed_threads()
+		if #threads == 0 then
+			cx:toast("info", "T3 Code", "No T3 Code threads available")
+			return
+		end
+		local items: { any } = {}
+		for _, t in ipairs(threads) do
+			if type(t) == "table" and type(t.id) == "string" then
+				local proj = tostring(t.project or "")
+				local title = tostring(t.title or t.id)
+				table.insert(items, {
+					label = if proj ~= "" then (title .. " · " .. proj) else title,
+					detail = tostring(t.workingLabel or t.statusBadgeLabel or t.environment or ""),
+					icon = if t.needsYou then "bell" elseif t.running then "sparkle" else "message",
+					threadId = t.id,
+					environmentId = t.environmentId,
+				})
+			end
+		end
+		cx:pick({
+			placeholder = "Open T3 thread in current tab…",
+			icon = "message",
+			action = "open",
+			items = items,
+		}):next(function(choice: any, _err: any, ncx: any)
+			if type(choice) == "table" and type(choice.threadId) == "string" and ncx then
+				api.open_thread_in_current_tab(ncx, choice.threadId, nil, choice.environmentId)
+			end
+		end)
+	end)
+
 	km.register_handler("open_workflows", function(cx)
 		api.open_or_focus_special_tab(cx, "workflows", "workflows", "T3 Code · Workflows")
 	end)

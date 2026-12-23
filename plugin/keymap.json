@@ -274,6 +274,14 @@
       "category": "Thread"
     },
     {
+      "id": "open_thread_here",
+      "title": "Open T3 Thread in Current Tab…",
+      "description": "Pick a T3 Code thread and open or switch to it in the current tab",
+      "icon": "message",
+      "group": "T3 Code",
+      "category": "Thread"
+    },
+    {
       "id": "rename_thread",
       "title": "Rename Active T3 Thread…",
       "description": "Rename the active T3 Code thread inline",

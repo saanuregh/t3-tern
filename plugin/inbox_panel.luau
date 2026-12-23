@@ -339,9 +339,18 @@ end
 
 local function card_handlers(ui: any, t: InboxThread, bucket: string)
 	return {
-		click = function(_u: any, _ev: any)
+		click = function(a: any, b: any)
+			local ev = extract_ev(a, b)
 			local_selected_id = t.id
-			ui.send("thread", "select", t.id)
+			local verb = "select"
+			if type(ev) == "table" then
+				if ev.primary == true or ev.button == "middle" then
+					verb = "open_tab"
+				elseif ev.shift == true then
+					verb = "open_here"
+				end
+			end
+			ui.send("thread", verb, t.id)
 			render_panel(ui)
 		end,
 		dblclick = function(_u: any, _ev: any)
@@ -837,7 +846,8 @@ local function render_context_menu(ui: any, shell: any)
 		kit.el(menu, "ms_" .. id, "div", { class = "t3p-ctx-sep" })
 	end
 
-	add_item("open", "Open in tab", "sparkle", "select", false)
+	add_item("open_here", "Open in current tab", "message", "open_here", false)
+	add_item("open", "Open in new tab", "sparkle", "open_tab", false)
 	add_item("split", "Open in split", "sidebar", "split", false)
 	if is_running then
 		add_item("stop", "Stop run", "x", "stop", true)

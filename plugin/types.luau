@@ -46,6 +46,7 @@ export type PluginApi = {
 	open_in_split: (cx: any, subargs: { string }, cwd: string?) -> number?,
 	open_remote_ssh_pane: (cx: any, ssh_host: string, dir: string, direction: string, extra_cmd: string?) -> (),
 	open_or_focus_thread: (cx: any, tid: string, explicit_cwd: string?, explicit_env_id: string?) -> (),
+	open_thread_in_current_tab: (cx: any, tid: string, explicit_cwd: string?, explicit_env_id: string?) -> (),
 	open_thread_from_meta: (cx: any, meta: any) -> boolean,
 	open_or_focus_special_tab: (cx: any, kind: string, subcmd: string, expected_title: string) -> (),
 	pick_next_waiting: (exclude_tid: string?) -> WaitingTarget?,

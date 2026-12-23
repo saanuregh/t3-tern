@@ -1009,28 +1009,22 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
   });
 
   const openThreadHub = (): void => {
-    void runTernPluginAction("plugin.t3code.quick_switch").then((handled) => {
-      if (handled) return;
-      // Fallback when running without the Tern companion plugin: reuse the Action Palette
-      const projectsById = new Map(
-        (state.shellSnapshot?.projects ?? []).map((p) => [p.id, p.title]),
-      );
-      const threads = sortThreadsForPicker(state.shellSnapshot?.threads ?? []).slice(0, 60);
-      askAndPalette.openRowActions(
-        threads.map((t) => {
-          const badge = threadStatusBadge(t);
-          const proj = projectsById.get(t.projectId) ?? "No project";
-          return {
-            id: `thread:${t.id}`,
-            label: t.title,
-            detail: `${proj} · ${badge.text}`,
-            group: t.settledAt ? "Settled" : t.pendingRuntimeRequest ? "Needs you" : "Active",
-            run: () => void selectThread(t.id),
-          };
-        }),
-        "Switch thread",
-      );
-    });
+    const projectsById = new Map((state.shellSnapshot?.projects ?? []).map((p) => [p.id, p.title]));
+    const threads = sortThreadsForPicker(state.shellSnapshot?.threads ?? []).slice(0, 80);
+    askAndPalette.openRowActions(
+      threads.map((t) => {
+        const badge = threadStatusBadge(t);
+        const proj = projectsById.get(t.projectId) ?? "No project";
+        return {
+          id: `thread:${t.id}`,
+          label: t.title,
+          detail: `${proj} · ${badge.text}`,
+          group: t.settledAt ? "Settled" : t.pendingRuntimeRequest ? "Needs you" : "Active",
+          run: () => void selectThread(t.id),
+        };
+      }),
+      "Switch thread in current tab",
+    );
   };
 
   const openTernReview = (): void => {
@@ -1526,9 +1520,21 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     onError: handleStreamError,
   });
 
+  const paneNavTarget =
+    process.env.TERN_PANE && process.env.TERN_PANE.length > 0
+      ? `pane:${process.env.TERN_PANE}`
+      : null;
+
   const navSub = client.subscribeNav?.({
     onSelect: (ev) => {
       if (ev.source === paneSourceId) return;
+      if (ev.source?.startsWith("pane:")) {
+        if (paneNavTarget && ev.source === paneNavTarget) {
+          if (ev.threadId === state.activeThreadId && threadSub !== null) return;
+          void selectThread(ev.threadId, { broadcast: false });
+        }
+        return;
+      }
       if (ev.source === "triage:draft") {
         if (ev.threadId !== state.activeThreadId) return;
         const fresh = savedDrafts.get(ev.threadId);
