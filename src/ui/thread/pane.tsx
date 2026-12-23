@@ -118,7 +118,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
 
   const session = await connect({
     app: "t3-tern",
-    version: "0.3.1",
+    version: "0.4.0",
     features: ["edit", "undo", "send"],
     input: filteredPaste.input,
     output: process.stdout,
