@@ -300,11 +300,6 @@ export const THREAD_SURFACE_CSS = `
   margin-top: 1px;
   opacity: 0.72;
 }
-[data-role="t3.composer.right"] {
-  flex: none;
-  gap: 8px !important;
-  align-items: center;
-}
 /* Native-ACP-style model pill on the left of the composer bar */
 [data-role="omp.composer.model"] {
   height: 28px;
@@ -482,6 +477,149 @@ export const THREAD_SURFACE_CSS = `
 [data-role="omp.composer.bar"],
 [data-role="omp.composer.mode"] {
   overflow: visible !important;
+}
+/* Suppress Tern's auto-injected unfocused .sf-caption overlay and duplicate git decos */
+[data-role="omp.composer.line"] > .sf-deco,
+[data-role="omp.composer.bar"] > .sf-deco,
+.sf-caption {
+  display: none !important;
+}
+.sf-folded [data-role="omp.composer.line"],
+.sf-folded [data-role="omp.editor"] .sf-editor {
+  opacity: 1 !important;
+  visibility: visible !important;
+}
+.sf-folded [data-role="omp.editor"] .sf-ed-ph {
+  opacity: 0.55 !important;
+  visibility: visible !important;
+}
+[data-role="t3.composer.attachments"] {
+  padding: 10px 14px 0 14px;
+}
+[data-role="t3.composer.exit_bar"] {
+  padding: 6px 12px 4px 10px;
+  border-bottom: 1px solid var(--l1);
+  font-size: 12px;
+}
+/* Subagents pill & sheet rows */
+[data-role="t3.agents.pill"] {
+  flex: none;
+  white-space: nowrap;
+  padding: 2px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+  color: var(--t3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+[data-role="t3.agents.pill"]:hover {
+  background: var(--fill-1);
+  color: var(--t1);
+}
+[data-role="t3.agents.pill"] .sf-icon,
+[data-role="t3.agents.pill"] svg {
+  width: 13px;
+  height: 13px;
+  opacity: 0.8;
+}
+[data-role="t3.agents.list"] {
+  gap: 2px;
+}
+[data-role="t3.agents.row"],
+[data-role="t3.agents.row-open"] {
+  width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 7px 9px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+[data-role="t3.agents.row"]:hover {
+  background: var(--fill-1);
+}
+[data-role="t3.agents.row-open"] {
+  background: var(--fill-1);
+  box-shadow: inset 0 0 0 1px var(--l2);
+}
+[data-role="t3.agents.rtop"] {
+  width: 100%;
+  min-width: 0;
+}
+[data-role="t3.agents.rtitle"] {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--t1);
+}
+[data-role="t3.agents.rtrailing"] {
+  flex: none;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--t3);
+}
+[data-role="t3.agents.rmeta"] {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding-left: 18px;
+  font-size: 11.5px;
+  color: var(--t3);
+}
+[data-role="t3.agents.rprev"] {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-role="t3.agents.exp"] {
+  margin-top: 6px;
+  padding-top: 6px;
+  padding-left: 18px;
+  border-top: 1px solid var(--l1);
+}
+/* Waiting / watching PR status row above composer */
+[data-role="t3.waiting"] {
+  min-width: 0;
+  flex: 1 1 0;
+  gap: 6px !important;
+  font-size: 12px;
+  color: var(--t3);
+}
+[data-role="t3.waiting"] > .sf-text {
+  min-width: 56px;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-role="t3.waiting"] > .sf-elapsed {
+  flex: none;
+  white-space: nowrap;
+  margin-left: 2px;
+}
+[data-role="t3.waiting"] .sf-icon,
+[data-role="t3.waiting"] svg {
+  width: 13px;
+  height: 13px;
+  opacity: 0.72;
+}
+[data-role="t3.waiting"] button {
+  height: 20px !important;
+  min-height: 20px !important;
+  padding: 0 6px !important;
+  font-size: 11.5px !important;
+  color: var(--t2);
+}
+[data-role="t3.waiting.details"] {
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--bg-3);
+  border: 1px solid var(--l1);
 }
 
 /* ---------- Narrow / phone viewport (<= 520px): touch targets, wrapping bar, mobile sheets */
