@@ -16,7 +16,7 @@
   "scripts": {
     "dev": "bun run src/cli.tsx",
     "build": "bun build src/cli.tsx --compile --aot --no-compile-runtime --no-compile-function-source --outfile dist/t3-tern.aot",
-    "build:standalone": "bun build src/cli.tsx --compile --aot --no-compile-function-source --outfile dist/t3-tern",
+    "build:standalone": "bun build src/cli.tsx --compile --aot --no-compile-function-source --trim-locales=en --outfile dist/t3-tern",
     "build:js": "bun build src/cli.tsx --target=bun --outfile=dist/t3-tern.js",
     "install:plugin": "tern plugin link ./plugin",
     "install:global": "bun run build && mkdir -p \"$HOME/.local/bin\" && ln -sf \"$PWD/bin/t3-tern\" \"$HOME/.local/bin/t3-tern\" && tern plugin link ./plugin",

@@ -95,6 +95,9 @@ function providerMarkForModel(m: ModelChoice): {
       .replace(/[^A-Za-z0-9]/g, "")
       .slice(0, 2)
       .toUpperCase() || "AI";
+  if (drv.includes("antigravity")) {
+    return { icon: "provider:google-antigravity", text: initials, seed: m.providerLabel };
+  }
   if (drv.includes("copilot")) {
     return { icon: "provider:github-copilot", text: initials, seed: m.providerLabel };
   }
@@ -104,8 +107,17 @@ function providerMarkForModel(m: ModelChoice): {
   if (drv.includes("codex") || drv.includes("openai") || drv.includes("gpt-")) {
     return { icon: "provider:openai", text: initials, seed: m.providerLabel };
   }
-  if (drv.includes("antigravity") || drv.includes("gemini") || drv.includes("google")) {
+  if (drv.includes("gemini") || drv.includes("google")) {
     return { icon: "provider:google", text: initials, seed: m.providerLabel };
+  }
+  if (drv.includes("cursor")) {
+    return { icon: "provider:cursor", text: initials, seed: m.providerLabel };
+  }
+  if (drv.includes("opencode")) {
+    return { icon: "provider:opencode", text: initials, seed: m.providerLabel };
+  }
+  if (drv.includes("kiro")) {
+    return { icon: "provider:kiro", text: initials, seed: m.providerLabel };
   }
   return { text: initials, seed: m.providerLabel };
 }

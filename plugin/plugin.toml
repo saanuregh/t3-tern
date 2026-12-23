@@ -7,9 +7,6 @@ icon = "sparkle"
 window = "window.luau"
 styles = ["chrome.css"]
 
-[icons]
-antigravity = "icons/antigravity.svg"
-
 [ui.main]
 entry = "inbox_panel.luau"
 styles = ["inbox_panel.css"]

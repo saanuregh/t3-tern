@@ -160,7 +160,7 @@ export function resolveProviderVisual(
     : "";
 
   if (d.includes("antigravity")) {
-    return { icon: "provider:google", mark: explicitBadge ? computedMark : "" };
+    return { icon: "provider:google-antigravity", mark: computedMark };
   }
   if (d.includes("copilot")) {
     return { icon: "provider:github-copilot", mark: computedMark };
@@ -175,7 +175,13 @@ export function resolveProviderVisual(
     return { icon: "provider:google", mark: computedMark };
   }
   if (d.includes("cursor")) {
-    return { icon: "sparkle", mark: computedMark || "CR" };
+    return { icon: "provider:cursor", mark: computedMark };
+  }
+  if (d.includes("opencode")) {
+    return { icon: "provider:opencode", mark: computedMark };
+  }
+  if (d.includes("kiro")) {
+    return { icon: "provider:kiro", mark: computedMark };
   }
   if (m.includes("claude")) {
     return { icon: "provider:anthropic", mark: computedMark };
@@ -197,7 +203,9 @@ export function resolveProviderTone(providerIcon: string): {
   readonly glyph: "sparkle" | "cpu";
 } {
   if (providerIcon === "provider:anthropic") return { tone: "claude", glyph: "sparkle" };
-  if (providerIcon === "provider:google") return { tone: "google", glyph: "sparkle" };
+  if (providerIcon === "provider:google" || providerIcon === "provider:google-antigravity") {
+    return { tone: "google", glyph: "sparkle" };
+  }
   if (providerIcon === "provider:openai") return { tone: "openai", glyph: "cpu" };
   return { tone: "default", glyph: "sparkle" };
 }

@@ -70,7 +70,34 @@ describe("inbox snapshot categorization", () => {
         multipleOfDriver: false,
       }),
     ).toEqual({
-      icon: "provider:google",
+      icon: "provider:google-antigravity",
+      mark: "",
+    });
+    expect(
+      resolveProviderVisual("cursor", {
+        displayName: "Cursor",
+        multipleOfDriver: false,
+      }),
+    ).toEqual({
+      icon: "provider:cursor",
+      mark: "",
+    });
+    expect(
+      resolveProviderVisual("opencode", {
+        displayName: "OpenCode",
+        multipleOfDriver: false,
+      }),
+    ).toEqual({
+      icon: "provider:opencode",
+      mark: "",
+    });
+    expect(
+      resolveProviderVisual("kiro", {
+        displayName: "Kiro",
+        multipleOfDriver: false,
+      }),
+    ).toEqual({
+      icon: "provider:kiro",
       mark: "",
     });
     expect(
@@ -98,6 +125,10 @@ describe("inbox snapshot categorization", () => {
       glyph: "sparkle",
     });
     expect(resolveProviderTone("provider:google")).toEqual({
+      tone: "google",
+      glyph: "sparkle",
+    });
+    expect(resolveProviderTone("provider:google-antigravity")).toEqual({
       tone: "google",
       glyph: "sparkle",
     });

@@ -59,7 +59,9 @@ jobs:
         run: bun run build:standalone
 
       - name: Smoke-test binary
-        run: ./dist/t3-tern --help
+        run: |
+          ls -lh dist/t3-tern
+          ./dist/t3-tern --help
 
       - name: Package binary and Tern plugin
         run: |
@@ -68,7 +70,7 @@ jobs:
           cp dist/t3-tern "$STAGE/t3-tern"
           cp -R plugin "$STAGE/plugin"
           rm -f "$STAGE/plugin/tern.d.luau"
-          tar -C dist/pkg -czf "dist/t3-tern-${{ matrix.target }}.tar.gz" "t3-tern-${{ matrix.target }}"
+          tar -C dist/pkg -cf - "t3-tern-${{ matrix.target }}" | gzip -9 > "dist/t3-tern-${{ matrix.target }}.tar.gz"
           ls -lh "dist/t3-tern-${{ matrix.target }}.tar.gz"
 
       - uses: actions/upload-artifact@v4
