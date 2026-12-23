@@ -622,6 +622,11 @@ local function is_t3_thread_pane(pid: number, info: any): boolean
 		if clean == "New thread" or string.sub(clean, 1, 13) == "New thread · " then
 			return true
 		end
+		local matched_tid = find_thread_id_by_title(info.title)
+		if matched_tid then
+			bind_pane_thread(pid, matched_tid)
+			return true
+		end
 	end
 	return false
 end
@@ -678,7 +683,15 @@ local function open_thread_in_current_tab(cx: any, tid: string, explicit_cwd: st
 		end
 		local cur_meta = if type(cur_tid) == "string" then find_thread_meta(cur_tid) else nil
 		local cur_env = thread_env_id(cur_meta)
-		if cur_env == env_id then
+		if cur_env == nil and type(latest_status.environments) == "table" then
+			for _, e in ipairs(latest_status.environments) do
+				if type(e) == "table" and e.isLocal == true and type(e.id) == "string" then
+					cur_env = e.id
+					break
+				end
+			end
+		end
+		if cur_env == env_id or cur_env == nil or env_id == nil then
 			-- Instant in-place switch inside the existing T3 thread pane via mux nav
 			local sent = send_stream_cmd({
 				cmd = "switch_pane",
