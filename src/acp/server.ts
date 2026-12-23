@@ -64,7 +64,7 @@ import {
   type TurnItemTrackingState,
 } from "./translate.ts";
 
-const AGENT_VERSION = "0.3.0";
+const AGENT_VERSION = "0.3.1";
 
 interface ActiveTurnState {
   readonly priorRunIds: Set<string>;
