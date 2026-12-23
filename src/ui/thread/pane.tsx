@@ -35,6 +35,7 @@ import {
   extractLatestTodoPhases,
   resolveEffortControl,
   resolveProviderCapabilities,
+  resolveVisiblePromptSuggestion,
 } from "../composer/ompDock.tsx";
 import { sortThreadsForPicker, threadStatusBadge } from "../overlays/modals.tsx";
 import {
@@ -173,6 +174,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     resolvedGitBranch: null,
     resolvedGitBranchCwd: null,
     promptSuggestion: null,
+    dismissedPromptSuggestionRunIds: new Set(),
     manuallyMarkedUnread: false,
     assetsVersion: 0,
     draftMode: Boolean(options.initialDraft && !options.initialThreadId),
@@ -1426,7 +1428,13 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     },
     getPrefsRowIds: () => askAndPalette.getPrefsRowIds(),
     activatePrefsRow: (rowId, dir) => askAndPalette.activatePrefsRow(rowId, dir),
+    getCurrentModelId,
     getCurrentEffortControl,
+    getEffortControlForChoice: (choice) =>
+      resolveEffortControl(state.liveServerConfig, {
+        instanceId: choice.providerInstanceId,
+        model: choice.model,
+      }),
     getSupportedRuntimeModes: () =>
       resolveProviderCapabilities(state.liveServerConfig, getCurrentModelSelection())
         .supportedRuntimeModes,
@@ -1435,7 +1443,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     openNewThreadDialog,
     selectThread,
     pickModelChoice: (c, keep) => actions.pickModelChoice(c, keep),
-    pickEffortChoice: (id, close) => actions.pickEffortChoice(id, close),
+    pickEffortChoice: (id, close, forChoice) => actions.pickEffortChoice(id, close, forChoice),
     pickRuntimeMode: (mode) => actions.pickRuntimeMode(mode),
     openDiffFileInEditor,
     askAboutDiffFile,
@@ -1673,6 +1681,18 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
       }
 
       const currentPendingAsk = askAndPalette.getCurrentPendingAsk();
+      const visiblePromptSuggestion = resolveVisiblePromptSuggestion({
+        suggestion: state.promptSuggestion,
+        enabled: state.liveServerConfig.settings?.promptSuggestionsEnabled !== false,
+        dismissedRunIds: state.dismissedPromptSuggestionRunIds,
+        runs: state.threadState?.projection?.runs,
+        isRunning: isCurrentThreadRunning(),
+        isDraftMode: isDraftActive(state),
+        draftLaunching: state.draftLaunching,
+        draftText: draft.text,
+        hasPendingAttachments: assets.pendingAttachments.length > 0,
+        hasPendingAsk: Boolean(currentPendingAsk),
+      });
       dispatchThreadGlobalKey(key, {
         draft,
         activeMention: search.getActiveMention(),
@@ -1681,13 +1701,21 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
         setMentionSelectedIdx: (idx) => (search.mentionSelectedIdx = idx),
         clearMentions: () => search.dismissMention(),
         pickMentionCandidate: (c) => search.pickMentionCandidate(c),
-        promptSuggestion: state.promptSuggestion,
+        promptSuggestion: visiblePromptSuggestion,
         acceptPromptSuggestion: (text) => {
-          draft.text = text;
-          draft.cursor = text.length;
+          insertDraftText(draft, text);
+          const draftKey = state.activeThreadId ?? (isDraftActive(state) ? "__draft__" : null);
+          if (draftKey) state.savedDrafts.set(draftKey, draft.text, draft.cursor);
           state.promptSuggestion = null;
+          search.refreshMentions();
           render();
           focusEditor();
+        },
+        dismissPromptSuggestion: () => {
+          if (visiblePromptSuggestion) {
+            state.dismissedPromptSuggestionRunIds.add(visiblePromptSuggestion.runId);
+            render();
+          }
         },
         isCurrentThreadRunning,
         isDraftMode: () => isDraftActive(state),

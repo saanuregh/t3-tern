@@ -24,6 +24,7 @@ export type ThreadKeyIntent =
   | { readonly kind: "ask-decline-feedback"; readonly text: string }
   | { readonly kind: "action"; readonly id: ThreadActionId }
   | { readonly kind: "accept-suggestion" }
+  | { readonly kind: "dismiss-suggestion" }
   | { readonly kind: "submit"; readonly mode: "auto" | "steer" | "queue" | "next" | "new" }
   | { readonly kind: "history"; readonly step: -1 | 1 }
   | { readonly kind: "edit" }
@@ -68,18 +69,24 @@ export function resolveThreadKey(key: Key, state: ResolveThreadKeyState): Thread
     }
   }
 
-  // 4. Ghost prompt suggestion on bare Tab when idle & empty
+  // 4. Ghost prompt suggestion: Tab or Right Arrow accepts; Escape dismisses (matching T3 Code)
   if (
-    key.name === "tab" &&
     !key.shift &&
     !key.ctrl &&
     !key.alt &&
     !key.meta &&
     state.draftText.length === 0 &&
     !state.isRunning &&
+    !state.pendingAsk &&
+    !state.hasPendingAttachments &&
     state.hasPromptSuggestion
   ) {
-    return { kind: "accept-suggestion" };
+    if (key.name === "tab" || key.name === "right") {
+      return { kind: "accept-suggestion" };
+    }
+    if (key.name === "escape") {
+      return { kind: "dismiss-suggestion" };
+    }
   }
 
   // 5. Enter submission family (Shift+Enter falls through to `edit` for newline)

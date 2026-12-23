@@ -85,6 +85,26 @@ export interface MarkdownLocalMediaEmbed {
   readonly kind: "image" | "media";
 }
 
+function resolveLocalMediaDestination(rawDest: string, cwd?: string | null): string | null {
+  let dest = rawDest.trim();
+  if (dest.startsWith("<") && dest.endsWith(">")) {
+    dest = dest.slice(1, -1).trim();
+  } else {
+    const spaceQuote = dest.search(/\s+["']/);
+    if (spaceQuote > 0) dest = dest.slice(0, spaceQuote).trim();
+  }
+  if (!dest) return null;
+  if (/^(?:https?:|data:|blob:|javascript:|mailto:)/i.test(dest)) return null;
+  dest = dest.split(/[?#]/, 1)[0]?.trim() ?? "";
+  if (!dest) return null;
+  if (/^file:\/\//i.test(dest)) {
+    const filePart = dest.replace(/^file:\/\//i, "").replace(/^localhost(?=\/)/i, "");
+    dest = safeDecodeUriComponent(filePart);
+  }
+  if (!isMediaFilePath(dest)) return null;
+  return resolvePathAgainstCwd(dest, cwd);
+}
+
 export function extractMarkdownLocalMedia(
   markdown: string,
   cwd?: string | null,
@@ -98,23 +118,8 @@ export function extractMarkdownLocalMedia(
   let match: RegExpExecArray | null;
   while ((match = imgRe.exec(withoutFences)) !== null) {
     const alt = (match[1] ?? "").trim();
-    let dest = (match[2] ?? "").trim();
-    if (dest.startsWith("<") && dest.endsWith(">")) {
-      dest = dest.slice(1, -1).trim();
-    } else {
-      const spaceQuote = dest.search(/\s+["']/);
-      if (spaceQuote > 0) dest = dest.slice(0, spaceQuote).trim();
-    }
-    if (!dest) continue;
-    if (/^(?:https?:|data:|blob:|javascript:|mailto:)/i.test(dest)) continue;
-    dest = dest.split(/[?#]/, 1)[0]?.trim() ?? "";
-    if (!dest) continue;
-    if (/^file:\/\//i.test(dest)) {
-      const filePart = dest.replace(/^file:\/\//i, "").replace(/^localhost(?=\/)/i, "");
-      dest = safeDecodeUriComponent(filePart);
-    }
-    if (!isMediaFilePath(dest)) continue;
-    const resolvedPath = resolvePathAgainstCwd(dest, cwd);
+    const rawDest = (match[2] ?? "").trim();
+    const resolvedPath = resolveLocalMediaDestination(rawDest, cwd);
     if (!resolvedPath || seen.has(resolvedPath)) continue;
     seen.add(resolvedPath);
     const clean = resolvedPath.toLowerCase();
@@ -122,13 +127,36 @@ export function extractMarkdownLocalMedia(
     const ext = dot >= 0 ? clean.slice(dot) : "";
     results.push({
       alt: alt || resolvedPath.split("/").pop() || "Media",
-      rawPath: dest,
+      rawPath: rawDest,
       resolvedPath,
       kind: RASTER_IMAGE_EXTENSIONS.has(ext) ? "image" : "media",
     });
     if (results.length >= 12) break;
   }
   return results;
+}
+
+export function stripRenderedMarkdownLocalMedia(
+  markdown: string,
+  renderedPaths: ReadonlySet<string>,
+  cwd?: string | null,
+): string {
+  if (renderedPaths.size === 0 || !markdown.includes("![")) return markdown;
+  const parts = markdown.split(/(```[\s\S]*?```|~~~[\s\S]*?~~~)/g);
+  const rewritten = parts
+    .map((part, idx) => {
+      // Odd segments are fenced code blocks — leave them untouched
+      if (idx % 2 === 1) return part;
+      return part.replace(/!\[[^\]]*\]\(([^)\n]+)\)/g, (full, rawDest: string) => {
+        const resolved = resolveLocalMediaDestination(rawDest, cwd);
+        return resolved && renderedPaths.has(resolved) ? "" : full;
+      });
+    })
+    .join("");
+  return rewritten
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 export function renderInteractiveImage(input: {
@@ -140,6 +168,7 @@ export function renderInteractiveImage(input: {
   return (
     <image
       key={input.key}
+      role="t3.chat.image"
       blob={input.blobId}
       alt={input.alt}
       actions={{
@@ -191,7 +220,7 @@ export function renderInteractiveImage(input: {
   );
 }
 
-export function renderMarkdownLocalMedia(
+export function splitMarkdownLocalMedia(
   markdown: string,
   opts: {
     readonly cwd?: string | null;
@@ -199,13 +228,15 @@ export function renderMarkdownLocalMedia(
     readonly attachmentBlobs?: ReadonlyMap<string, string>;
     readonly onAnnotatedImage?: (event: AnnotatedImageEvent) => void;
   },
-): JSX.Element | null {
+): { readonly markdown: string; readonly mediaNode: JSX.Element | null } {
   const embeds = extractMarkdownLocalMedia(markdown, opts.cwd);
-  if (embeds.length === 0) return null;
+  if (embeds.length === 0) return { markdown, mediaNode: null };
   const children: JSX.Element[] = [];
+  const renderedPaths = new Set<string>();
   embeds.forEach((embed, idx) => {
     const blobId = opts.attachmentBlobs?.get(`mdimg:${embed.resolvedPath}`);
     if (embed.kind === "image" && blobId) {
+      renderedPaths.add(embed.resolvedPath);
       children.push(
         renderInteractiveImage({
           key: `mdi_${idx}`,
@@ -215,15 +246,31 @@ export function renderMarkdownLocalMedia(
         }),
       );
     } else if (!opts.isRemote) {
+      renderedPaths.add(embed.resolvedPath);
       children.push(<media key={`mdm_${idx}`} path={embed.resolvedPath} />);
     }
   });
-  if (children.length === 0) return null;
-  return (
-    <col key="md_media" gap="xs">
-      {children}
-    </col>
-  );
+  if (children.length === 0) return { markdown, mediaNode: null };
+  return {
+    markdown: stripRenderedMarkdownLocalMedia(markdown, renderedPaths, opts.cwd),
+    mediaNode: (
+      <col key="md_media" gap="xs">
+        {children}
+      </col>
+    ),
+  };
+}
+
+export function renderMarkdownLocalMedia(
+  markdown: string,
+  opts: {
+    readonly cwd?: string | null;
+    readonly isRemote?: boolean;
+    readonly attachmentBlobs?: ReadonlyMap<string, string>;
+    readonly onAnnotatedImage?: (event: AnnotatedImageEvent) => void;
+  },
+): JSX.Element | null {
+  return splitMarkdownLocalMedia(markdown, opts).mediaNode;
 }
 
 export function renderMessageAttachments(

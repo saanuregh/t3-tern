@@ -35,6 +35,7 @@ export interface ThreadGlobalKeyContext {
   readonly pickMentionCandidate: (candidate: MentionCandidate) => void;
   readonly promptSuggestion: OrchestrationV2PromptSuggestion;
   readonly acceptPromptSuggestion: (text: string) => void;
+  readonly dismissPromptSuggestion?: () => void;
   readonly isCurrentThreadRunning: () => boolean;
   readonly isDraftMode: () => boolean;
   readonly pendingAsk?: PendingAsk | null;
@@ -113,6 +114,10 @@ export function dispatchThreadGlobalKey(key: Key, ctx: ThreadGlobalKeyContext): 
       if (ctx.promptSuggestion?.text) {
         ctx.acceptPromptSuggestion(ctx.promptSuggestion.text);
       }
+      return;
+
+    case "dismiss-suggestion":
+      ctx.dismissPromptSuggestion?.();
       return;
 
     case "submit":

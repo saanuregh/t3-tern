@@ -5,9 +5,15 @@ import type { ModelChoice, T3Backend } from "../src/t3/backend.ts";
 import type { OrchestrationProjectShell, ProjectId, RunId, ThreadId } from "../src/t3/contracts.ts";
 import { createDraft } from "../src/ui/composer/draft.ts";
 import {
+  resolveComposerProviderQualifier,
+  resolveComposerProviderQualifierIcon,
+} from "../src/ui/composer/modelOptions.ts";
+import {
+  filterModelsForPicker,
   renderBranchAndPrSheet,
   renderMentionPopup,
   renderProjectPicker,
+  renderRuntimeModePicker,
   renderSecretSheet,
   renderUnifiedModelOverlay,
 } from "../src/ui/overlays/modals.tsx";
@@ -25,6 +31,7 @@ import {
   buildTernSplitShellArgs,
 } from "../src/ui/tern/ternBlocks.ts";
 import {
+  buildComposerOptionsMenuItems,
   renderThreadComposerDock,
   THREAD_SURFACE_CSS,
   type ThreadComposerDockProps,
@@ -84,9 +91,9 @@ function makeBaseDockProps(overrides?: Partial<ThreadComposerDockProps>): Thread
     effortControl: null,
     fastModeControl: null,
     isRemoteEnv: false,
-    hostLabel: "rk-sr-p16v",
+    hostLabel: "dev-workstation",
     hostUrl: "http://127.0.0.1:3774",
-    currentCwd: "/home/sr/projects/personal/t3-tern",
+    currentCwd: "/work/t3-tern",
     checkoutKindLabel: "Local checkout",
     ctxMeter: null,
     lastToast: null,
@@ -183,12 +190,204 @@ describe("native model picker, project picker, and composer dock", () => {
     const props = (el.props ?? {}) as Record<string, unknown>;
     expect(el.kind).toBe("picker");
     expect(props.anchor).toBe("composer");
-    expect(props.scopeStyle).toBe("rail");
-    expect(Array.isArray(props.scopes)).toBe(true);
+    expect(Array.isArray(props.tabs)).toBe(true);
+    expect(props.tab).toBe("all");
     expect((props.level as Record<string, unknown>)?.value).toBe("high");
-    const strip = (props.strip as { items?: { id: string; on?: boolean }[] })?.items ?? [];
-    expect(strip.some((s) => s.id === "plan" && s.on === true)).toBe(true);
+    expect((props.level as Record<string, unknown>)?.detail).toBeUndefined();
+    const strip =
+      (props.strip as { label?: string; items?: { id: string; on?: boolean }[] })?.items ?? [];
     expect(strip.some((s) => s.id === "fast" && s.on === true)).toBe(true);
+    expect(strip.some((s) => s.id === "plan")).toBe(false);
+    expect(strip.some((s) => s.id.startsWith("perm:"))).toBe(false);
+    expect(props.icon).toBe("search");
+
+    // Redundant kebab-case slugs (e.g. "Claude Opus 5.5" vs "claude-opus-5-5") are omitted from item.detail
+    const items = (props.items ?? []) as Array<{ id: string; detail?: string }>;
+    const opusItem = items.find((i) => i.id === "claude::opus");
+    const neonItem = items.find((i) => i.id === "ag::neon");
+    expect(opusItem?.detail).toBe("claude-opus-4");
+    expect(neonItem?.detail).toBe("gemini-neon");
+
+    // Multi-account Claude + Antigravity: distinct labeled tabs & highlighted-model capability resolution
+    const multiModels: ModelChoice[] = [
+      {
+        id: "ag::neon",
+        providerInstanceId: "ag" as ModelChoice["providerInstanceId"],
+        providerLabel: "Antigravity",
+        driver: "antigravity",
+        model: "gemini-4-neon",
+        name: "Gemini Neon",
+        ready: true,
+      },
+      {
+        id: "cl1::claude-opus-5-5",
+        providerInstanceId: "cl1" as ModelChoice["providerInstanceId"],
+        providerLabel: "Claude",
+        driver: "claudeAgent",
+        model: "claude-opus-5-5",
+        name: "Claude Opus 5.5",
+        ready: true,
+      },
+      {
+        id: "cl2::claude-opus-5-5",
+        providerInstanceId: "cl2" as ModelChoice["providerInstanceId"],
+        providerLabel: "Claude Personal",
+        driver: "claudeAgent",
+        model: "claude-opus-5-5",
+        name: "Claude Opus 5.5",
+        ready: true,
+      },
+    ];
+    const multiCfg = {
+      environment: {
+        environmentId: "e1",
+        label: "local",
+        serverVersion: "0.1.17",
+        capabilities: {},
+      },
+      providers: [
+        {
+          instanceId: "ag",
+          driver: "antigravity",
+          displayName: "Antigravity",
+          enabled: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          showInteractionModeToggle: false,
+          supportedRuntimeModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
+          models: [
+            {
+              slug: "gemini-4-neon",
+              name: "Gemini Neon",
+              capabilities: {
+                optionDescriptors: [
+                  {
+                    id: "reasoningEffort",
+                    label: "Thinking",
+                    type: "select",
+                    options: [
+                      { id: "low", label: "Low" },
+                      { id: "high", label: "High", isDefault: true },
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
+          skills: [],
+          slashCommands: [],
+        },
+        {
+          instanceId: "cl1",
+          driver: "claudeAgent",
+          displayName: "Claude",
+          enabled: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          showInteractionModeToggle: true,
+          models: [
+            {
+              slug: "claude-opus-5-5",
+              name: "Claude Opus 5.5",
+              capabilities: {
+                optionDescriptors: [
+                  {
+                    id: "effort",
+                    label: "Effort",
+                    type: "select",
+                    options: [
+                      { id: "medium", label: "Medium", isDefault: true },
+                      { id: "max", label: "Max" },
+                    ],
+                  },
+                  { id: "fastMode", label: "Fast", type: "boolean", currentValue: false },
+                ],
+              },
+            },
+          ],
+          skills: [],
+          slashCommands: [],
+        },
+        {
+          instanceId: "cl2",
+          driver: "claudeAgent",
+          displayName: "Claude Personal",
+          enabled: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          showInteractionModeToggle: true,
+          models: [{ slug: "claude-opus-5-5", name: "Claude Opus 5.5" }],
+          skills: [],
+          slashCommands: [],
+        },
+      ],
+    } as unknown as import("../src/t3/contracts.ts").ServerConfig;
+
+    const browsingClaude = renderUnifiedModelOverlay({
+      serverConfig: multiCfg,
+      currentModelSelection: { instanceId: "ag" as never, model: "gemini-4-neon" },
+      models: multiModels,
+      currentModelId: "ag::neon",
+      query: "",
+      scope: "Claude",
+      selectedModelId: "cl1::claude-opus-5-5",
+      effortControl: null,
+      selectedEffortId: "high",
+      fastModeControl: null,
+      runtimeMode: "auto",
+      interactionMode: "default",
+      onSelectModel: () => {},
+      onPickModel: () => {},
+      onPickEffort: () => {},
+      onToggleFast: () => {},
+      onPickRuntimeMode: () => {},
+      onTogglePlan: () => {},
+      onClearQuery: () => {},
+      onClose: () => {},
+    }) as unknown as Record<string, unknown>;
+    const bProps = (browsingClaude.props ?? {}) as Record<string, unknown>;
+    expect(
+      ((bProps.tabs ?? []) as Array<{ id: string; label: string }>).map((t) => t.label),
+    ).toEqual(["All", "Antigravity", "Claude", "Claude Personal"]);
+    const bItems = (bProps.items ?? []) as Array<{ id: string; detail?: string }>;
+    expect(bItems[0]?.detail).toBeUndefined();
+    expect((bProps.level as Record<string, unknown>)?.label).toBe("Effort");
+    expect((bProps.level as Record<string, unknown>)?.value).toBe("medium");
+    const bStrip = (bProps.strip as { items?: { id: string }[] })?.items ?? [];
+    expect(bStrip.map((s) => s.id)).toEqual(["fast"]);
+
+    // Shared group/filter ordering puts active provider first for both render and keyboard Tab/Up/Down
+    const ordered = filterModelsForPicker(multiModels, "all", "", "cl2::claude-opus-5-5");
+    expect(ordered.groups.map((g) => g.label)).toEqual([
+      "Claude Personal",
+      "Antigravity",
+      "Claude",
+    ]);
+    expect(ordered.filtered[0]?.id).toBe("cl2::claude-opus-5-5");
+
+    // Composer account qualifier avoids ugly "CLA" on default Claude while distinguishing "Claude Personal"
+    expect(
+      resolveComposerProviderQualifier(
+        { driver: "claudeAgent", displayName: "Claude", badgeLabel: "Claude" },
+        2,
+      ),
+    ).toBeUndefined();
+    expect(
+      resolveComposerProviderQualifier(
+        { driver: "claudeAgent", displayName: "Claude Personal", badgeLabel: "Claude Personal" },
+        2,
+      ),
+    ).toBe("Personal");
+    expect(resolveComposerProviderQualifierIcon("Personal")).toBe("user");
+    expect(resolveComposerProviderQualifierIcon("Work")).toBe("users");
+    expect(resolveComposerProviderQualifierIcon("API")).toBe("key");
+    expect(resolveComposerProviderQualifierIcon(undefined)).toBeUndefined();
+    expect(
+      resolveComposerProviderQualifier(
+        { driver: "antigravity", displayName: "Antigravity", badgeLabel: "Antigravity" },
+        1,
+      ),
+    ).toBeUndefined();
   });
 
   test("renderProjectPicker filters by query and marks current project", () => {
@@ -251,7 +450,19 @@ describe("native model picker, project picker, and composer dock", () => {
     expect(toast).not.toBeNull();
     expect((toast?.props as Record<string, unknown>)?.action).toBe("undo");
 
-    // Idle empty draft with promptSuggestion emits native `ghost` suffix
+    // Idle empty draft uses calm "Ask anything…" placeholder (never repeats threadTitle)
+    const idleDock = renderThreadComposerDock(
+      makeBaseDockProps({
+        draft: createDraft(""),
+        threadTitle: "Long thread title that should not clutter composer",
+        promptSuggestion: null,
+      }),
+    );
+    const idleEditor = findNode(idleDock, (n) => n.kind === "editor");
+    expect((idleEditor?.props as Record<string, unknown>)?.placeholder).toBe("Ask anything…");
+    expect((idleEditor?.props as Record<string, unknown>)?.ghost).toBe("");
+
+    // Idle empty draft with promptSuggestion emits native `ghost` suffix and clears placeholder
     const ghostDock = renderThreadComposerDock(
       makeBaseDockProps({
         draft: createDraft(""),
@@ -260,6 +471,72 @@ describe("native model picker, project picker, and composer dock", () => {
     );
     const ghostEditor = findNode(ghostDock, (n) => n.kind === "editor");
     expect((ghostEditor?.props as Record<string, unknown>)?.ghost).toBe("run the tests");
+    expect((ghostEditor?.props as Record<string, unknown>)?.placeholder).toBe("");
+
+    // Dismissed, disabled, stale-run, or attachment-bearing drafts suppress ghost prediction
+    const dismissedDock = renderThreadComposerDock(
+      makeBaseDockProps({
+        draft: createDraft(""),
+        promptSuggestion: { runId: "run_1" as RunId, text: "run the tests" },
+        dismissedPromptSuggestionRunIds: new Set(["run_1"]),
+      }),
+    );
+    expect(
+      (findNode(dismissedDock, (n) => n.kind === "editor")?.props as Record<string, unknown>)
+        ?.ghost,
+    ).toBe("");
+
+    const disabledDock = renderThreadComposerDock(
+      makeBaseDockProps({
+        draft: createDraft(""),
+        promptSuggestion: { runId: "run_1" as RunId, text: "run the tests" },
+        promptSuggestionsEnabled: false,
+      }),
+    );
+    expect(
+      (findNode(disabledDock, (n) => n.kind === "editor")?.props as Record<string, unknown>)?.ghost,
+    ).toBe("");
+
+    const staleDock = renderThreadComposerDock(
+      makeBaseDockProps({
+        draft: createDraft(""),
+        promptSuggestion: { runId: "run_1" as RunId, text: "run the tests" },
+        projection: {
+          thread: { id: "th_1", title: "Demo" } as never,
+          providerThreads: [],
+          subagents: [],
+          runs: [
+            { id: "run_1" as RunId, status: "completed" } as never,
+            { id: "run_2" as RunId, status: "completed" } as never,
+          ],
+          visibleTurnItems: [],
+        } as never,
+      }),
+    );
+    expect(
+      (findNode(staleDock, (n) => n.kind === "editor")?.props as Record<string, unknown>)?.ghost,
+    ).toBe("");
+
+    const rolledBackTailDock = renderThreadComposerDock(
+      makeBaseDockProps({
+        draft: createDraft(""),
+        promptSuggestion: { runId: "run_1" as RunId, text: "run the tests" },
+        projection: {
+          thread: { id: "th_1", title: "Demo" } as never,
+          providerThreads: [],
+          subagents: [],
+          runs: [
+            { id: "run_1" as RunId, status: "completed" } as never,
+            { id: "run_2" as RunId, status: "rolled_back" } as never,
+          ],
+          visibleTurnItems: [],
+        } as never,
+      }),
+    );
+    expect(
+      (findNode(rolledBackTailDock, (n) => n.kind === "editor")?.props as Record<string, unknown>)
+        ?.ghost,
+    ).toBe("run the tests");
   });
 
   test("renderThreadComposerDock renders Draft Thread project & workspace selectors in draftMode", () => {
@@ -291,7 +568,7 @@ describe("native model picker, project picker, and composer dock", () => {
     let dismissed = false;
     const dock = renderThreadComposerDock(
       makeBaseDockProps({
-        reconnectingNotice: "Reconnecting to rk-sr-p16v…",
+        reconnectingNotice: "Reconnecting to dev-workstation…",
         lastError: "RPC timed out after 30000ms",
         onDismissError: () => {
           dismissed = true;
@@ -422,10 +699,11 @@ describe("native model picker, project picker, and composer dock", () => {
 
   test("all clickable composer footer segments fire their expected handlers", () => {
     const fired: string[] = [];
-    const threadDock = renderThreadComposerDock(
+    const remoteThreadDock = renderThreadComposerDock(
       makeBaseDockProps({
+        isRemoteEnv: true,
         currentCwd: "/repo/wt",
-        branchLabel: "feat/footer",
+        branchLabel: undefined,
         onOpenPrefs: () => fired.push("prefs"),
         onOpenShell: (cwd) => fired.push(`shell:${cwd}`),
         onOpenBranchSheet: () => fired.push("branch"),
@@ -442,9 +720,33 @@ describe("native model picker, project picker, and composer dock", () => {
       expect(typeof onClick).toBe("function");
       onClick?.();
     };
-    clickSeg(threadDock, "foot_env");
-    clickSeg(threadDock, "foot_co");
-    clickSeg(threadDock, "foot_br");
+    clickSeg(remoteThreadDock, "foot_env");
+    clickSeg(remoteThreadDock, "foot_co");
+
+    const localBranchDock = renderThreadComposerDock(
+      makeBaseDockProps({
+        isRemoteEnv: false,
+        currentCwd: "/tmp/t3-c8ff9bcb-117e97d2347a51eb",
+        branchLabel: "feat/footer",
+        onOpenPrefs: () => fired.push("prefs"),
+        onOpenShell: (cwd) => fired.push(`shell:${cwd}`),
+        onOpenBranchSheet: () => fired.push("branch"),
+      }),
+    );
+    // Healthy local host & generated worktree hashes stay out of the composer bar
+    expect(
+      findNode(
+        localBranchDock,
+        (n) => n.kind === "seg" && (n.props as Record<string, unknown>)?.key === "foot_env",
+      ),
+    ).toBeNull();
+    expect(
+      findNode(
+        localBranchDock,
+        (n) => n.kind === "seg" && (n.props as Record<string, unknown>)?.key === "foot_co",
+      ),
+    ).toBeNull();
+    clickSeg(localBranchDock, "foot_br");
     expect(fired).toEqual(["prefs", "shell:/repo/wt", "branch"]);
 
     const draftFired: string[] = [];
@@ -461,11 +763,10 @@ describe("native model picker, project picker, and composer dock", () => {
         onOpenBranchSheet: () => draftFired.push("branch"),
       }),
     );
-    clickSeg(draftDock, "foot_env");
     clickSeg(draftDock, "foot_proj");
     clickSeg(draftDock, "foot_ws");
     clickSeg(draftDock, "foot_br");
-    expect(draftFired).toEqual(["prefs", "proj", "ws", "branch"]);
+    expect(draftFired).toEqual(["proj", "ws", "branch"]);
   });
 
   test("renderWorktreeSetupCard emits valid Tern tree", () => {
@@ -547,7 +848,7 @@ describe("native model picker, project picker, and composer dock", () => {
     expect(THREAD_SURFACE_CSS).toContain("@media (max-width: 520px)");
     expect(THREAD_SURFACE_CSS).not.toContain("html.tn-phone");
     expect(THREAD_SURFACE_CSS).toContain(':has(> .sf-attach) [data-role="t3.composer.attach"]');
-    expect(THREAD_SURFACE_CSS).toContain('[data-role="t3.composer.foot"]');
+    expect(THREAD_SURFACE_CSS).toContain('[data-role="omp.composer.status"]');
     expect(THREAD_SURFACE_CSS).toContain("min-height: 44px;");
   });
 
@@ -844,7 +1145,7 @@ describe("native model picker, project picker, and composer dock", () => {
     )?.();
     expect(submitted).toBe(1);
 
-    // 4. Unified model overlay includes "auto" permission chip when supported or active
+    // 4. Model picker keeps permission radios out of strip, while runtime mode picker supports "auto"
     const modelOverlay = renderUnifiedModelOverlay({
       models: [],
       currentModelId: undefined,
@@ -871,7 +1172,24 @@ describe("native model picker, project picker, and composer dock", () => {
           items?: { id: string; on?: boolean }[];
         }
       )?.items ?? [];
-    expect(stripItems.some((s) => s.id === "perm:auto" && s.on === true)).toBe(true);
+    expect(stripItems.some((s) => s.id.startsWith("perm:"))).toBe(false);
+    const rtPicker = renderRuntimeModePicker({
+      currentMode: "auto",
+      selectedId: "auto",
+      supportedModes: ["approval-required", "auto", "full-access"],
+      onSelect: () => {},
+      onPick: () => {},
+      onClose: () => {},
+    }) as unknown as Record<string, unknown>;
+    const rtItems = ((rtPicker.props as Record<string, unknown>)?.items ?? []) as {
+      id: string;
+      dot?: string;
+      disabled?: string;
+    }[];
+    expect((rtPicker.props as Record<string, unknown>)?.anchor).toBe("composer");
+    expect(rtItems.map((i) => i.dot)).toEqual(["accent", "success", "success", "warning"]);
+    expect(rtItems.find((i) => i.id === "auto")?.disabled).toBeUndefined();
+    expect(rtItems.find((i) => i.id === "auto-accept-edits")?.disabled).toBeTruthy();
 
     // 5. Subagent views handle waiting & interrupted statuses properly
     const waitingProj = {
@@ -908,5 +1226,117 @@ describe("native model picker, project picker, and composer dock", () => {
     expect(tapeJson).toContain('"status":"running"');
     expect(tapeJson).toContain('"state":"run"');
     expect(tapeJson).toContain('"status":"stopped"');
+  });
+
+  test("composer ⚙ menu consolidates permissions & thread options and hides standalone permission button unless full-access", () => {
+    const events: string[] = [];
+    const dock = renderThreadComposerDock(
+      makeBaseDockProps({
+        runtimeMode: "auto-accept-edits",
+        supportedRuntimeModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
+        supportsPlanMode: true,
+        interactionMode: "default",
+        draftEditorMode: "tern",
+        isSettled: false,
+        isPinned: false,
+        onPickRuntimeMode: (m) => events.push(`perm:${m}`),
+        onTogglePlanMode: () => events.push("plan"),
+        onChangeDraftEditorMode: (m) => events.push(`editor:${m}`),
+        onAttachFiles: () => events.push("attach"),
+        onToggleSettle: () => events.push("settle"),
+        onTogglePin: () => events.push("pin"),
+        onForkThread: () => events.push("fork"),
+        onArchive: () => events.push("archive"),
+        onOpenConnectionPrefs: () => events.push("connection"),
+      }),
+    );
+
+    // Non-full-access runtime modes stay off the composer bar
+    expect(
+      findNode(
+        dock,
+        (n) => n.kind === "button" && (n.props as Record<string, unknown>)?.key === "rt_btn",
+      ),
+    ).toBeNull();
+
+    // Direct + attach button sits on the composer bar beside the ⚙ menu (matching native ACP)
+    const attachBtn = findNode(
+      dock,
+      (n) => n.kind === "button" && (n.props as Record<string, unknown>)?.key === "att_btn",
+    );
+    expect(attachBtn).not.toBeNull();
+    expect((attachBtn?.props as Record<string, unknown>)?.icon).toBe("plus");
+    expect((attachBtn?.props as Record<string, unknown>)?.role).toBe("t3.composer.attach");
+    (attachBtn?.handlers as { onClick?: () => void } | undefined)?.onClick?.();
+
+    const menuNode = findNode(
+      dock,
+      (n) => n.kind === "menu" && (n.props as Record<string, unknown>)?.key === "prefs_menu",
+    );
+    expect(menuNode).not.toBeNull();
+    const menuItems = ((menuNode?.props as Record<string, unknown>)?.items ?? []) as Array<
+      Record<string, unknown>
+    >;
+    expect(
+      menuItems.some(
+        (i) => i.id === "perm:auto-accept-edits" && i.radio === "perm" && i.checked === true,
+      ),
+    ).toBe(true);
+    expect(menuItems.some((i) => i.id === "perm:auto" && i.radio === "perm")).toBe(true);
+    expect(menuItems.some((i) => i.id === "attach")).toBe(false);
+    expect(menuItems.some((i) => i.id === "plan" && i.checked === false)).toBe(true);
+    expect(menuItems.some((i) => i.id === "settle")).toBe(true);
+    expect(menuItems.some((i) => i.id === "archive" && i.danger === true)).toBe(true);
+
+    const onAction = (menuNode?.handlers as Record<string, unknown> | undefined)?.onAction as
+      Record<string, () => void> | undefined;
+    onAction?.["perm:auto"]?.();
+    onAction?.plan?.();
+    onAction?.["editor:external"]?.();
+    onAction?.settle?.();
+    onAction?.connection?.();
+    expect(events).toEqual([
+      "attach",
+      "perm:auto",
+      "plan",
+      "editor:external",
+      "settle",
+      "connection",
+    ]);
+
+    // Even full-access stays inside the unified ⚙ menu — no duplicate permission button on the bar
+    const fullDock = renderThreadComposerDock(
+      makeBaseDockProps({
+        runtimeMode: "full-access",
+        supportedRuntimeModes: ["approval-required", "auto-accept-edits", "full-access"],
+      }),
+    );
+    expect(
+      findNode(
+        fullDock,
+        (n) => n.kind === "button" && (n.props as Record<string, unknown>)?.key === "rt_btn",
+      ),
+    ).toBeNull();
+    const fullMenu = findNode(
+      fullDock,
+      (n) => n.kind === "menu" && (n.props as Record<string, unknown>)?.key === "prefs_menu",
+    );
+    const fullItems = ((fullMenu?.props as Record<string, unknown>)?.items ?? []) as Array<
+      Record<string, unknown>
+    >;
+    expect(fullItems.some((i) => i.id === "perm:full-access" && i.checked === true)).toBe(true);
+
+    // Provider without plan support omits Plan mode from the ⚙ menu
+    const noPlanItems = buildComposerOptionsMenuItems({
+      runtimeMode: "auto",
+      supportedRuntimeModes: ["approval-required", "auto"],
+      interactionMode: "default",
+      supportsPlanMode: false,
+      hasActiveThread: false,
+      hasCwd: true,
+    }) as Array<Record<string, unknown>>;
+    expect(noPlanItems.some((i) => i.id === "plan")).toBe(false);
+    expect(noPlanItems.some((i) => i.id === "perm:auto-accept-edits")).toBe(false);
+    expect(noPlanItems.some((i) => i.id === "perm:auto" && i.checked === true)).toBe(true);
   });
 });

@@ -650,7 +650,7 @@ function M.register(api: PluginApi, flows: PluginFlows)
 			label = "List Actions runs (Tern GitHub block)",
 			detail = "Open Tern's native GitHub Actions block for this repo",
 			group = "Tern GitHub blocks",
-			icon = "refresh",
+			icon = "repeat",
 			tern_cmd = "list_actions_runs",
 		})
 		cx:pick({

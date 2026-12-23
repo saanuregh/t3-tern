@@ -13,6 +13,7 @@ import {
 import { applyNativeEdit, undoDraft } from "../composer/draft.ts";
 import {
   deriveContextMeterProps,
+  resolveComposerProviderQualifier,
   resolveEffortControl,
   resolveExtraModelOptions,
   resolveFastModeControl,
@@ -186,7 +187,7 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
       })
     : { icon: "sparkles", mark: "" };
   const modelIcon = providerVisual.icon;
-  const providerMark = providerVisual.mark || undefined;
+  const providerMark = resolveComposerProviderQualifier(activeProvider, sameDriverCount);
   const providerLabel =
     activeProvider?.displayName ?? activeProvider?.badgeLabel ?? activeProvider?.driver;
   const branchLabel = isDraft
@@ -272,6 +273,10 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
     onExpandDeferredWork: (cursor) => void ctx.expandDeferredWork(cursor),
   };
 
+  const dockRequestCallbacks: TurnItemRenderCallbacks = {
+    ...turnItemCallbacks,
+    pendingInDock: true,
+  };
   const pendingRequestNodes = visibleItems
     .filter(
       (row) =>
@@ -279,7 +284,7 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
           isRuntimeRequestTurnItemPending(row.item, pendingRuntimeRequestIds)) ||
         isSecretRequestTurnItemPending(row.item),
     )
-    .map((row) => renderProjectedTurnItem(row, turnItemCallbacks))
+    .map((row) => renderProjectedTurnItem(row, dockRequestCallbacks))
     .filter((node) => node !== null);
 
   const renderedItems = state.turnItemCache.renderList(
@@ -311,7 +316,7 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
           key={`rcbw_${r.id}`}
           variant="line"
           icon="warn"
-          tone="warn"
+          tone="warning"
           label={
             [
               "Server restart cancelled background work",
@@ -387,10 +392,31 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
     activeRunObj?.startedAt ?? shellThread?.latestRunStartedAt ?? null,
   );
   const pendingBackgroundTasks = shellThread?.pendingBackgroundTasks ?? [];
+  const allPrs =
+    thread?.pullRequests && thread.pullRequests.length > 0
+      ? thread.pullRequests
+      : shellThread?.pullRequests && shellThread.pullRequests.length > 0
+        ? shellThread.pullRequests
+        : [];
+  const activeWatchedPrs = allPrs.filter((pr) => Boolean(pr.watch && !pr.watch.stoppedAt));
+  const primaryPr =
+    activeWatchedPrs.find(
+      (pr) => (pr.watch?.failedChecks?.length ?? 0) > 0 || pr.watch?.conflicting === true,
+    ) ??
+    activeWatchedPrs[0] ??
+    allPrs[0] ??
+    thread?.linkedPullRequest ??
+    shellThread?.linkedPullRequest ??
+    undefined;
   const waitingStartedAtMs = (() => {
     let earliest: number | null = null;
     for (const task of pendingBackgroundTasks) {
       const ms = toEpochMs(task.startedAt);
+      if (ms !== null && (earliest === null || ms < earliest)) earliest = ms;
+    }
+    if (earliest !== null) return earliest;
+    for (const pr of activeWatchedPrs) {
+      const ms = toEpochMs(pr.watch?.startedAt ?? null);
       if (ms !== null && (earliest === null || ms < earliest)) earliest = ms;
     }
     if (earliest !== null) return earliest;
@@ -412,12 +438,6 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
     : isWorktree
       ? "Worktree"
       : "Local checkout";
-  const primaryPr =
-    thread?.pullRequests?.[0] ??
-    shellThread?.pullRequests?.[0] ??
-    thread?.linkedPullRequest ??
-    shellThread?.linkedPullRequest ??
-    undefined;
   const linkedIssues = (thread?.issues ?? shellThread?.issues ?? []).slice(0, 3);
   const primaryIssue = linkedIssues[0];
   const parentThreadId = (thread?.lineage?.parentThreadId ??
@@ -483,8 +503,15 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
       draft,
       hasDraftContent,
       promptSuggestion: state.promptSuggestion,
+      promptSuggestionsEnabled: liveServerConfig.settings?.promptSuggestionsEnabled !== false,
+      dismissedPromptSuggestionRunIds: state.dismissedPromptSuggestionRunIds,
       interactionMode,
       runtimeMode,
+      supportedRuntimeModes: providerCaps.supportedRuntimeModes,
+      supportsPlanMode: providerCaps.supportsPlanMode,
+      draftEditorMode: state.draftEditorMode,
+      isSettled,
+      isPinned: Boolean(shellThread?.pinnedAt),
       modelLabel,
       modelIcon,
       providerMark,
@@ -579,10 +606,37 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
       onAttachFiles: () => void workspaceSheets.openFilePickerForAttach(),
       onTogglePlanMode: () => void actions.togglePlanMode(),
       onOpenRuntimePicker: () => ctx.openRuntimePicker(),
+      onPickRuntimeMode: (mode) => void actions.pickRuntimeMode(mode),
+      onChangeDraftEditorMode: ctx.setDraftEditorMode,
       onToggleFastMode: () => void actions.toggleFastMode(),
       onOpenModelPicker: () => ctx.openModelPicker(),
       onOpenThreadPicker: () => ctx.openThreadHub(),
       onOpenPrefs: () => ctx.setModal("prefs"),
+      onOpenConnectionPrefs: () => {
+        ui.prefsPage = "connection";
+        ui.prefsFocusRowId = undefined;
+        ctx.setModal("prefs");
+      },
+      onToggleSettle: () => void actions.toggleSettleThread(),
+      onTogglePin: () => void actions.togglePinThread(),
+      onForkThread: () => void actions.forkCurrentThread(),
+      onMarkUnread: () => {
+        if (!activeThreadId) return;
+        state.manuallyMarkedUnread = true;
+        void client.markThreadUnread(activeThreadId).catch((err) => {
+          setError(err instanceof Error ? err.message : String(err));
+          ctx.render();
+        });
+      },
+      onSnooze: () => ctx.openSnoozePicker(),
+      onArchive: () => {
+        if (!activeThreadId) return;
+        void client.archiveThread(activeThreadId).catch((err) => {
+          setError(err instanceof Error ? err.message : String(err));
+          ctx.render();
+        });
+      },
+      onNewThread: () => ctx.openNewThreadDialog(),
       onOpenShell: (cwd) => ctx.openThreadShell(cwd),
       onOpenBranchSheet: () => workspaceSheets.openBranchSheet("branches"),
       onQuestionPrevious: ctx.onQuestionPrevious,

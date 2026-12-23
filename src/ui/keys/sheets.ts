@@ -17,7 +17,7 @@ import { applyDraftKey, createDraft } from "../composer/draft.ts";
 import { scoreFuzzyMatch } from "../composer/mentions.ts";
 import type { ResolvedEffortControl, SubagentFilterTab } from "../composer/ompDock.tsx";
 import type { DiffPanelState, DiffSourceTab } from "../overlays/diffSheet.tsx";
-import { RUNTIME_MODES } from "../overlays/modals.tsx";
+import { filterModelsForPicker, RUNTIME_MODES } from "../overlays/modals.tsx";
 import { matchesChord } from "./chord.ts";
 import { THREAD_ACTIONS, type ThreadActionId } from "./threadActions.ts";
 
@@ -122,14 +122,16 @@ export interface ThreadModalKeyContext {
   readonly stopChildThread?: (childId: ThreadId) => void;
   readonly getPrefsRowIds?: () => readonly string[];
   readonly activatePrefsRow?: (rowId: string, dir?: -1 | 1) => void;
+  readonly getCurrentModelId?: () => string | undefined;
   readonly getCurrentEffortControl: () => ResolvedEffortControl | null;
+  readonly getEffortControlForChoice?: (choice: ModelChoice) => ResolvedEffortControl | null;
   readonly getSupportedRuntimeModes?: () => readonly RuntimeMode[];
   readonly getCurrentCwd: () => string | null;
   readonly pickDraftProject: (id: ProjectId) => void;
   readonly openNewThreadDialog: () => void;
   readonly selectThread: (id: ThreadId) => Promise<void>;
   readonly pickModelChoice: (choice: ModelChoice, keepOpen: boolean) => Promise<void>;
-  readonly pickEffortChoice: (id: string, close: boolean) => Promise<void>;
+  readonly pickEffortChoice: (id: string, close: boolean, forChoice?: ModelChoice) => Promise<void>;
   readonly pickRuntimeMode: (mode: RuntimeMode) => Promise<void>;
   readonly openDiffFileInEditor?: (relPath: string) => void;
   readonly askAboutDiffFile?: (relPath: string) => void;
@@ -302,9 +304,26 @@ export const SHEET_SPECS: Readonly<Record<Exclude<ThreadModalKind, "none">, Shee
     footerHint: "↑/↓ model · ←/→ effort · Tab provider · Enter pick · Esc close",
     onKey: (key, ctx) => {
       const { ui } = ctx;
-      const ctrl = ctx.getCurrentEffortControl();
+      const currentModelId = ctx.getCurrentModelId?.();
+      const { groups, activeScope, filtered } = filterModelsForPicker(
+        ctx.availableModels,
+        ui.modelPickerScope,
+        ui.modelPickerQuery,
+        currentModelId,
+      );
+      const selectedChoice = filtered.find((m) => m.id === ui.modelPickerSelectedId) ?? filtered[0];
+      const isBrowsingOtherModel = Boolean(
+        selectedChoice && currentModelId && selectedChoice.id !== currentModelId,
+      );
+      const ctrl =
+        isBrowsingOtherModel && selectedChoice && ctx.getEffortControlForChoice
+          ? ctx.getEffortControlForChoice(selectedChoice)
+          : ctx.getCurrentEffortControl();
+
       if ((key.name === "left" || key.name === "right") && ctrl && ctrl.choices.length > 0) {
-        const curEffort = ui.effortPickerSelectedId ?? ctrl.currentId;
+        const curEffort = !isBrowsingOtherModel
+          ? (ui.effortPickerSelectedId ?? ctrl.currentId)
+          : ctrl.currentId;
         const idx = Math.max(
           0,
           ctrl.choices.findIndex((c) => c.id === curEffort),
@@ -315,28 +334,22 @@ export const SHEET_SPECS: Readonly<Record<Exclude<ThreadModalKind, "none">, Shee
           ];
         if (nextChoice && nextChoice.id !== curEffort) {
           ui.effortPickerSelectedId = nextChoice.id;
-          void ctx.pickEffortChoice(nextChoice.id, false);
+          const forChoice =
+            isBrowsingOtherModel && selectedChoice?.ready ? selectedChoice : undefined;
+          void ctx.pickEffortChoice(nextChoice.id, false, forChoice);
         }
         return true;
       }
       if (key.name === "tab") {
-        const providerLabels = [...new Set(ctx.availableModels.map((m) => m.providerLabel))];
-        if (providerLabels.length > 1) {
-          const scopes = ["all", ...providerLabels];
-          const idx = scopes.indexOf(ui.modelPickerScope);
+        if (groups.length > 1) {
+          const scopes = ["all", ...groups.map((g) => g.id)];
+          const idx = scopes.indexOf(activeScope);
           ui.modelPickerScope =
             scopes[(idx + (key.shift ? scopes.length - 1 : 1)) % scopes.length] ?? "all";
           ctx.render();
         }
         return true;
       }
-      const q = ui.modelPickerQuery.trim().toLowerCase();
-      const filtered = ctx.availableModels.filter((m) => {
-        if (ui.modelPickerScope !== "all" && m.providerLabel !== ui.modelPickerScope) return false;
-        return q.length === 0
-          ? true
-          : `${m.providerLabel} ${m.driver} ${m.model} ${m.name}`.toLowerCase().includes(q);
-      });
       if (
         stepListKey(
           key,
@@ -351,8 +364,7 @@ export const SHEET_SPECS: Readonly<Record<Exclude<ThreadModalKind, "none">, Shee
         return true;
       }
       if (key.name === "enter") {
-        const picked = filtered.find((m) => m.id === ui.modelPickerSelectedId) ?? filtered[0];
-        if (picked && picked.ready) void ctx.pickModelChoice(picked, false);
+        if (selectedChoice && selectedChoice.ready) void ctx.pickModelChoice(selectedChoice, false);
         return true;
       }
       editQueryField(key, ui, "modelPickerQuery", ctx.render);

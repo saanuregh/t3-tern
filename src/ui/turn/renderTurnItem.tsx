@@ -25,8 +25,8 @@ import {
   extractThreadIdFromLink,
   isMediaFilePath,
   renderLinkedMd,
-  renderMarkdownLocalMedia,
   renderMessageAttachments,
+  splitMarkdownLocalMedia,
   type AnnotatedImageEvent,
   type MarkdownLocalMediaEmbed,
 } from "./media.tsx";
@@ -99,6 +99,8 @@ export interface TurnItemRenderCallbacks {
   readonly pendingRuntimeRequestIds?: ReadonlySet<RuntimeRequestId>;
   /** When true, pending approval/question items are omitted from the transcript so the caller can pin them above the composer. */
   readonly deferPendingRequestsToDock?: boolean;
+  /** When true, pending approval requests render as calm native-ACP floating dock cards above the folded composer. */
+  readonly pendingInDock?: boolean;
   /** Run IDs that already emitted an explicit `compaction` item (suppresses duplicate `/compact` trigger rows). */
   readonly compactionRunIds?: ReadonlySet<RunId>;
   /** Run IDs that already emitted a `run_interrupt_result` (suppresses duplicate completed `run_interrupt_request`). */
@@ -327,7 +329,7 @@ export function renderProjectedTurnItem(
               key="dw_exp"
               size="sm"
               variant="quiet"
-              icon="chev-d"
+              icon="chev"
               disabled={expanding ? "Expanding folded steps…" : undefined}
               onClick={() => cb.onExpandDeferredWork?.(dw.cursor)}
             >
@@ -603,13 +605,18 @@ export function renderProjectedTurnItem(
       const isLiveStream = Boolean(
         item.streaming && (!cb.lastLiveItemId || cb.lastLiveItemId === row.sourceItemId),
       );
-      const renderedMdMedia = isLiveStream ? null : renderMarkdownLocalMedia(item.text, cb);
-      const mdEl = renderLinkedMd({
-        key: "md",
-        text: item.text.length > 0 ? item.text : isLiveStream ? "…" : "",
-        stream: isLiveStream,
-        onOpenThreadLink: cb.onOpenThreadLink,
-      });
+      const { markdown: displayMarkdown, mediaNode: renderedMdMedia } = isLiveStream
+        ? { markdown: item.text, mediaNode: null }
+        : splitMarkdownLocalMedia(item.text, cb);
+      const mdEl =
+        displayMarkdown.length > 0 || isLiveStream || !renderedMdMedia
+          ? renderLinkedMd({
+              key: "md",
+              text: displayMarkdown.length > 0 ? displayMarkdown : isLiveStream ? "…" : "",
+              stream: isLiveStream,
+              onOpenThreadLink: cb.onOpenThreadLink,
+            })
+          : null;
       const asstMenu =
         !item.streaming &&
         item.text.length > 0 &&
@@ -680,39 +687,48 @@ export function renderProjectedTurnItem(
           : "Thought";
       if (useOmp) {
         return withTspProps(
-          <section
-            key={key}
-            role={isLiveThought ? "omp.thinking.live" : "omp.thinking"}
-            head={
-              isLiveThought ? (
-                <row key="head" gap="sm" align="center">
-                  <spinner key="spin" role="omp.thinking.spin" style="starburst" />
-                  <text key="lbl" tone="muted">
-                    Thinking…
-                  </text>
-                  {timing.age !== undefined ? (
-                    <elapsed key="age" age={timing.age} format="short" />
-                  ) : null}
-                </row>
-              ) : (
-                finishedLabel
-              )
-            }
-            collapsible
-            collapsed={collapsed}
-            onToggle={(ev) => cb.onToggleCollapse(key, ev.collapsed ?? !collapsed)}
-          >
-            {item.text.trim().length > 0 ? (
-              <md key="md" stream={isLiveThought}>
-                {item.text}
-              </md>
-            ) : null}
-          </section>,
+          <col key={key} role="omp.assistant">
+            {withTspProps(
+              <section
+                key="thought"
+                role={isLiveThought ? "omp.thinking.live" : "omp.thinking"}
+                head={
+                  isLiveThought ? (
+                    <row key="head" gap="sm" align="center">
+                      <spinner key="spin" role="omp.thinking.spin" style="starburst" />
+                      <text key="lbl" tone="muted">
+                        Thinking…
+                      </text>
+                      {timing.age !== undefined ? (
+                        <elapsed key="age" age={timing.age} format="short" />
+                      ) : null}
+                    </row>
+                  ) : (
+                    finishedLabel
+                  )
+                }
+                collapsible
+                collapsed={collapsed}
+                onToggle={(ev) => cb.onToggleCollapse(key, ev.collapsed ?? !collapsed)}
+              >
+                {item.text.trim().length > 0 ? (
+                  <md key="md" stream={isLiveThought}>
+                    {item.text}
+                  </md>
+                ) : null}
+              </section>,
+              {
+                chatPart: "thought",
+                ...(isLiveThought ? { live: true } : {}),
+                ...(timing.took !== undefined && timing.took > 0 ? { took: timing.took } : {}),
+                ...(timing.at !== undefined ? { at: timing.at } : {}),
+              },
+            )}
+          </col>,
           {
-            chatPart: "thought",
-            ...(isLiveThought ? { live: true } : {}),
-            ...(timing.took !== undefined && timing.took > 0 ? { took: timing.took } : {}),
+            chatPart: "reply",
             ...(timing.at !== undefined ? { at: timing.at } : {}),
+            ...(timing.took !== undefined && timing.took > 0 ? { took: timing.took } : {}),
           },
         );
       }
@@ -764,22 +780,6 @@ export function renderProjectedTurnItem(
       const defaultCollapsed = !(isRunning && output.length > 0);
       const collapsed = cb.collapsedOverrides.get(key) ?? defaultCollapsed;
       const timing = computeToolTiming(item);
-      const runStateLabel = isRunning
-        ? "running"
-        : status === "cancelled"
-          ? "cancelled"
-          : item.exitCode !== undefined && item.exitCode !== 0
-            ? `exit ${item.exitCode}`
-            : status === "error"
-              ? "failed"
-              : "done";
-      const runStateTone = isRunning
-        ? "pending"
-        : status === "cancelled"
-          ? "muted"
-          : status === "error" || (item.exitCode !== undefined && item.exitCode !== 0)
-            ? "error"
-            : "success";
       const menuItems = [
         ...(rawCmd.length > 0 && cb.onCopyText
           ? [{ id: "copy", label: "Copy command", icon: "copy" as const }]
@@ -816,51 +816,37 @@ export function renderProjectedTurnItem(
           }
           onToggle={(ev) => cb.onToggleCollapse(key, ev.collapsed ?? !collapsed)}
         >
-          {hasBody ? (
-            <col key="run" role="omp.run" tone={status === "error" ? "error" : undefined} gap="xs">
-              {showCmdInBody ? (
-                <code key="input" role="omp.tool.bash.command" lang="bash">
-                  {truncateText(rawCmd, 4000)}
-                </code>
-              ) : null}
-              {parsedTrace ? (
-                <stacktrace
-                  key="st"
-                  variant="frames"
-                  error={{
-                    ...(parsedTrace.type ? { type: parsedTrace.type } : {}),
-                    message: parsedTrace.message,
-                  }}
-                  frames={parsedTrace.frames}
-                  onActivate={(ev) => {
-                    const frame = parsedTrace.frames[Number(ev.item)];
-                    if (frame?.file) {
-                      cb.onOpenFile?.(frame.file, { line: frame.line, placement: "default" });
-                    }
-                  }}
-                />
-              ) : null}
-              {output.length > 0 ? (
-                <ansi
-                  key="output"
-                  role="omp.tool.bash.output"
-                  follow={isRunning}
-                  preview={{ lines: 10 }}
-                >
-                  {output}
-                </ansi>
-              ) : null}
-              <row key="foot" role="omp.run.foot" gap="xs" align="center">
-                <text key="st" role="omp.run.state" tone={runStateTone}>
-                  {runStateLabel}
-                </text>
-                {timing.age !== undefined ? (
-                  <elapsed key="el" age={timing.age} format="short" />
-                ) : timing.took !== undefined ? (
-                  <elapsed key="el" stopped={timing.took} format="short" />
-                ) : null}
-              </row>
-            </col>
+          {showCmdInBody ? (
+            <code key="input" role="omp.tool.bash.command" lang="bash">
+              {truncateText(rawCmd, 4000)}
+            </code>
+          ) : null}
+          {parsedTrace ? (
+            <stacktrace
+              key="st"
+              variant="frames"
+              error={{
+                ...(parsedTrace.type ? { type: parsedTrace.type } : {}),
+                message: parsedTrace.message,
+              }}
+              frames={parsedTrace.frames}
+              onActivate={(ev) => {
+                const frame = parsedTrace.frames[Number(ev.item)];
+                if (frame?.file) {
+                  cb.onOpenFile?.(frame.file, { line: frame.line, placement: "default" });
+                }
+              }}
+            />
+          ) : null}
+          {output.length > 0 ? (
+            <ansi
+              key="output"
+              role="omp.tool.bash.output"
+              follow={isRunning}
+              preview={{ lines: 10 }}
+            >
+              {output}
+            </ansi>
           ) : null}
         </tool>,
         {
@@ -1281,7 +1267,7 @@ export function renderProjectedTurnItem(
     }
 
     case "system_notice": {
-      const tone = item.level === "error" ? "error" : item.level === "warn" ? "warn" : undefined;
+      const tone = item.level === "error" ? "error" : item.level === "warn" ? "warning" : undefined;
       const icon = item.level === "error" || item.level === "warn" ? "warn" : "info";
       return (
         <rule

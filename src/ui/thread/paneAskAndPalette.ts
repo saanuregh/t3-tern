@@ -542,9 +542,13 @@ export function createPaneAskAndPalette(deps: PaneAskAndPaletteDeps): PaneAskAnd
 
   const getPrefsRowIds = (): readonly string[] => {
     if (state.ui.prefsPage === "connection") return ["env", "mux"];
+    const supportsPlanMode = resolveProviderCapabilities(
+      state.liveServerConfig,
+      deps.getCurrentModelSelection?.(),
+    ).supportsPlanMode;
     return [
       "runtime_mode",
-      "plan_mode",
+      ...(supportsPlanMode ? ["plan_mode"] : []),
       "model",
       "draft_editor",
       "settle",

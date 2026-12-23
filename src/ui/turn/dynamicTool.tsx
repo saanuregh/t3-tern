@@ -43,6 +43,13 @@ export interface DynamicToolRenderContext {
   readonly isInteractiveJsonValue: (value: unknown) => value is Json;
 }
 
+const TERN_WEB_MAX_PX_HEIGHT = 560;
+const TERN_WEB_TALL_VH_HEIGHT = "55vh";
+
+export function ternWebFrameHeight(frameHeight: number): number | string {
+  return frameHeight <= TERN_WEB_MAX_PX_HEIGHT ? frameHeight : TERN_WEB_TALL_VH_HEIGHT;
+}
+
 export function renderDynamicToolItem(
   item: DynamicToolTurnItem,
   ctx: DynamicToolRenderContext,
@@ -86,7 +93,7 @@ export function renderDynamicToolItem(
               url,
               title: htmlRef.title,
               w: "100%",
-              h: frameHeight,
+              h: ternWebFrameHeight(frameHeight),
             } as never,
           )}
           {cb.onOpenUrl ? (
@@ -105,7 +112,7 @@ export function renderDynamicToolItem(
                 key="hr_pip"
                 size="sm"
                 variant="quiet"
-                icon="external-link"
+                icon="pip"
                 onClick={() => cb.onOpenUrl?.(url, "pip")}
               >
                 PiP

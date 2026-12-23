@@ -12,10 +12,13 @@ export { renderBranchAndPrSheet, renderRemoteFileSheet } from "./sheets.tsx";
 import { isActiveRunStatus, type ModelChoice } from "../../t3/backend.ts";
 import { applyNativeEdit, createDraft } from "../composer/draft.ts";
 import type { MentionCandidate } from "../composer/mentions.ts";
-import type {
-  ResolvedEffortControl,
-  ResolvedExtraModelOption,
-  ResolvedFastModeControl,
+import {
+  resolveEffortControl,
+  resolveExtraModelOptions,
+  resolveFastModeControl,
+  type ResolvedEffortControl,
+  type ResolvedExtraModelOption,
+  type ResolvedFastModeControl,
 } from "../composer/ompDock.tsx";
 import {
   filterPaletteItems,
@@ -31,32 +34,32 @@ export const RUNTIME_MODES: readonly {
 }[] = [
   {
     id: "approval-required",
-    label: "Approval required",
-    detail: "Prompt before edits and commands",
+    label: "Supervised",
+    detail: "Ask before commands and file changes",
   },
   {
     id: "auto-accept-edits",
     label: "Auto-accept edits",
-    detail: "Approve file edits automatically; prompt on risky commands",
+    detail: "Auto-approve edits, ask before other actions",
   },
   {
     id: "auto",
     label: "Auto",
-    detail: "Let the provider run autonomously within workspace rules",
+    detail: "Supported providers approve routine actions; others still ask",
   },
   {
     id: "full-access",
     label: "Full access",
-    detail: "Unrestricted command and file execution",
+    detail: "Allow commands and edits without prompts",
   },
 ];
 
 export function threadStatusBadge(thread: OrchestrationV2ThreadShell): {
   readonly text: string;
-  readonly tone: "warn" | "accent" | "muted" | "error";
+  readonly tone: "warning" | "accent" | "muted" | "error";
 } {
   if (thread.pendingRuntimeRequest !== null) {
-    return { text: "Needs you", tone: "warn" };
+    return { text: "Needs you", tone: "warning" };
   }
   if (isActiveRunStatus(thread.status)) {
     return { text: thread.status, tone: "accent" };
@@ -122,18 +125,85 @@ function providerMarkForModel(m: ModelChoice): {
   return { text: initials, seed: m.providerLabel };
 }
 
+function isRedundantModelSlug(name: string, slug: string): boolean {
+  const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "");
+  return norm(name) === norm(slug);
+}
+
 function toModelPickerItem(m: ModelChoice): PickerItem {
   return {
     id: m.id,
     label: m.name,
-    detail: m.model !== m.name ? m.model : undefined,
+    detail: !isRedundantModelSlug(m.name, m.model) ? m.model : undefined,
     mark: providerMarkForModel(m),
-    dot: m.ready ? "ok" : "muted",
+    dot: m.ready ? undefined : "muted",
     disabled: !m.ready ? "Provider not ready" : undefined,
   } as PickerItem;
 }
 
+export interface ModelProviderGroup {
+  readonly id: string;
+  readonly label: string;
+  readonly models: ModelChoice[];
+}
+
+export function orderModelGroups(
+  models: readonly ModelChoice[],
+  currentModelId: string | undefined,
+): ModelProviderGroup[] {
+  const groups: ModelProviderGroup[] = [];
+  const providerMap = new Map<string, ModelChoice[]>();
+  for (const m of models) {
+    let bucket = providerMap.get(m.providerLabel);
+    if (!bucket) {
+      bucket = [];
+      providerMap.set(m.providerLabel, bucket);
+      groups.push({ id: m.providerLabel, label: m.providerLabel, models: bucket });
+    }
+    bucket.push(m);
+  }
+  if (currentModelId) {
+    const activeIdx = groups.findIndex((g) => g.models.some((m) => m.id === currentModelId));
+    if (activeIdx > 0) {
+      const [activeGroup] = groups.splice(activeIdx, 1);
+      if (activeGroup) groups.unshift(activeGroup);
+    }
+  }
+  return groups;
+}
+
+export function filterModelsForPicker(
+  models: readonly ModelChoice[],
+  scope: string | undefined,
+  query: string,
+  currentModelId: string | undefined,
+): {
+  readonly groups: ModelProviderGroup[];
+  readonly activeScope: string;
+  readonly filtered: ModelChoice[];
+} {
+  const groups = orderModelGroups(models, currentModelId);
+  const activeScope =
+    groups.length > 1 && scope && (scope === "all" || groups.some((g) => g.id === scope))
+      ? scope
+      : "all";
+  const q = query.trim().toLowerCase();
+  const matches = (m: ModelChoice): boolean =>
+    q.length === 0 ||
+    `${m.providerLabel} ${m.driver} ${m.model} ${m.name}`.toLowerCase().includes(q);
+  const filtered: ModelChoice[] = [];
+  for (const g of groups) {
+    if (activeScope !== "all" && g.id !== activeScope) continue;
+    for (const m of g.models) {
+      if (matches(m)) filtered.push(m);
+    }
+  }
+  return { groups, activeScope, filtered };
+}
+
 export function renderUnifiedModelOverlay(input: {
+  readonly serverConfig?: import("../../t3/contracts.ts").ServerConfig;
+  readonly currentModelSelection?: import("../../t3/contracts.ts").ModelSelection;
   readonly models: readonly ModelChoice[];
   readonly currentModelId: string | undefined;
   readonly query: string;
@@ -150,67 +220,39 @@ export function renderUnifiedModelOverlay(input: {
   readonly onScope?: (scope: string) => void;
   readonly onSelectModel: (id: string) => void;
   readonly onPickModel: (choice: ModelChoice) => void;
-  readonly onPickEffort: (id: string) => void;
-  readonly onToggleFast: (fast: boolean) => void;
-  readonly onChangeExtraOption?: (optionId: string, value: string | boolean) => void;
+  readonly onPickEffort: (id: string, forChoice?: ModelChoice) => void;
+  readonly onToggleFast: (fast: boolean, forChoice?: ModelChoice) => void;
+  readonly onChangeExtraOption?: (
+    optionId: string,
+    value: string | boolean,
+    forChoice?: ModelChoice,
+  ) => void;
   readonly onPickRuntimeMode: (mode: RuntimeMode) => void;
-  readonly onTogglePlan: () => void;
+  readonly onTogglePlan: (forChoice?: ModelChoice) => void;
   readonly onClearQuery: () => void;
   readonly onClose: () => void;
 }): JSX.Element {
-  const providerGroups: {
-    readonly id: string;
-    readonly label: string;
-    readonly models: ModelChoice[];
-  }[] = [];
-  const providerMap = new Map<string, ModelChoice[]>();
-  for (const m of input.models) {
-    let bucket = providerMap.get(m.providerLabel);
-    if (!bucket) {
-      bucket = [];
-      providerMap.set(m.providerLabel, bucket);
-      providerGroups.push({ id: m.providerLabel, label: m.providerLabel, models: bucket });
-    }
-    bucket.push(m);
-  }
-  if (input.currentModelId) {
-    const activeIdx = providerGroups.findIndex((g) =>
-      g.models.some((m) => m.id === input.currentModelId),
-    );
-    if (activeIdx > 0) {
-      const [activeGroup] = providerGroups.splice(activeIdx, 1);
-      if (activeGroup) providerGroups.unshift(activeGroup);
-    }
-  }
+  const {
+    groups: providerGroups,
+    activeScope,
+    filtered,
+  } = filterModelsForPicker(input.models, input.scope, input.query, input.currentModelId);
 
-  const scopes =
+  const tabs =
     providerGroups.length > 1
       ? [
           {
             id: "all",
-            label: "All providers",
-            icon: "sparkles",
+            label: "All",
             count: input.models.length,
           },
           ...providerGroups.map((g) => ({
             id: g.id,
             label: g.label,
-            mark: providerMarkForModel(g.models[0]!),
-            dot: g.models.some((m) => m.ready) ? ("success" as const) : ("muted" as const),
             count: g.models.length,
           })),
         ]
       : undefined;
-
-  const activeScope =
-    scopes && input.scope && scopes.some((s) => s.id === input.scope) ? input.scope : "all";
-
-  const q = input.query.trim().toLowerCase();
-  const filtered = input.models.filter((m) => {
-    if (activeScope !== "all" && m.providerLabel !== activeScope) return false;
-    if (q.length === 0) return true;
-    return `${m.providerLabel} ${m.driver} ${m.model} ${m.name}`.toLowerCase().includes(q);
-  });
 
   const items: PickerItem[] = [];
   const order: (string | PickerGroup)[] = [];
@@ -236,70 +278,57 @@ export function renderUnifiedModelOverlay(input: {
     : filtered[0]?.id;
   const selectedChoice = filtered.find((m) => m.id === activeModelId);
 
-  const effortChoices = input.effortControl?.choices ?? [];
-  const activeEffortId = effortChoices.some((c) => c.id === input.selectedEffortId)
-    ? input.selectedEffortId
-    : input.effortControl?.currentId;
+  // Resolve effort, fast, extra options, and plan capability for the currently highlighted model
+  // so browsing Claude while on Antigravity (or vice versa) never displays stale controls.
+  const isBrowsingOtherModel = Boolean(
+    selectedChoice && input.currentModelId && selectedChoice.id !== input.currentModelId,
+  );
+  const forOtherChoice = isBrowsingOtherModel && selectedChoice?.ready ? selectedChoice : undefined;
+  const targetSel: import("../../t3/contracts.ts").ModelSelection | undefined =
+    isBrowsingOtherModel && selectedChoice
+      ? { instanceId: selectedChoice.providerInstanceId, model: selectedChoice.model }
+      : input.currentModelSelection;
+  const effectiveEffortControl =
+    input.serverConfig && targetSel
+      ? resolveEffortControl(input.serverConfig, targetSel)
+      : input.effortControl;
+  const effectiveFastControl =
+    input.serverConfig && targetSel
+      ? resolveFastModeControl(input.serverConfig, targetSel)
+      : input.fastModeControl;
+  const effectiveExtraOptions =
+    input.serverConfig && targetSel
+      ? resolveExtraModelOptions(input.serverConfig, targetSel)
+      : (input.extraOptions ?? []);
 
-  const levelProp: Record<string, import("@stencil-hq/tern").Json> =
-    input.effortControl && effortChoices.length > 0 && activeEffortId
+  const effortChoices = effectiveEffortControl?.choices ?? [];
+  const activeEffortId =
+    !isBrowsingOtherModel && effortChoices.some((c) => c.id === input.selectedEffortId)
+      ? input.selectedEffortId
+      : effectiveEffortControl?.currentId;
+
+  const levelProp: Record<string, import("@stencil-hq/tern").Json> | undefined =
+    effectiveEffortControl && effortChoices.length > 0 && activeEffortId
       ? {
-          label: input.effortControl.descriptor.label || "Thinking",
-          ...(selectedChoice?.model ? { detail: selectedChoice.model } : {}),
+          label: effectiveEffortControl.descriptor.label || "Thinking",
           steps: effortChoices.map((c) => ({ id: c.id, label: c.label })),
           value: activeEffortId,
           keys: ["left", "right"],
         }
-      : {
-          label: "Thinking",
-          steps: [
-            { id: "off", label: "Off" },
-            { id: "low", label: "Low" },
-            { id: "medium", label: "Medium" },
-            { id: "high", label: "High" },
-          ],
-          value: "off",
-          disabled: "Current model has no configurable effort",
-        };
-
-  const showAutoMode =
-    input.supportedRuntimeModes?.includes("auto") === true || input.runtimeMode === "auto";
-  const permChoices: { readonly id: RuntimeMode; readonly label: string }[] = (
-    [
-      { id: "approval-required", label: "Ask" },
-      { id: "auto-accept-edits", label: showAutoMode ? "Auto edits" : "Auto" },
-      ...(showAutoMode ? ([{ id: "auto", label: "Auto" }] as const) : []),
-      { id: "full-access", label: "Full" },
-    ] as const
-  ).filter(
-    (item) =>
-      !input.supportedRuntimeModes ||
-      input.supportedRuntimeModes.includes(item.id) ||
-      item.id === input.runtimeMode,
-  );
+      : undefined;
 
   const stripItems: { readonly id: string; readonly label: string; readonly on?: boolean }[] = [];
-  if (input.supportsPlanMode !== false) {
-    stripItems.push({ id: "plan", label: "Plan", on: input.interactionMode === "plan" });
-  }
-  if (input.fastModeControl) {
+  if (effectiveFastControl) {
     stripItems.push({
       id: "fast",
-      label: input.fastModeControl.label || "Fast",
-      on: input.fastModeControl.active,
+      label: effectiveFastControl.label || "Fast",
+      on: effectiveFastControl.active,
     });
   }
-  for (const opt of input.extraOptions ?? []) {
+  for (const opt of effectiveExtraOptions) {
     if (opt.kind === "boolean") {
       stripItems.push({ id: `opt:${opt.id}`, label: opt.label, on: opt.value });
     }
-  }
-  for (const pm of permChoices) {
-    stripItems.push({
-      id: `perm:${pm.id}`,
-      label: pm.label,
-      on: input.runtimeMode === pm.id,
-    });
   }
 
   return withTspProps(
@@ -308,8 +337,8 @@ export function renderUnifiedModelOverlay(input: {
       size="md"
       layout="rows"
       preview="none"
-      title="Model & Effort"
-      placeholder="Filter models…"
+      icon="search"
+      placeholder="Search models…"
       noun="models"
       focus="list"
       query={input.query}
@@ -336,28 +365,28 @@ export function renderUnifiedModelOverlay(input: {
       }}
       onAction={{
         clear: () => input.onClearQuery(),
+        tab: (ev) => {
+          if (typeof ev.value === "string") input.onScope?.(ev.value);
+        },
         scope: (ev) => {
           if (typeof ev.value === "string") input.onScope?.(ev.value);
         },
         level: (ev) => {
-          if (typeof ev.value === "string" && input.effortControl) {
-            input.onPickEffort(ev.value);
+          if (typeof ev.value === "string" && effectiveEffortControl) {
+            input.onPickEffort(ev.value, forOtherChoice);
           }
         },
         strip: (ev) => {
           const val = typeof ev.value === "string" ? ev.value : "";
           if (val === "plan") {
-            input.onTogglePlan();
-          } else if (val === "fast" && input.fastModeControl) {
-            input.onToggleFast(!input.fastModeControl.active);
-          } else if (val.startsWith("perm:")) {
-            const nextMode = val.slice(5) as RuntimeMode;
-            input.onPickRuntimeMode(nextMode);
+            input.onTogglePlan(forOtherChoice);
+          } else if (val === "fast" && effectiveFastControl) {
+            input.onToggleFast(!effectiveFastControl.active, forOtherChoice);
           } else if (val.startsWith("opt:")) {
             const optId = val.slice(4);
-            const opt = (input.extraOptions ?? []).find((o) => o.id === optId);
+            const opt = effectiveExtraOptions.find((o) => o.id === optId);
             if (opt && opt.kind === "boolean") {
-              input.onChangeExtraOption?.(opt.id, !opt.value);
+              input.onChangeExtraOption?.(opt.id, !opt.value, forOtherChoice);
             }
           }
         },
@@ -370,9 +399,9 @@ export function renderUnifiedModelOverlay(input: {
     {
       anchor: "composer",
       density: "snug",
-      ...(scopes ? { scopes, scope: activeScope, scopeStyle: "rail" } : {}),
-      level: levelProp,
-      ...(stripItems.length > 0 ? { strip: { items: stripItems } } : {}),
+      ...(tabs ? { tabs, tab: activeScope } : {}),
+      ...(levelProp ? { level: levelProp } : {}),
+      ...(stripItems.length > 0 ? { strip: { label: "Options", items: stripItems } } : {}),
     },
   );
 }
@@ -445,24 +474,37 @@ export function renderRuntimeModePicker(input: {
       id: m.id,
       label: m.label,
       detail: m.detail,
-      dot: m.id === "full-access" ? "warn" : m.id === "approval-required" ? "accent" : "ok",
+      dot: m.id === "full-access" ? "warning" : m.id === "approval-required" ? "accent" : "success",
       disabled: !supported ? "Not supported by this provider" : undefined,
     };
   });
-  return renderSimpleListPicker({
-    key: "runtime_mode_picker",
-    size: "md",
-    title: "Runtime permission mode",
-    noun: "modes",
-    items,
-    selected: input.selectedId,
-    current: [input.currentMode],
-    primary: ["apply", "Apply"],
-    cancel: "Cancel",
-    onSelect: input.onSelect,
-    onPick: input.onPick,
-    onClose: input.onClose,
-  });
+  return withTspProps(
+    <picker
+      key="runtime_mode_picker"
+      size="md"
+      layout="cards"
+      preview="none"
+      title="Runtime permission mode"
+      icon="shield"
+      noun="modes"
+      focus="list"
+      selected={input.selectedId}
+      current={[input.currentMode]}
+      items={items}
+      order={items.map((item) => item.id)}
+      actions={[
+        { id: "apply", label: "Apply", keys: ["enter"], primary: true },
+        { id: "close", label: "Cancel", keys: ["esc"], end: true },
+      ]}
+      onSelect={(ev) => input.onSelect(ev.item as RuntimeMode)}
+      onActivate={(ev) => input.onPick(ev.item as RuntimeMode)}
+      onAction={{
+        apply: () => input.selectedId && input.onPick(input.selectedId),
+        close: () => input.onClose(),
+      }}
+    />,
+    { anchor: "composer", density: "snug" },
+  );
 }
 export function listItemNodeId(listNodeId: string, itemKey: string): string {
   return `${listNodeId}.${itemKey}`;

@@ -17,17 +17,21 @@ export {
   applyModelOptionValue,
   deriveContextMeterProps,
   mapEffortToGlyphLevel,
+  resolveComposerProviderQualifier,
+  resolveComposerProviderQualifierIcon,
   resolveEffortControl,
   resolveExtraModelOptions,
   resolveFastModeControl,
   resolveModelDisplayLabel,
   resolveProviderCapabilities,
+  resolveVisiblePromptSuggestion,
   shortRuntimeModeLabel,
   type EffortGlyphLevel,
   type ResolvedEffortControl,
   type ResolvedExtraModelOption,
   type ResolvedFastModeControl,
   type ResolvedProviderCapabilities,
+  type ResolveVisiblePromptSuggestionInput,
 } from "./modelOptions.ts";
 export {
   extractSubagentTitle,
@@ -203,7 +207,11 @@ export function extractLatestTodoPhases(
   return null;
 }
 
-const INTERNAL_BG_TASK_PREFIX = "pull-request-watch:";
+const PR_WATCH_TASK_PREFIX = "pull-request-watch:";
+
+function isPrWatchTask(task: OrchestrationV2PendingBackgroundTask): boolean {
+  return task.taskId.startsWith(PR_WATCH_TASK_PREFIX);
+}
 
 const BG_TASK_KIND_ORDER: Record<OrchestrationV2PendingBackgroundTask["kind"], number> = {
   subagent: 0,
@@ -225,15 +233,23 @@ function bgTaskKindSingular(kind: OrchestrationV2PendingBackgroundTask["kind"]):
   }
 }
 
-function bgTaskKindCount(
-  kind: OrchestrationV2PendingBackgroundTask["kind"],
-  count: number,
-): string {
-  const base = bgTaskKindSingular(kind);
+function bgTaskDisplayBucket(task: OrchestrationV2PendingBackgroundTask): string {
+  return isPrWatchTask(task) ? "pr_watch" : task.kind;
+}
+
+function bgTaskBucketCount(bucket: string, count: number): string {
+  if (bucket === "pr_watch") {
+    return count === 1 ? "1 pull request" : `${count} pull requests`;
+  }
+  const base = bgTaskKindSingular(bucket as OrchestrationV2PendingBackgroundTask["kind"]);
   return count === 1 ? `1 ${base}` : `${count} ${base}s`;
 }
 
-function bgTaskIcon(kind: OrchestrationV2PendingBackgroundTask["kind"]): string {
+function bgTaskIcon(
+  kind: OrchestrationV2PendingBackgroundTask["kind"],
+  task?: OrchestrationV2PendingBackgroundTask,
+): string {
+  if (task && isPrWatchTask(task)) return "pr";
   switch (kind) {
     case "command":
       return "terminal";
@@ -255,7 +271,6 @@ export function extractPendingBackgroundTasks(
     if (!list) return;
     for (const task of list) {
       if (!task || typeof task.taskId !== "string" || task.taskId.length === 0) continue;
-      if (task.taskId.startsWith(INTERNAL_BG_TASK_PREFIX)) continue;
       if (!byId.has(task.taskId)) {
         byId.set(task.taskId, task);
       }
@@ -292,25 +307,37 @@ export function formatBackgroundTasksTitle(
       (typeof task.label === "string" && task.label.trim()) ||
       (typeof task.command === "string" && task.command.trim().slice(0, 72)) ||
       "";
-    const singular = bgTaskKindSingular(task.kind);
+    const singular = isPrWatchTask(task) ? "pull request" : bgTaskKindSingular(task.kind);
+    const alreadyPrefixed = /^(?:waiting|watching|running)\b/i.test(rawLabel);
     const title =
       rawLabel.length === 0 || rawLabel.toLowerCase() === singular
-        ? waiting
-          ? `Waiting on a ${singular}`
-          : `Running a ${singular}`
-        : waiting
-          ? `Waiting · ${rawLabel}`
-          : `Running · ${rawLabel}`;
-    return { title, icon: bgTaskIcon(task.kind) };
+        ? isPrWatchTask(task)
+          ? "Watching pull request"
+          : waiting
+            ? `Waiting on a ${singular}`
+            : `Running a ${singular}`
+        : alreadyPrefixed
+          ? rawLabel
+          : waiting
+            ? `Waiting · ${rawLabel}`
+            : `Running · ${rawLabel}`;
+    return { title, icon: bgTaskIcon(task.kind, task) };
   }
-  const counts = new Map<OrchestrationV2PendingBackgroundTask["kind"], number>();
+  if (tasks.length > 1 && tasks.every((t) => isPrWatchTask(t))) {
+    return {
+      title: `Watching ${tasks.length} pull requests`,
+      icon: "pr",
+    };
+  }
+  const counts = new Map<string, number>();
   for (const t of tasks) {
-    counts.set(t.kind, (counts.get(t.kind) ?? 0) + 1);
+    const bucket = bgTaskDisplayBucket(t);
+    counts.set(bucket, (counts.get(bucket) ?? 0) + 1);
   }
-  const summary = [...counts.entries()].map(([k, n]) => bgTaskKindCount(k, n)).join(", ");
+  const summary = [...counts.entries()].map(([b, n]) => bgTaskBucketCount(b, n)).join(", ");
   return {
     title: waiting ? `Waiting on ${summary}` : `Running ${summary}`,
-    icon: bgTaskIcon(tasks[0]?.kind ?? "command"),
+    icon: bgTaskIcon(tasks[0]?.kind ?? "command", tasks[0]),
   };
 }
 
@@ -399,11 +426,11 @@ export function renderOmpActivityRow(input: {
           return (
             <col key={`bgt_${task.taskId}`} gap="xs">
               <row key="hd" gap="xs" align="center">
-                <icon key="ic" name={bgTaskIcon(task.kind)} tone="muted" />
+                <icon key="ic" name={bgTaskIcon(task.kind, task)} tone="muted" />
                 <text key="lb">{label}</text>
                 <spacer key="sp" grow={1} />
                 <badge key="kd" tone="muted">
-                  {task.kind}
+                  {isPrWatchTask(task) ? "pr watch" : task.kind}
                 </badge>
               </row>
               {cmd ? (
@@ -492,19 +519,23 @@ export function renderOmpQueuedRunsRow(
 
 export function renderRuntimeModeSelect(input: {
   readonly value: RuntimeMode;
+  readonly supportedModes?: readonly RuntimeMode[];
   readonly onOpen: () => void;
 }): JSX.Element {
   const current = RUNTIME_MODES.find((m) => m.id === input.value);
+  const isFull = input.value === "full-access";
   return (
     <button
       key="rt_btn"
+      role={isFull ? "t3.composer.full_warn" : undefined}
       size="sm"
       variant="quiet"
-      icon="shield"
+      icon={isFull ? "shield" : undefined}
+      tone={isFull ? "warning" : undefined}
       title={`Permissions: ${current?.label ?? input.value} (Ctrl+R)`}
       onClick={() => input.onOpen()}
     >
-      {shortRuntimeModeLabel(input.value)}
+      {shortRuntimeModeLabel(input.value, input.supportedModes)}
     </button>
   );
 }

@@ -295,16 +295,45 @@ export function buildConfigOptions(input: BuildConfigOptionsInput): readonly Acp
   }
 
   // 5. Runtime permissions (appears under Tern's Settings button)
+  const allRuntimeOpts: readonly {
+    readonly value: RuntimeMode;
+    readonly name: string;
+    readonly description: string;
+  }[] = [
+    {
+      value: "approval-required",
+      name: "Supervised",
+      description: "Ask before commands and file changes",
+    },
+    {
+      value: "auto-accept-edits",
+      name: "Auto-accept edits",
+      description: "Auto-approve edits, ask before other actions",
+    },
+    {
+      value: "auto",
+      name: "Auto",
+      description: "Supported providers approve routine actions; others still ask",
+    },
+    {
+      value: "full-access",
+      name: "Full access",
+      description: "Allow commands and edits without prompts",
+    },
+  ];
+  const supportedRuntimeOpts = allRuntimeOpts.filter(
+    (opt) => caps.supportedRuntimeModes.includes(opt.value) || opt.value === input.runtimeMode,
+  );
   out.push({
     id: "runtime",
     name: "Permissions",
     type: "select",
     currentValue: input.runtimeMode,
-    options: [
-      { value: "approval-required", name: "Ask", description: "Confirm commands and edits" },
-      { value: "auto-accept-edits", name: "Auto edits", description: "Auto-approve file edits" },
-      { value: "full-access", name: "Full access", description: "Auto-approve edits and commands" },
-    ],
+    options: (supportedRuntimeOpts.length > 0 ? supportedRuntimeOpts : allRuntimeOpts).map((o) => ({
+      value: o.value,
+      name: o.name,
+      description: o.description,
+    })),
   });
 
   // 5. Project selector (always keep full option list so Tern never hides the control)

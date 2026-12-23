@@ -27,7 +27,9 @@ export function renderThreadPrefs(input: {
   readonly viaMux: boolean;
   readonly modelLabel: string;
   readonly runtimeMode: RuntimeMode;
+  readonly supportedRuntimeModes?: readonly RuntimeMode[];
   readonly interactionMode: ProviderInteractionMode;
+  readonly supportsPlanMode?: boolean;
   readonly draftEditorMode?: DraftEditorMode;
   readonly isSettled: boolean;
   readonly isPinned?: boolean;
@@ -37,6 +39,20 @@ export function renderThreadPrefs(input: {
   readonly onPage: (page: "thread" | "connection") => void;
   readonly callbacks: ThreadPrefsCallbacks;
 }): JSX.Element {
+  const allowedRuntimeModes =
+    input.supportedRuntimeModes && input.supportedRuntimeModes.length > 0
+      ? RUNTIME_MODES.filter(
+          (m) => input.supportedRuntimeModes!.includes(m.id) || m.id === input.runtimeMode,
+        )
+      : RUNTIME_MODES;
+  const runtimeOptions = (allowedRuntimeModes.length > 0 ? allowedRuntimeModes : RUNTIME_MODES).map(
+    (m) => ({
+      value: m.id,
+      label: m.label,
+      detail: m.detail,
+    }),
+  );
+
   return (
     <prefs
       key="t3_prefs"
@@ -62,19 +78,19 @@ export function renderThreadPrefs(input: {
                     control: {
                       k: "choice",
                       value: input.runtimeMode,
-                      options: RUNTIME_MODES.map((m) => ({
-                        value: m.id,
-                        label: m.label,
-                        detail: m.detail,
-                      })),
+                      options: runtimeOptions,
                     },
                   },
-                  {
-                    id: "plan_mode",
-                    label: "Plan mode",
-                    hint: "Ask the agent to produce a plan before editing files.",
-                    control: { k: "switch", on: input.interactionMode === "plan" },
-                  },
+                  ...(input.supportsPlanMode !== false
+                    ? [
+                        {
+                          id: "plan_mode",
+                          label: "Plan mode",
+                          hint: "Ask the agent to produce a plan before editing files.",
+                          control: { k: "switch" as const, on: input.interactionMode === "plan" },
+                        },
+                      ]
+                    : []),
                   {
                     id: "model",
                     label: "Model",

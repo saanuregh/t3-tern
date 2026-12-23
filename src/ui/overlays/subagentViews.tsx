@@ -137,6 +137,7 @@ export function formatSubagentRows(
 export function renderMinimalSubagentStrip(input: {
   readonly projection: OrchestrationV2ThreadProjection | null;
   readonly childShellsById?: ReadonlyMap<ThreadId, Pick<OrchestrationV2ThreadShell, "title">>;
+  readonly forceQuiet?: boolean;
   readonly onOpenSheet: () => void;
   readonly onOpenChildThread: (childThreadId: ThreadId) => void;
   readonly onOpenRemoteChild?: (remote: OrchestrationV2RemoteTaskChild) => void;
@@ -155,7 +156,7 @@ export function renderMinimalSubagentStrip(input: {
   const activeRows = sorted.filter((r) => r.isActive);
   const failedCount = sorted.filter((r) => r.isFailed).length;
   const total = sorted.length;
-  const quiet = activeRows.length === 0 && failedCount === 0;
+  const quiet = input.forceQuiet === true || (activeRows.length === 0 && failedCount === 0);
   const rowById = new Map(sorted.map((r) => [r.id, r]));
   const rowByName = new Map(sorted.map((r) => [r.title, r]));
 

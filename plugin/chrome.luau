@@ -250,10 +250,10 @@ function M.register(api: PluginApi, flows: PluginFlows)
 				local icon = "sparkle"
 				if lead.needsYou then
 					tone = "warn"
-					icon = "alert"
+					icon = "warn"
 				elseif lead.running then
 					tone = "accent"
-					icon = "refresh"
+					icon = "repeat"
 				end
 				return {
 					{
@@ -312,14 +312,14 @@ function M.register(api: PluginApi, flows: PluginFlows)
 		if meta.needsYou then
 			table.insert(segs, {
 				text = tostring(meta.statusBadgeLabel or "Needs you"),
-				icon = "alert",
+				icon = "warn",
 				tone = "warn",
 				command = "plugin.t3code.approve_pending",
 			})
 		elseif meta.running then
 			table.insert(segs, {
 				text = tostring(meta.workingLabel or "Working"),
-				icon = "refresh",
+				icon = "repeat",
 				tone = "accent",
 			})
 		end

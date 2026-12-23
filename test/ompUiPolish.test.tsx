@@ -8,6 +8,8 @@ import type {
   OrchestrationV2TurnItem,
   RunId,
 } from "../src/t3/contracts.ts";
+import { renderThreadComposerDock } from "../src/ui/thread/composer.tsx";
+import { renderThreadMainBlocks } from "../src/ui/thread/helpers.tsx";
 import { TurnItemRenderCache } from "../src/ui/turn/cache.ts";
 import { summarizeReadFileNames } from "../src/ui/turn/readGroup.tsx";
 import {
@@ -108,9 +110,28 @@ describe("Tern omp / tern-acpchat native UI patterns", () => {
     );
     const bashJson = JSON.stringify(bashNode.toJSON());
     expect(bashNode.toJSON().p?.role).toBe("omp.tool.bash");
-    expect(bashJson).toContain("omp.run");
     expect(bashJson).toContain("omp.tool.bash.output");
-    expect(bashJson).toContain("omp.run.foot");
+    expect(bashJson).not.toContain("omp.run.foot");
+
+    // Reasoning items wrap omp.thinking inside an omp.assistant chatPart="reply" so Tern's Fold Work
+    // folds thoughts directly into the "Worked for …" group with the brain icon.
+    const thoughtNode = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "reasoning",
+          text: "Inspecting the route matcher first.",
+          streaming: false,
+          startedAt: "2026-12-23T12:00:00.000Z",
+          completedAt: "2026-12-23T12:00:03.000Z",
+        }),
+        makeCallbacks(),
+      ),
+    );
+    const thoughtJson = thoughtNode.toJSON();
+    expect(thoughtJson.k).toBe("col");
+    expect(thoughtJson.p?.role).toBe("omp.assistant");
+    expect(thoughtJson.p?.chatPart).toBe("reply");
+    expect(JSON.stringify(thoughtJson)).toContain("omp.thinking");
 
     const grepNode = asNode(
       renderProjectedTurnItem(
@@ -234,5 +255,155 @@ describe("Tern omp / tern-acpchat native UI patterns", () => {
       providerTurns: [],
     });
     expect(empty).toBeNull();
+  });
+
+  test("pendingInDock approval renders floating card above folded composer and unfolds when typing", () => {
+    const decisions: string[] = [];
+    const apNode = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "approval_request",
+          status: "pending",
+          requestId: "req_dock_1" as never,
+          requestKind: "command",
+          command: "bun test",
+          reason: "Run test suite",
+        }),
+        makeCallbacks({
+          pendingInDock: true,
+          onApprovalDecision: (_id, d) => decisions.push(d),
+        }),
+      ),
+    );
+    const apJson = JSON.stringify(apNode.toJSON());
+    expect(apJson).toContain("t3.ap.panel");
+    expect(apJson).toContain("Run: bun test");
+    expect(apJson).toContain("Allow for session");
+    expect(apJson).toContain("Allow once");
+
+    const collectButtons = (n: Node, out: Node[] = []): Node[] => {
+      if (n.kind === "button") out.push(n);
+      for (const ch of n.children ?? []) {
+        if (ch instanceof Node) collectButtons(ch, out);
+      }
+      return out;
+    };
+    const btns = collectButtons(apNode);
+    for (const b of btns) {
+      void b.handlers?.onClick?.({} as never);
+    }
+    expect(decisions).toEqual(["decline", "acceptForSession", "accept"]);
+
+    const baseDock = {
+      activeThreadId: "thr_1" as never,
+      threadTitle: "Test thread",
+      running: true,
+      forceStopArmed: false,
+      activeRunStartedAt: Date.now() - 2000,
+      projection: null,
+      childShellsById: new Map(),
+      pendingRequestNodes: [apNode as never],
+      pendingAsk: {
+        id: "req_dock_1",
+        kind: "approval" as const,
+        title: "Run bun test",
+        takesText: true,
+        pendingCount: 1,
+        options: [],
+      },
+      parentThreadId: null,
+      parentThreadTitle: "Parent",
+      pendingAttachments: [],
+      draft: { text: "", cursor: 0, undoStack: [] },
+      hasDraftContent: false,
+      promptSuggestion: null,
+      interactionMode: "default" as const,
+      runtimeMode: "approval-required" as const,
+      modelLabel: "Sonnet 4.6",
+      effortControl: null,
+      fastModeControl: null,
+      isRemoteEnv: false,
+      hostLabel: "local",
+      hostUrl: "http://127.0.0.1:3774",
+      currentCwd: "/work/repo",
+      checkoutKindLabel: "Local checkout",
+      ctxMeter: null,
+      lastToast: null,
+      onStopRun: () => {},
+      onPromoteQueuedToSteer: () => {},
+      onCancelQueuedRun: () => {},
+      onOpenAgentsSheet: () => {},
+      onOpenChildThread: () => {},
+      onStopChildThread: () => {},
+      onSelectParentThread: () => {},
+      onRemovePendingAttachment: () => {},
+      onFocusEditor: () => {},
+      onEditDraft: () => {},
+      onUndoDraft: () => {},
+      onSendDraft: () => {},
+      onAttachFiles: () => {},
+      onTogglePlanMode: () => {},
+      onOpenRuntimePicker: () => {},
+      onToggleFastMode: () => {},
+      onOpenModelPicker: () => {},
+      onOpenThreadPicker: () => {},
+      onOpenPrefs: () => {},
+      onOpenShell: () => {},
+      onOpenBranchSheet: () => {},
+    };
+
+    const foldedDock = asNode(renderThreadComposerDock(baseDock)).toJSON();
+    const askDockChild = foldedDock.c?.find((c) => c.p?.role === "t3.ask.dock");
+    const composerChild = foldedDock.c?.find((c) => c.p?.role === "omp.editor");
+    expect(askDockChild).toBeDefined();
+    expect(composerChild?.p?.folded).toBe(true);
+
+    const typingDock = asNode(
+      renderThreadComposerDock({
+        ...baseDock,
+        draft: { text: "Please run only unit tests", cursor: 26, undoStack: [] },
+        hasDraftContent: true,
+      }),
+    ).toJSON();
+    const typingComposer = typingDock.c?.find((c) => c.p?.role === "omp.editor");
+    expect(typingComposer?.p?.folded).toBeUndefined();
+  });
+
+  test("renderThreadMainBlocks uses native omp.welcome chatPart on empty and draft threads", () => {
+    const emptyBlocks = renderThreadMainBlocks({
+      activeThreadId: "thr_1" as never,
+      draftMode: false,
+      draftProject: undefined,
+      draftWorkspaceMode: "root",
+      environmentLabel: "demo-host",
+      projection: {
+        thread: { id: "thr_1" } as never,
+        runs: [],
+        attempts: [],
+        providerThreads: [],
+        providerTurns: [],
+        turnItems: [],
+        visibleTurnItems: [],
+        runtimeRequests: [],
+        plans: [],
+        subagents: [],
+        checkpoints: [],
+      } as never,
+      threadTitle: "New thread",
+      projectTitle: "demo-app",
+      branchLabel: "main",
+      renderedItems: [],
+      hasEarlierHistory: false,
+      loadingEarlierHistory: false,
+      onOpenThreadPicker: () => {},
+      onOpenNewThread: () => {},
+      onSubmitSuggestion: () => {},
+      onLoadEarlierTurns: () => {},
+    });
+    expect(emptyBlocks).toHaveLength(1);
+    const welcomeJson = asNode(emptyBlocks[0]).toJSON();
+    expect(welcomeJson.k).toBe("card");
+    expect(welcomeJson.p?.role).toBe("omp.welcome");
+    expect(welcomeJson.p?.chatPart).toBe("welcome");
   });
 });

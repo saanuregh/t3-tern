@@ -412,7 +412,7 @@ describe("renderProjectedTurnItem", () => {
           type: "handoff_request",
           handoffStatus: "pending",
           environmentId: "env_mac",
-          label: "sr-m1-dev",
+          label: "laptop-dev",
         }),
         makeCallbacks({ onHandoffDecision: () => {} }),
       ),
@@ -427,7 +427,7 @@ describe("renderProjectedTurnItem", () => {
           type: "link_request",
           linkStatus: "pending",
           environmentId: "env_mac",
-          label: "sr-m1-dev",
+          label: "laptop-dev",
         }),
         makeCallbacks({ onLinkDecision: () => {} }),
       ),
@@ -521,6 +521,31 @@ describe("renderProjectedTurnItem", () => {
     );
     expect(JSON.stringify(htmlNode.toJSON())).toContain('"k":"web"');
     expect(JSON.stringify(htmlNode.toJSON())).toContain("Latency Trend");
+    expect(JSON.stringify(htmlNode.toJSON())).toContain('"h":420');
+
+    const tallHtmlNode = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "dynamic_tool",
+          toolName: "mcp__t3-code__html_render",
+          output: {
+            htmlRender: {
+              attachmentId: "att-tall-1",
+              title: "Composer Mocks",
+              height: 1820,
+            },
+          },
+        }),
+        makeCallbacks({
+          supportsWebNode: true,
+          assetUrls: new Map([
+            ["html:att-tall-1", "http://127.0.0.1:3774/api/assets/tok/mocks.html"],
+          ]),
+        }),
+      ),
+    );
+    expect(JSON.stringify(tallHtmlNode.toJSON())).toContain('"k":"web"');
+    expect(JSON.stringify(tallHtmlNode.toJSON())).toContain('"h":"55vh"');
 
     const mcpAppNode = asNode(
       renderProjectedTurnItem(
@@ -1258,5 +1283,52 @@ describe("renderProjectedTurnItem", () => {
     expect(formatDurationShort(119_600)).toBe("2m");
     expect(formatDurationShort(125_400)).toBe("2m 5s");
     expect(formatDurationShort(4_500)).toBe("4.5s");
+  });
+
+  test("assistant_message strips rendered local markdown images from <md> so pictures never render twice", () => {
+    const blobs = new Map<string, string>([["mdimg:/tmp/shot.png", "blob_shot_1"]]);
+    const msg = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          id: "ti-img-dedup",
+          type: "assistant_message",
+          text: "Here is the preview:\n\n![Shot](/tmp/shot.png)\n\n```md\n![CodeExample](/tmp/shot.png)\n```",
+          streaming: false,
+        }),
+        makeCallbacks({ attachmentBlobs: blobs }),
+      ),
+    );
+    const json = msg.toJSON();
+    const mdNode = (json.c ?? []).find((c) => typeof c === "object" && c && c.k === "md") as
+      { p?: { text?: string } } | undefined;
+    expect(mdNode?.p?.text).toContain("Here is the preview:");
+    expect(mdNode?.p?.text).not.toContain("![Shot](/tmp/shot.png)");
+    // Fenced code block examples must stay intact
+    expect(mdNode?.p?.text).toContain("![CodeExample](/tmp/shot.png)");
+
+    const mediaCol =
+      (json.c ?? []).find(
+        (c) =>
+          typeof c === "object" &&
+          c &&
+          c.k === "col" &&
+          (c.p as Record<string, unknown>)?.key === "md_media",
+      ) ?? (json.c ?? []).find((c) => typeof c === "object" && c && c.k === "col");
+    expect(JSON.stringify(mediaCol)).toContain("blob_shot_1");
+
+    // Image-only assistant message omits empty <md> completely
+    const onlyImg = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          id: "ti-img-only",
+          type: "assistant_message",
+          text: "![Only](/tmp/shot.png)",
+          streaming: false,
+        }),
+        makeCallbacks({ attachmentBlobs: blobs }),
+      ),
+    ).toJSON();
+    expect((onlyImg.c ?? []).some((c) => typeof c === "object" && c && c.k === "md")).toBe(false);
+    expect(JSON.stringify(onlyImg)).toContain("blob_shot_1");
   });
 });

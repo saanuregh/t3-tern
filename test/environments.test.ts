@@ -288,12 +288,12 @@ describe("multi-environment registry and unified inbox merging", () => {
     const localSnap = computeInboxSnapshot({
       descriptor: {
         environmentId: "env-local" as never,
-        label: "rk-sr-p16v",
+        label: "dev-workstation",
         serverVersion: "0.1.17",
       } as never,
       serverUrl: "http://127.0.0.1:3774",
       shell: {
-        projects: [{ id: "p-local", title: "t3-tern", workspaceRoot: "/home/sr/t3-tern" }],
+        projects: [{ id: "p-local", title: "t3-tern", workspaceRoot: "/work/t3-tern" }],
         threads: [
           {
             id: "t-local-1",
@@ -362,7 +362,7 @@ describe("multi-environment registry and unified inbox merging", () => {
       },
       {
         id: "env-local",
-        label: "rk-sr-p16v",
+        label: "dev-workstation",
         url: "http://127.0.0.1:3774",
         isLocal: true,
         snapshot: localSnap,
@@ -379,9 +379,9 @@ describe("multi-environment registry and unified inbox merging", () => {
 
     const merged = mergeMultiEnvInboxSnapshots(sources, { nowMs: now });
     expect(merged.connected).toBe(true);
-    expect(merged.environment).toBe("rk-sr-p16v +1");
+    expect(merged.environment).toBe("dev-workstation +1");
     expect(merged.environments?.map((e) => [e.label, e.connected])).toEqual([
-      ["rk-sr-p16v", true],
+      ["dev-workstation", true],
       ["mac-mini", false],
       ["prod-vps", true],
     ]);
@@ -493,9 +493,9 @@ describe("multi-environment registry and unified inbox merging", () => {
       await saveEnvironmentWithSecret(
         {
           id: "peer-stale",
-          label: "sr-m1-dev",
-          httpBaseUrl: "https://sr-m1-dev.ts.net",
-          wsBaseUrl: "wss://sr-m1-dev.ts.net",
+          label: "laptop-dev",
+          httpBaseUrl: "https://laptop-dev.ts.net",
+          wsBaseUrl: "wss://laptop-dev.ts.net",
           enabled: true,
           source: "peer-link",
           addedAt: "2026-12-21T10:00:00.000Z",

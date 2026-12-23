@@ -1,10 +1,13 @@
 import {
   formatIsoTimestamp,
   type ModelSelection,
+  type OrchestrationV2PromptSuggestion,
+  type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
   type ProviderOptionChoice,
   type ProviderOptionDescriptor,
   type ProviderOptionSelection,
+  type RunId,
   type RuntimeMode,
   type SelectProviderOptionDescriptor,
   type ServerConfig,
@@ -430,8 +433,69 @@ export interface ResolvedProviderCapabilities {
 const ALL_RUNTIME_MODES: readonly RuntimeMode[] = [
   "approval-required",
   "auto-accept-edits",
+  "auto",
   "full-access",
 ];
+
+export interface ResolveVisiblePromptSuggestionInput {
+  readonly suggestion: OrchestrationV2PromptSuggestion;
+  readonly enabled?: boolean;
+  readonly dismissedRunIds?: ReadonlySet<string>;
+  readonly runs?: readonly OrchestrationV2Run[];
+  readonly latestRunId?: string | null;
+  readonly latestRunStatus?: string | null;
+  readonly isRunning: boolean;
+  readonly isDraftMode: boolean;
+  readonly draftLaunching?: boolean;
+  readonly draftText: string;
+  readonly hasPendingAttachments?: boolean;
+  readonly hasPendingAsk?: boolean;
+}
+
+/**
+ * Mirrors T3 Code's `visiblePromptSuggestion` rules:
+ * - Requires `promptSuggestionsEnabled !== false`, non-empty text, empty idle composer, no pending
+ *   attachments or interactive approval/question card, and not dismissed for this `runId`.
+ * - When thread runs are loaded, the suggestion must belong to the latest non-rolled-back run and
+ *   that run must have status `"completed"` (never show stale suggestions from earlier/failed runs).
+ */
+export function resolveVisiblePromptSuggestion(
+  input: ResolveVisiblePromptSuggestionInput,
+): { readonly runId: RunId; readonly text: string } | null {
+  if (input.enabled === false) return null;
+  const suggestion = input.suggestion;
+  if (!suggestion || suggestion.text.trim().length === 0) return null;
+  if (
+    input.isRunning ||
+    input.isDraftMode ||
+    input.draftLaunching ||
+    input.draftText.length > 0 ||
+    input.hasPendingAttachments ||
+    input.hasPendingAsk
+  ) {
+    return null;
+  }
+  if (input.dismissedRunIds?.has(suggestion.runId)) return null;
+
+  if (input.runs && input.runs.length > 0) {
+    let latest: OrchestrationV2Run | null = null;
+    for (let i = input.runs.length - 1; i >= 0; i -= 1) {
+      const r = input.runs[i]!;
+      if (r.status !== "rolled_back") {
+        latest = r;
+        break;
+      }
+    }
+    if (!latest || latest.id !== suggestion.runId || latest.status !== "completed") {
+      return null;
+    }
+  } else if (input.latestRunId) {
+    if (input.latestRunId !== suggestion.runId) return null;
+    if (input.latestRunStatus && input.latestRunStatus !== "completed") return null;
+  }
+
+  return { runId: suggestion.runId, text: suggestion.text };
+}
 
 export function resolveProviderCapabilities(
   serverConfig: ServerConfig,
@@ -448,15 +512,91 @@ export function resolveProviderCapabilities(
   return { supportedRuntimeModes, supportsPlanMode };
 }
 
-export function shortRuntimeModeLabel(mode: RuntimeMode): string {
+export function shortRuntimeModeLabel(
+  mode: RuntimeMode,
+  supportedModes?: readonly RuntimeMode[],
+): string {
   switch (mode) {
     case "approval-required":
       return "Ask";
     case "auto-accept-edits":
+      return supportedModes?.includes("auto") ? "Auto edits" : "Auto";
+    case "auto":
       return "Auto";
     case "full-access":
       return "Full";
     default:
       return mode;
   }
+}
+
+const CANONICAL_DRIVER_NAMES: readonly (readonly [RegExp, string])[] = [
+  [/claude|anthropic/i, "Claude"],
+  [/antigravity/i, "Antigravity"],
+  [/codex/i, "Codex"],
+  [/openai/i, "OpenAI"],
+  [/copilot/i, "Copilot"],
+  [/cursor/i, "Cursor"],
+  [/gemini/i, "Gemini"],
+  [/opencode/i, "OpenCode"],
+  [/kiro/i, "Kiro"],
+];
+
+/**
+ * Returns a concise account discriminator for the composer model pill (e.g. "Personal" for
+ * "Claude Personal" when multiple Claude accounts exist), or undefined for the default/unambiguous
+ * provider so the pill stays uncluttered without redundant uppercase abbreviations like "CLA".
+ */
+export function resolveComposerProviderQualifier(
+  provider:
+    | {
+        readonly driver: string;
+        readonly displayName?: string;
+        readonly badgeLabel?: string;
+      }
+    | undefined,
+  sameDriverCount: number,
+): string | undefined {
+  if (!provider) return undefined;
+  const display = (provider.displayName ?? "").trim();
+  const badge = (provider.badgeLabel ?? "").trim();
+  const canonical =
+    CANONICAL_DRIVER_NAMES.find(([re]) => re.test(provider.driver) || re.test(display))?.[1] ?? "";
+
+  if (sameDriverCount <= 1) {
+    if (
+      badge &&
+      badge.toLowerCase() !== display.toLowerCase() &&
+      badge.toLowerCase() !== canonical.toLowerCase()
+    ) {
+      return badge.slice(0, 12);
+    }
+    return undefined;
+  }
+
+  const candidate = display || badge;
+  if (!candidate) return undefined;
+  if (canonical) {
+    if (candidate.toLowerCase() === canonical.toLowerCase()) return undefined;
+    const stripped = candidate.replace(new RegExp(`^${canonical}[\\s·:/-]+`, "i"), "").trim();
+    if (stripped.length > 0) return stripped.slice(0, 12);
+  }
+  return candidate.slice(0, 12);
+}
+
+/**
+ * Maps a non-default account qualifier (e.g. "Personal", "Work", "API") to a compact Tern icon
+ * name so the composer model pill stays narrow instead of printing full words.
+ */
+export function resolveComposerProviderQualifierIcon(
+  qualifier: string | undefined,
+): string | undefined {
+  const q = qualifier?.trim().toLowerCase();
+  if (!q) return undefined;
+  if (/\b(work|team|org|corp|company|enterprise|office|business)\b/.test(q)) return "users";
+  if (/\b(api|key|token)\b/.test(q)) return "key";
+  if (/\b(local|dev|laptop)\b/.test(q)) return "laptop";
+  if (/\b(cloud|remote|server|prod)\b/.test(q)) return "server";
+  if (/\b(pro|max|plus|fast|turbo)\b/.test(q)) return "bolt";
+  return "user";
 }

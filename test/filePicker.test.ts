@@ -64,8 +64,8 @@ describe("native file picker & D-Bus portal codec", () => {
         sig: "as",
         write: (w) => {
           const arr = new DbusWriter();
-          arr.writeString("file:///home/sr/photo.png");
-          arr.writeString("file:///home/sr/notes%20v2.pdf");
+          arr.writeString("file:///work/photo.png");
+          arr.writeString("file:///work/notes%20v2.pdf");
           const arrBytes = arr.toUint8Array();
           w.writeUint32(arrBytes.byteLength);
           w.writeRaw(arrBytes);
@@ -75,7 +75,7 @@ describe("native file picker & D-Bus portal codec", () => {
 
     const parsed = decodePortalResponseBody(resp.toUint8Array(), true);
     expect(parsed.responseCode).toBe(0);
-    expect(parsed.uris).toEqual(["file:///home/sr/photo.png", "file:///home/sr/notes%20v2.pdf"]);
+    expect(parsed.uris).toEqual(["file:///work/photo.png", "file:///work/notes%20v2.pdf"]);
   });
 
   test("infers attachment MIME types and classifies images vs general files", async () => {

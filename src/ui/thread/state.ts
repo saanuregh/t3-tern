@@ -64,6 +64,7 @@ export interface ThreadPaneState {
   resolvedGitBranch: string | null;
   resolvedGitBranchCwd: string | null;
   promptSuggestion: OrchestrationV2PromptSuggestion;
+  readonly dismissedPromptSuggestionRunIds: Set<string>;
   manuallyMarkedUnread: boolean;
   assetsVersion: number;
   draftMode: boolean;

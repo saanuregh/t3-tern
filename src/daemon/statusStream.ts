@@ -415,7 +415,12 @@ async function handleStatusStreamCommand(
   }
   if (cmd.cmd === "approve") {
     const decision: ProviderApprovalDecision =
-      cmd.decision === "acceptForSession" || cmd.decision === "decline" ? cmd.decision : "accept";
+      cmd.decision === "accept" ||
+      cmd.decision === "acceptForSession" ||
+      cmd.decision === "decline" ||
+      cmd.decision === "cancel"
+        ? cmd.decision
+        : "decline";
     try {
       const expectedReqId =
         typeof cmd.approvalRequestId === "string" ? cmd.approvalRequestId.trim() : "";

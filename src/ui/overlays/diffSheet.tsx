@@ -305,12 +305,12 @@ export function renderDiffPanelBody(input: {
                   : idx === 0;
               const fileCount = cp.files.length;
               const statusTone =
-                cp.status === "ready" ? "ok" : cp.status === "error" ? "error" : "muted";
+                cp.status === "ready" ? "success" : cp.status === "error" ? "error" : "muted";
               return (
                 <card
                   key={`cp_${cp.id}`}
                   head={`${isSelected ? "▸ " : ""}Turn ${cp.appRunOrdinal ?? cp.ordinalWithinScope} · ${fileCount} file${fileCount === 1 ? "" : "s"}`}
-                  tone={confirming ? "warn" : isSelected ? "accent" : "neutral"}
+                  tone={confirming ? "warning" : isSelected ? "accent" : "neutral"}
                 >
                   <row key="row" gap="sm" align="center" wrap>
                     <badge key="st" tone={statusTone}>
@@ -381,7 +381,7 @@ export function renderDiffPanelBody(input: {
               id: f.path,
               cells: {
                 path: f.path,
-                add: f.additions > 0 ? { text: `+${f.additions}`, tone: "ok" } : "0",
+                add: f.additions > 0 ? { text: `+${f.additions}`, tone: "success" } : "0",
                 del: f.deletions > 0 ? { text: `−${f.deletions}`, tone: "error" } : "0",
               },
             }))}

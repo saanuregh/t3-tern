@@ -236,15 +236,15 @@ export async function runWorkflowsTab(options: WorkflowsTabOptions): Promise<voi
 
     const statusDot = (
       status: WorkflowRun["status"],
-    ): "warn" | "accent" | "ok" | "bad" | "muted" => {
+    ): "warning" | "accent" | "success" | "error" | "muted" => {
       switch (status) {
         case "paused":
-          return "warn";
+          return "warning";
         case "running":
         case "waiting":
           return "accent";
         case "completed":
-          return "ok";
+          return "success";
         case "stopped":
         case "cancelled":
           return "muted";
@@ -312,7 +312,7 @@ export async function runWorkflowsTab(options: WorkflowsTabOptions): Promise<voi
               {
                 label: "Needs you",
                 value: String(needsCount),
-                tone: needsCount > 0 ? "warn" : "muted",
+                tone: needsCount > 0 ? "warning" : "muted",
               },
               {
                 label: "Running",
@@ -322,7 +322,7 @@ export async function runWorkflowsTab(options: WorkflowsTabOptions): Promise<voi
               {
                 label: "Paused",
                 value: String(pausedCount),
-                tone: pausedCount > 0 ? "warn" : "muted",
+                tone: pausedCount > 0 ? "warning" : "muted",
               },
               {
                 label: "Definitions",
@@ -389,7 +389,7 @@ export async function runWorkflowsTab(options: WorkflowsTabOptions): Promise<voi
                         return {
                           id: entry.key,
                           cells: {
-                            status: { text: "question", dot: "warn", tone: "warn" },
+                            status: { text: "question", dot: "warning", tone: "warning" },
                             ...(multiHost ? { host: entry.env.label } : {}),
                             workflow: q.name,
                             title: parsed.title,
@@ -405,7 +405,7 @@ export async function runWorkflowsTab(options: WorkflowsTabOptions): Promise<voi
                             status: {
                               text: run.status,
                               dot: statusDot(run.status),
-                              ...(run.status === "paused" ? { tone: "warn" as const } : {}),
+                              ...(run.status === "paused" ? { tone: "warning" as const } : {}),
                             },
                             ...(multiHost ? { host: entry.env.label } : {}),
                             workflow: run.workflow,
@@ -432,7 +432,7 @@ export async function runWorkflowsTab(options: WorkflowsTabOptions): Promise<voi
                     const qEnv = activeQuestionEntry.env;
                     const parsed = extractWorkflowQuestion(activeQuestion);
                     return (
-                      <card key="wf_q_card" head={parsed.title} tone="warn">
+                      <card key="wf_q_card" head={parsed.title} tone="warning">
                         <col key="qc" gap="sm">
                           <kv
                             key="qkv"

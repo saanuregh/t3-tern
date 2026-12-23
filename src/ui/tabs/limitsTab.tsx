@@ -635,7 +635,7 @@ export async function runLimitsTab(options: LimitsTabOptions): Promise<void> {
                           </text>
                         ) : null}
                         {g.needsUsageAccess ? (
-                          <text key="access" tone="warn">
+                          <text key="access" tone="warning">
                             Usage access not granted yet for this provider in T3 Code settings.
                           </text>
                         ) : null}
@@ -669,7 +669,7 @@ export async function runLimitsTab(options: LimitsTabOptions): Promise<void> {
                     {
                       label: "Cache savings",
                       value: formatUsd(usage.cacheSavingsUsd),
-                      tone: usage.cacheSavingsUsd > 0 ? "ok" : "muted",
+                      tone: usage.cacheSavingsUsd > 0 ? "success" : "muted",
                     },
                     {
                       label: "Total tokens",

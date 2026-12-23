@@ -1,5 +1,5 @@
 /** @jsxImportSource @stencil-hq/tern */
-import { node, type ActionEvent, type EditEvent, type JSX } from "@stencil-hq/tern";
+import { node, type ActionEvent, type EditEvent, type JSX, type MenuEntry } from "@stencil-hq/tern";
 import type {
   OrchestrationV2PendingBackgroundTask,
   OrchestrationV2PromptSuggestion,
@@ -13,28 +13,118 @@ import type {
 } from "../../t3/contracts.ts";
 
 import { computeDraftDecorations, type DraftState } from "../composer/draft.ts";
+import type { DraftEditorMode } from "../composer/draftEditor.ts";
 import {
   deriveContextMeterProps,
   renderMinimalSubagentStrip,
   renderOmpActivityRow,
   renderOmpQueuedRunsRow,
   renderQuietSubagentsPill,
-  renderRuntimeModeSelect,
+  resolveComposerProviderQualifierIcon,
+  resolveVisiblePromptSuggestion,
+  shortRuntimeModeLabel,
   type ResolvedEffortControl,
   type ResolvedFastModeControl,
 } from "../composer/ompDock.tsx";
 import type { PendingAsk } from "../keys/ask.ts";
 import { actionHint } from "../keys/threadActions.ts";
+import { RUNTIME_MODES } from "../overlays/modals.tsx";
 import type { StagedPendingAttachment } from "./assets.ts";
 import { withTspProps } from "../tern/tspProps.ts";
 
 export const THREAD_SURFACE_CSS = `
-[data-role="t3.composer.pending"] {
-  margin-bottom: 0 !important;
+/* ---------- Welcome header hero typography (matches Tern native ACP welcome card) */
+[data-role="omp.welcome"] [data-role="t3.welcome.brand"] {
+  justify-content: center;
+}
+[data-role="omp.welcome"] [data-role="t3.welcome.col"] {
+  align-items: center;
+}
+[data-role="omp.welcome"] [data-role="t3.welcome.name"] {
+  font-size: 40px;
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: -0.025em;
+  color: var(--t1);
+}
+[data-role="omp.welcome"] [data-role="t3.welcome.sub"] {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--t3);
+  margin-top: 4px;
+}
+[data-role="omp.welcome"] [data-role="t3.welcome.tip"] {
+  justify-content: center;
+  align-items: center;
+  margin-top: 10px;
+  color: var(--t3);
+}
+[data-role="omp.welcome"] [data-role="t3.welcome.tip"] > .sf-icon,
+[data-role="omp.welcome"] [data-role="t3.welcome.tip"] > .sf-icon svg {
+  width: 14px;
+  height: 14px;
+  color: var(--warn, var(--t3));
+}
+/* ---------- Floating pending approval / question card above the composer (matches Tern native ACP) */
+[data-role="t3.ask.dock"] {
+  width: min(736px, calc(100% - 32px));
+  margin: 0 auto 8px auto;
+  border-radius: 16px;
+  border: 1px solid var(--l2);
+  background: var(--sf-composer-bg, light-dark(rgb(255 255 255 / 92%), rgb(40 44 52 / 78%)));
+  box-shadow: 0 4px 20px light-dark(rgb(0 0 0 / 7%), rgb(0 0 0 / 34%));
+  overflow: hidden;
   gap: 0 !important;
 }
+.sf-width-wide [data-role="t3.ask.dock"] {
+  width: min(856px, calc(100% - 32px));
+}
+.sf-width-full [data-role="t3.ask.dock"] {
+  width: calc(100% - 32px);
+}
+[data-role="t3.ask.more"] {
+  padding: 6px 18px 8px 18px;
+  font-size: 12px;
+  color: var(--t3);
+  border-top: 1px solid var(--l1);
+}
+[data-role="t3.ap.panel"] {
+  gap: 0 !important;
+}
+[data-role="t3.ap.body"] {
+  padding: 14px 20px 12px 20px;
+  gap: 10px;
+}
+[data-role="t3.ap.title"] {
+  font-size: 14px;
+  font-weight: 550;
+  line-height: 1.4;
+  color: var(--t1);
+}
+[data-role="t3.ap.reason"] {
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--t2);
+}
+[data-role="t3.ap.code"] {
+  border-radius: 8px;
+  border: 1px solid var(--l1);
+  background: light-dark(rgb(0 0 0 / 3%), rgb(18 20 26 / 75%));
+}
+[data-role="t3.ap.foot"] {
+  padding: 10px 16px;
+  border-top: 1px solid var(--l1);
+  gap: 8px;
+  align-items: center;
+}
+[data-role="t3.ap.foot"] button {
+  height: 30px;
+  padding: 0 13px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+}
 [data-role="t3.q.panel"] {
-  border-bottom: 1px solid var(--l1);
   padding: 0;
   gap: 0;
 }
@@ -200,44 +290,92 @@ export const THREAD_SURFACE_CSS = `
   gap: 8px !important;
   align-items: center;
 }
-[data-role="t3.composer.trigger"] {
+/* Native-ACP-style model pill on the left of the composer bar */
+[data-role="omp.composer.model"] {
   height: 28px;
-  padding: 0 8px;
-  border-radius: 8px;
-  gap: 5px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--l1);
+  background: light-dark(rgb(0 0 0 / 3.5%), rgb(255 255 255 / 5%));
+  gap: 6px;
   align-items: center;
-  cursor: pointer;
+  flex: none;
+  transition: background 110ms ease, border-color 110ms ease;
 }
-[data-role="t3.composer.trigger"]:hover {
-  background: var(--fill-2);
+[data-role="omp.composer.model"]:hover {
+  background: light-dark(rgb(0 0 0 / 6.5%), rgb(255 255 255 / 9%));
+  border-color: var(--l2);
 }
-[data-role="t3.composer.prov"],
-[data-role="t3.composer.prov-marked"] {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 17px;
-  height: 17px;
+[data-role="omp.composer.model"] > .sf-icon,
+[data-role="omp.composer.model"] > .sf-icon svg {
+  width: 13px;
+  height: 13px;
   flex: none;
 }
-[data-role="t3.composer.prov-marked"] {
-  margin-right: 6px;
-}
-[data-role="t3.composer.pmark"] {
-  position: absolute;
-  right: -6px;
-  bottom: -3px;
-  padding: 0.5px 2.5px;
-  border-radius: 3px;
-  font-size: 7.5px;
-  line-height: 1.15;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  background: var(--bg-1);
+[data-role="t3.composer.model_lbl"] {
+  font-size: 13px;
+  font-weight: 500;
   color: var(--t1);
-  border: 1px solid var(--l2);
-  pointer-events: none;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-role="t3.composer.pmark_ic"],
+[data-role="t3.composer.pmark_ic"] svg {
+  width: 11px !important;
+  height: 11px !important;
+  color: var(--t3);
+  flex: none;
+}
+/* Inline metadata status strip inside the composer bar (matches Tern native ACP) */
+[data-role="omp.composer.bar"] > [data-role="omp.composer.mode"]:has(> [data-role="omp.composer.status"]) {
+  flex: 1 1 0 !important;
+  min-width: 0;
+  margin-left: 4px;
+  align-items: center;
+}
+[data-role="omp.composer.status"] {
+  flex: 1 1 0 !important;
+  min-width: 0;
+  height: 28px !important;
+  align-self: center;
+  background: transparent !important;
+  border: 0 !important;
+  border-top: 0 !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+}
+[data-role="omp.composer.status"]::before,
+[data-role="omp.composer.status"]::after {
+  display: none !important;
+  content: none !important;
+}
+[data-role="omp.composer.status"] .sf-st-row {
+  height: 28px;
+  padding: 0 2px;
+  gap: 4px;
+  align-items: center;
+  border: 0 !important;
+  border-top: 0 !important;
+  box-shadow: none !important;
+}
+[data-role="omp.composer.status"] .sf-seg {
+  height: 24px;
+  max-width: 210px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--t3);
+}
+[data-role="omp.composer.status"] .sf-seg-t {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-role="omp.composer.status"] .sf-seg:hover {
+  background: var(--fill-1);
+  color: var(--t1);
 }
 [data-role="t3.composer.send"] {
   flex: none;
@@ -245,9 +383,9 @@ export const THREAD_SURFACE_CSS = `
   align-items: center;
 }
 [data-role="t3.composer.send"] button:not([data-role="t3.composer.pill_btn"]) {
-  width: 28px !important;
-  height: 28px !important;
-  min-width: 28px !important;
+  width: 30px !important;
+  height: 30px !important;
+  min-width: 30px !important;
   padding: 0 !important;
   border-radius: 999px !important;
 }
@@ -259,21 +397,12 @@ export const THREAD_SURFACE_CSS = `
   border-radius: 999px !important;
   font-weight: 500;
 }
-[data-role="t3.composer.model_lbl"] {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-[data-role="t3.composer.effort_lbl"] {
-  flex: none;
-  white-space: nowrap;
-}
 /* Direct bar groups use role="omp.composer.mode" so Tern's native .sf-folded hides them cleanly
    beneath .sf-caption; restore normal color/alignment when unfolded. */
 .sf-row[data-role="omp.composer.bar"] > [data-role="omp.composer.mode"] {
   align-self: center;
   color: inherit;
+  flex: none;
 }
 .sf-row[data-role="omp.composer.bar"] > [data-role="omp.composer.mode"]:has([data-role="t3.composer.send"]) {
   flex: none;
@@ -283,6 +412,61 @@ export const THREAD_SURFACE_CSS = `
 /* Hide our desktop attach button whenever Tern's touch host injects its native .sf-attach (+) */
 .sf-row[data-role="omp.composer.bar"]:has(> .sf-attach) [data-role="t3.composer.attach"] {
   display: none;
+}
+/* Desktop + attach button: match 28px icon rhythm beside the ⚙ options menu */
+[data-role="t3.composer.attach"] {
+  width: 28px !important;
+  height: 28px !important;
+  min-width: 28px !important;
+  padding: 0 !important;
+  border-radius: 7px !important;
+}
+/* Composer ⚙ options menu: match 28px bar rhythm and open upward above the composer */
+[data-role="t3.composer.prefs"] {
+  display: inline-flex !important;
+  align-items: center !important;
+  height: 28px !important;
+  align-self: center !important;
+}
+[data-role="t3.composer.prefs"] > .sf-menu-trigger {
+  width: 28px !important;
+  height: 28px !important;
+  min-width: 28px !important;
+  padding: 0 !important;
+  border-radius: 7px !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+}
+[data-role="t3.composer.prefs"] .sf-menu-pop:not(.sf-menu-subpop) {
+  top: auto !important;
+  bottom: calc(100% + 8px) !important;
+  transform-origin: bottom left !important;
+}
+[data-role="t3.composer.prefs"] .sf-menu-subpop {
+  top: auto !important;
+  bottom: 0 !important;
+}
+/* Full chat-column width for embedded transcript images (never upscale tiny icons) */
+[data-role="t3.chat.image"] {
+  max-width: 100% !important;
+  max-height: none !important;
+}
+[data-role="t3.chat.image"] > .sf-img-frame {
+  max-width: 100% !important;
+  max-height: 760px !important;
+  height: auto !important;
+}
+/* Keep embedded <web> frames (html_render / MCP apps) clear of the floating composer dock:
+   Tern applies a 12px blur screen over native webviews while they stay overlapped by the dock. */
+[data-role="t3.html_render"] .sf-web-box.tall .sf-web-sizer,
+[data-role="t3.mcp_app"] .sf-web-box.tall .sf-web-sizer {
+  max-height: 55vh !important;
+}
+[data-role="omp.composer"],
+[data-role="omp.composer.bar"],
+[data-role="omp.composer.mode"] {
+  overflow: visible !important;
 }
 
 /* ---------- Narrow / phone viewport (<= 520px): touch targets, wrapping bar, mobile sheets */
@@ -316,12 +500,21 @@ export const THREAD_SURFACE_CSS = `
     max-width: 100%;
     gap: 6px !important;
   }
-  .sf-row[data-role="omp.composer.bar"] > [data-role="omp.composer.mode"] > button {
+  .sf-row[data-role="omp.composer.bar"] > [data-role="omp.composer.mode"] > button,
+  .sf-row[data-role="omp.composer.bar"] [data-role="t3.composer.prefs"] > .sf-menu-trigger {
     min-height: 36px;
     height: 36px;
     padding: 0 12px;
     border-radius: var(--ctl-r-touch, 18px);
     font-size: 14px;
+  }
+  .sf-row[data-role="omp.composer.bar"] [data-role="t3.composer.prefs"] {
+    height: 36px !important;
+  }
+  .sf-row[data-role="omp.composer.bar"] [data-role="t3.composer.prefs"] > .sf-menu-trigger {
+    width: 36px !important;
+    min-width: 36px !important;
+    padding: 0 !important;
   }
   .sf-row[data-role="omp.composer.bar"] [data-role="t3.composer.attach"] {
     width: 36px;
@@ -336,34 +529,35 @@ export const THREAD_SURFACE_CSS = `
     gap: 6px !important;
     flex-wrap: nowrap;
   }
-  [data-role="t3.composer.trigger"] {
+  [data-role="t3.ask.dock"] {
+    width: calc(100% - 16px);
+    margin: 0 auto 6px auto;
+    border-radius: 14px;
+  }
+  [data-role="t3.ap.body"] {
+    padding: 12px 14px 10px 14px;
+  }
+  [data-role="t3.ap.foot"] {
+    padding: 8px 12px;
+    flex-wrap: wrap;
+  }
+  [data-role="t3.ap.foot"] button {
+    min-height: 36px;
+    height: 36px;
+    font-size: 14px;
+  }
+  [data-role="omp.composer.model"] {
     min-height: 36px;
     height: 36px;
     min-width: 0;
     max-width: 100%;
     flex: 0 1 auto;
-    padding: 0 10px;
+    padding: 0 12px;
     border-radius: var(--ctl-r-touch, 18px);
     font-size: 14px;
   }
-  /* Inline 11px provider mark pill on phone (readable & avoids <11px tiny-text audit findings) */
-  [data-role="t3.composer.prov-marked"] {
-    width: auto;
-    height: auto;
-    margin-right: 0;
-    gap: 4px;
-  }
-  [data-role="t3.composer.pmark"] {
-    position: static;
-    right: auto;
-    bottom: auto;
-    padding: 1px 5px;
-    border-radius: 5px;
-    font-size: 11px;
-    line-height: 1.2;
-    font-weight: 600;
-    background: var(--fill-2);
-    border: 1px solid var(--l2);
+  [data-role="t3.composer.model_lbl"] {
+    font-size: 14px;
   }
   [data-role="t3.composer.send"] {
     flex: none;
@@ -382,23 +576,13 @@ export const THREAD_SURFACE_CSS = `
     white-space: nowrap;
   }
 
-  /* Footer status strip: 44px touch height + home-indicator clearance */
-  [data-role="t3.composer.foot"] {
-    height: auto;
-    min-height: 44px;
-    padding-bottom: max(0px, calc(var(--tn-home, 0px) * 0.45));
-    background: var(--tv-bg, var(--bg-2));
+  /* Inline metadata strip on phone: hide low-priority desktop metadata inside tight composer bar */
+  [data-role="omp.composer.bar"] > [data-role="omp.composer.mode"]:has(> [data-role="omp.composer.status"]),
+  [data-role="omp.composer.status"] {
+    display: none !important;
   }
-  [data-role="t3.composer.foot"] .sf-st-row,
-  [data-role="t3.composer.foot"] :is(.sf-st-l, .sf-st-r) {
-    align-self: stretch;
-    align-items: stretch;
-  }
-  [data-role="t3.composer.foot"] .sf-seg {
-    height: 44px;
-    align-items: center;
-    padding: 0 8px;
-    font-size: 12.5px;
+  .sf-row[data-role="omp.composer.bar"] > [data-role="omp.composer.mode"]:has([data-role="t3.composer.send"]) {
+    margin-left: auto;
   }
 
   /* Question card: finger-sized header, dismiss button, and option rows */
@@ -533,8 +717,15 @@ export interface ThreadComposerDockProps {
   readonly draft: DraftState;
   readonly hasDraftContent: boolean;
   readonly promptSuggestion: OrchestrationV2PromptSuggestion;
+  readonly promptSuggestionsEnabled?: boolean;
+  readonly dismissedPromptSuggestionRunIds?: ReadonlySet<string>;
   readonly interactionMode: ProviderInteractionMode;
   readonly runtimeMode: RuntimeMode;
+  readonly supportedRuntimeModes?: readonly RuntimeMode[];
+  readonly supportsPlanMode?: boolean;
+  readonly draftEditorMode?: DraftEditorMode;
+  readonly isSettled?: boolean;
+  readonly isPinned?: boolean;
   readonly modelLabel: string;
   readonly modelIcon?: string;
   readonly providerMark?: string;
@@ -574,15 +765,161 @@ export interface ThreadComposerDockProps {
   readonly onAttachFiles: () => void;
   readonly onTogglePlanMode: () => void;
   readonly onOpenRuntimePicker: () => void;
+  readonly onPickRuntimeMode?: (mode: RuntimeMode) => void;
+  readonly onChangeDraftEditorMode?: (mode: DraftEditorMode) => void;
   readonly onToggleFastMode: () => void;
   readonly onOpenModelPicker: () => void;
   readonly onOpenThreadPicker: () => void;
   readonly onOpenPrefs: () => void;
+  readonly onOpenConnectionPrefs?: () => void;
+  readonly onToggleSettle?: () => void;
+  readonly onTogglePin?: () => void;
+  readonly onForkThread?: () => void;
+  readonly onMarkUnread?: () => void;
+  readonly onSnooze?: () => void;
+  readonly onArchive?: () => void;
+  readonly onNewThread?: () => void;
   readonly onOpenShell: (cwd: string) => void;
   readonly onOpenBranchSheet: () => void;
   readonly onQuestionPrevious?: () => void;
   readonly onQuestionAdvanceOrSubmit?: () => void;
   readonly canAdvanceOrSubmitQuestion?: boolean;
+}
+
+export function buildComposerOptionsMenuItems(input: {
+  readonly runtimeMode: RuntimeMode;
+  readonly supportedRuntimeModes?: readonly RuntimeMode[];
+  readonly interactionMode: ProviderInteractionMode;
+  readonly supportsPlanMode?: boolean;
+  readonly draftEditorMode?: DraftEditorMode;
+  readonly hasDraftEditorChoice?: boolean;
+  readonly hasActiveThread: boolean;
+  readonly hasCwd: boolean;
+  readonly isSettled?: boolean;
+  readonly isPinned?: boolean;
+  readonly hasToggleSettle?: boolean;
+  readonly hasTogglePin?: boolean;
+  readonly hasForkThread?: boolean;
+  readonly hasMarkUnread?: boolean;
+  readonly hasSnooze?: boolean;
+  readonly hasArchive?: boolean;
+  readonly hasNewThread?: boolean;
+}): MenuEntry[] {
+  const allowedModes =
+    input.supportedRuntimeModes && input.supportedRuntimeModes.length > 0
+      ? RUNTIME_MODES.filter(
+          (m) => input.supportedRuntimeModes!.includes(m.id) || m.id === input.runtimeMode,
+        )
+      : RUNTIME_MODES;
+  const visibleModes = allowedModes.length > 0 ? allowedModes : RUNTIME_MODES;
+
+  const items: MenuEntry[] = [
+    { header: "Permissions" },
+    ...visibleModes.map((m) => ({
+      id: `perm:${m.id}`,
+      label: m.label,
+      radio: "perm",
+      checked: input.runtimeMode === m.id,
+    })),
+    "-",
+    { header: "Mode & Editor" },
+  ];
+
+  if (input.supportsPlanMode !== false) {
+    items.push({
+      id: "plan",
+      label: "Plan mode",
+      checked: input.interactionMode === "plan",
+      keys: ["shift", "Tab"],
+    });
+  }
+
+  if (input.hasDraftEditorChoice) {
+    items.push({
+      id: "draft_editor",
+      label: "Draft editor",
+      icon: "pen",
+      items: [
+        {
+          id: "editor:tern",
+          label: "Tern Editor",
+          radio: "editor",
+          checked: input.draftEditorMode !== "external",
+        },
+        {
+          id: "editor:external",
+          label: "External ($EDITOR)",
+          radio: "editor",
+          checked: input.draftEditorMode === "external",
+        },
+      ],
+    });
+  }
+
+  if (input.hasActiveThread) {
+    items.push("-", { header: "Thread" });
+    if (input.hasToggleSettle) {
+      items.push({
+        id: "settle",
+        label: input.isSettled ? "Unsettle thread" : "Settle thread",
+        icon: "check",
+        keys: ["ctrl", "D"],
+      });
+    }
+    if (input.hasTogglePin) {
+      items.push({
+        id: "pin",
+        label: input.isPinned ? "Unpin thread" : "Pin to top",
+        icon: "pin",
+      });
+    }
+    const moreItems: MenuEntry[] = [];
+    if (input.hasForkThread) {
+      moreItems.push({ id: "fork", label: "Fork thread…", icon: "git-branch" });
+    }
+    if (input.hasMarkUnread) {
+      moreItems.push({ id: "unread", label: "Mark unread", icon: "inbox" });
+    }
+    if (input.hasSnooze) {
+      moreItems.push({ id: "snooze", label: "Snooze…", icon: "clock" });
+    }
+    moreItems.push({
+      id: "shell",
+      label: "Open worktree shell",
+      icon: "terminal",
+      disabled: !input.hasCwd ? "Thread has no local workspace path" : undefined,
+    });
+    if (input.hasNewThread) {
+      moreItems.push({ id: "new_thread", label: "New thread…", icon: "plus" });
+    }
+    moreItems.push("-", {
+      id: "connection",
+      label: "Server & preferences…",
+      icon: "server",
+    });
+    items.push({
+      id: "more_thread",
+      label: "More actions",
+      icon: "more",
+      items: moreItems,
+    });
+    if (input.hasArchive) {
+      items.push({
+        id: "archive",
+        label: "Archive thread",
+        icon: "trash",
+        danger: true,
+      });
+    }
+  } else {
+    items.push("-", {
+      id: "connection",
+      label: "Server & preferences…",
+      icon: "server",
+    });
+  }
+
+  return items;
 }
 
 export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.Element {
@@ -641,23 +978,238 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
   const showSeparateAgentsStrip = !(activityRow !== null && quietAgentsPill !== null);
   const composerActive = Boolean(activeThreadId || props.draftMode);
 
-  const editorGhost =
-    composerActive &&
-    !running &&
-    !props.draftLaunching &&
-    draft.text.length === 0 &&
-    promptSuggestion?.text
-      ? promptSuggestion.text
-      : undefined;
+  const hasPendingInDock = pendingRequestNodes.length > 0;
+  const foldForApproval =
+    hasPendingInDock && props.pendingAsk?.kind === "approval" && !hasDraftContent;
+
+  const visibleSuggestion = composerActive
+    ? resolveVisiblePromptSuggestion({
+        suggestion: promptSuggestion,
+        enabled: props.promptSuggestionsEnabled,
+        dismissedRunIds: props.dismissedPromptSuggestionRunIds,
+        runs: projection?.runs,
+        isRunning: running,
+        isDraftMode: Boolean(props.draftMode),
+        draftLaunching: props.draftLaunching,
+        draftText: draft.text,
+        hasPendingAttachments: pendingAttachments.length > 0,
+        hasPendingAsk: Boolean(props.pendingAsk || hasPendingInDock),
+      })
+    : null;
+  const editorGhost = visibleSuggestion?.text;
   const editorDecor = computeDraftDecorations(draft.text, draft.cursor);
+
+  const idlePlaceholder = editorGhost ? "" : "Ask anything…";
+
+  const showHostSeg = Boolean(isRemoteEnv || props.reconnectingNotice || props.lastError);
+  const shortCheckoutLabel = (() => {
+    if (!currentCwd) return null;
+    const leaf = currentCwd.replace(/\/+$/, "").split("/").pop()?.trim();
+    if (!leaf) return null;
+    // Never show raw generated worktree hashes like `t3-c8ff9bcb-117e97d2347a51eb` in the composer
+    if (/^t3-[0-9a-f-]{12,}$/i.test(leaf)) return null;
+    return leaf;
+  })();
+  // Keep active-thread bar airy: show folder only when there is no branch label (e.g. non-git workspace)
+  const showCheckoutSeg = Boolean(
+    !props.draftMode && activeThreadId && currentCwd && shortCheckoutLabel && !branchLabel,
+  );
+
+  const inlineStatusBar = (
+    <row key="meta_wrap" role="omp.composer.mode" grow={1} align="center">
+      {withTspProps(
+        <status key="composer_foot" role="omp.composer.status" transparent>
+          {showHostSeg ? (
+            <seg
+              key="foot_env"
+              icon={isRemoteEnv ? "server" : "laptop"}
+              tone={props.reconnectingNotice ? "warning" : props.lastError ? "error" : undefined}
+              priority={3}
+              title={
+                props.reconnectingNotice
+                  ? `${props.reconnectingNotice} · Host: ${hostLabel} (${hostUrl})`
+                  : `Host: ${hostLabel} (${hostUrl}) · Thread options (${actionHint("prefs")})`
+              }
+              onClick={() => props.onOpenPrefs()}
+            >
+              {props.reconnectingNotice ? `${hostLabel} · reconnecting` : hostLabel}
+            </seg>
+          ) : null}
+          {props.draftMode ? (
+            <>
+              {props.draftProjectTitle ? (
+                <seg
+                  key="foot_proj"
+                  icon="folder"
+                  priority={2}
+                  title="Switch project for new thread"
+                  onClick={() => props.onOpenProjectPicker?.()}
+                >
+                  {props.draftProjectTitle}
+                </seg>
+              ) : null}
+              <seg
+                key="foot_ws"
+                icon={props.draftWorkspaceMode === "worktree" ? "git-branch" : undefined}
+                priority={2}
+                title={`Toggle Local checkout / New worktree (${actionHint("toggleWorktree")})`}
+                onClick={() => props.onToggleDraftWorkspaceMode?.()}
+              >
+                {props.draftWorkspaceMode === "worktree" ? "Worktree" : "Local"}
+              </seg>
+            </>
+          ) : showCheckoutSeg && currentCwd && shortCheckoutLabel ? (
+            <seg
+              key="foot_co"
+              icon="folder"
+              priority={1}
+              title={
+                isRemoteEnv && remoteSshHost
+                  ? `Open SSH shell on ${remoteSshHost} in ${currentCwd}`
+                  : `Open shell in ${currentCwd}`
+              }
+              onClick={() => props.onOpenShell(currentCwd)}
+            >
+              {shortCheckoutLabel}
+            </seg>
+          ) : null}
+          {(activeThreadId || props.draftMode) && branchLabel ? (
+            <seg
+              key="foot_br"
+              icon="git-branch"
+              priority={2}
+              title={
+                props.draftMode
+                  ? `Pick base branch for new thread (${actionHint("branch")})`
+                  : `${checkoutKindLabel}${currentCwd ? ` · ${currentCwd}` : ""} — switch branch, PR, or diffs (${actionHint("branch")})`
+              }
+              onClick={() => props.onOpenBranchSheet()}
+            >
+              {branchLabel}
+            </seg>
+          ) : null}
+          {primaryPr
+            ? (() => {
+                const snap = primaryPr.snapshot;
+                const watch = primaryPr.watch;
+                const isWatching = Boolean(watch && !watch.stoppedAt);
+                const failedCount = watch?.failedChecks?.length ?? 0;
+                const conflicting =
+                  watch?.conflicting === true ||
+                  snap?.mergeability?.toLowerCase() === "conflicting";
+                const needsRebase = watch?.rebaseRequired === true || snap?.rebaseRequired === true;
+                const checksState = snap?.checksState?.toLowerCase();
+                const rawState = snap?.isDraft ? "draft" : snap?.state?.toLowerCase();
+
+                const statusTag =
+                  failedCount > 0
+                    ? `✗ ${failedCount} failed`
+                    : conflicting
+                      ? "conflicts"
+                      : needsRebase
+                        ? "rebase"
+                        : checksState === "failure" || checksState === "error"
+                          ? "checks failed"
+                          : watch?.checksPending || checksState === "pending"
+                            ? isWatching
+                              ? "watching CI"
+                              : "checks…"
+                            : watch?.passed || checksState === "success"
+                              ? "✓"
+                              : isWatching
+                                ? "watching"
+                                : null;
+
+                const prTone: "success" | "error" | "warning" | "accent" | "muted" | undefined =
+                  failedCount > 0 ||
+                  conflicting ||
+                  checksState === "failure" ||
+                  checksState === "error"
+                    ? "error"
+                    : needsRebase || snap?.reviewDecision?.toLowerCase() === "changes_requested"
+                      ? "warning"
+                      : rawState === "merged" || watch?.passed || checksState === "success"
+                        ? "success"
+                        : isWatching || watch?.checksPending || checksState === "pending"
+                          ? "accent"
+                          : rawState === "closed" || rawState === "draft"
+                            ? "muted"
+                            : undefined;
+
+                const labelParts = [`#${primaryPr.number}`, statusTag].filter((p): p is string =>
+                  Boolean(p),
+                );
+
+                const prUrl = primaryPr.url?.trim() || undefined;
+                const tipParts = [
+                  `PR #${primaryPr.number}${snap?.title ? ` — ${snap.title}` : ""}`,
+                  rawState ? `State: ${rawState}` : null,
+                  snap?.reviewDecision ? `Review: ${snap.reviewDecision}` : null,
+                  failedCount > 0
+                    ? `Failed checks: ${watch!.failedChecks!.slice(0, 4).join(", ")}`
+                    : null,
+                  isWatching ? `Watching${watch?.until ? ` until ${watch.until}` : ""}` : null,
+                  prUrl ? "Click to open PR" : null,
+                ].filter((p): p is string => Boolean(p));
+
+                return (
+                  <seg
+                    key="foot_pr"
+                    icon="pr"
+                    tone={prTone}
+                    priority={2}
+                    title={tipParts.join(" · ")}
+                    href={prUrl}
+                    actions={prUrl ? { click: "open", menu: ["open", "copy"] } : undefined}
+                  >
+                    {labelParts.join(" · ")}
+                  </seg>
+                );
+              })()
+            : null}
+          {(linkedIssues && linkedIssues.length > 0
+            ? linkedIssues
+            : primaryIssue
+              ? [primaryIssue]
+              : []
+          ).map((iss, idx) => {
+            const issUrl = iss.url?.trim() || undefined;
+            return (
+              <seg
+                key={`foot_iss_${idx}`}
+                icon="link"
+                priority={1}
+                title={`Open ${iss.displayKey}${iss.title ? ` — ${iss.title}` : ""}`}
+                href={issUrl}
+                actions={issUrl ? { click: "open", menu: ["open", "copy"] } : undefined}
+              >
+                {iss.displayKey}
+              </seg>
+            );
+          })}
+          {ctxMeter ? (
+            <seg
+              key="foot_ctx"
+              side="right"
+              priority={1}
+              title={`Context window: ${ctxMeter.label}${ctxMeter.total ? ` / ${ctxMeter.total}` : ""}`}
+            >
+              {ctxMeter.label}
+            </seg>
+          ) : null}
+        </status>,
+        { composerPart: "extras" },
+      )}
+    </row>
+  );
 
   return (
     <col key="dock">
       {props.reconnectingNotice ? (
-        <card key="reconn" role="omp.error" head="Connection interrupted" tone="warn">
+        <card key="reconn" role="omp.error" head="Connection interrupted" tone="warning">
           <row key="reconn_row" gap="sm" align="center">
             <spinner key="reconn_sp" />
-            <text key="reconn_msg" tone="warn">
+            <text key="reconn_msg" tone="warning">
               {props.reconnectingNotice}
             </text>
           </row>
@@ -694,6 +1246,7 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
         ? renderMinimalSubagentStrip({
             projection,
             childShellsById,
+            forceQuiet: hasPendingInDock,
             onOpenSheet: () => props.onOpenAgentsSheet(),
             onOpenChildThread: (childId) => props.onOpenChildThread(childId),
             onOpenRemoteChild: props.onOpenRemoteChild,
@@ -701,18 +1254,20 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
           })
         : null}
 
+      {hasPendingInDock ? (
+        <col key="pending_reqs" role="t3.ask.dock" gap="none">
+          {pendingRequestNodes}
+          {props.pendingAsk && props.pendingAsk.pendingCount > 1 ? (
+            <text key="pending_more" role="t3.ask.more" tone="muted">
+              {`${props.pendingAsk.pendingCount - 1} more waiting — Ctrl+1…${props.pendingAsk.options.length} targets the first card`}
+            </text>
+          ) : null}
+        </col>
+      ) : null}
+
       {withTspProps(
         <col key="composer" role="omp.editor" tone={running ? "pending" : undefined}>
-          {pendingRequestNodes.length > 0 ? (
-            <col key="pending_reqs" role="t3.composer.pending" gap="xs">
-              {pendingRequestNodes}
-              {props.pendingAsk && props.pendingAsk.pendingCount > 1 ? (
-                <text key="pending_more" tone="muted">
-                  {`${props.pendingAsk.pendingCount - 1} more waiting — Ctrl+1…${props.pendingAsk.options.length} targets the first card`}
-                </text>
-              ) : null}
-            </col>
-          ) : props.waitingChildThread ? (
+          {!hasPendingInDock && props.waitingChildThread ? (
             <agent
               key="waiting_child"
               name={props.waitingChildThread.title}
@@ -800,21 +1355,18 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
                 maxLines={8}
                 placeholder={
                   !composerActive
-                    ? `Pick a thread (${actionHint("threads")}) or start a new one (${actionHint("newThread")})…`
+                    ? `Pick or start a thread…`
                     : props.draftLaunching
                       ? "Starting thread…"
                       : props.pendingAsk?.kind === "question"
-                        ? (props.pendingAsk.questionIndex ?? 0) + 1 <
-                          (props.pendingAsk.questionCount ?? 1)
-                          ? "Or type a custom answer… (Enter for next)"
-                          : "Or type a custom answer… (Enter to submit)"
+                        ? "Type a custom answer…"
                         : props.pendingAsk?.kind === "approval"
-                          ? "Type feedback to decline, or pick an option above…"
+                          ? "Type feedback to decline…"
                           : props.pendingAsk?.kind === "secret"
-                            ? "Open the masked secret sheet above, or decline"
+                            ? "Open the secret sheet above, or decline"
                             : running
-                              ? "Steer turn (Enter) or queue next (Alt+Enter)…"
-                              : `Ask anything · @ files · / commands · ${actionHint("palette")}`
+                              ? "Steer (Enter) or queue (Alt+Enter)…"
+                              : idlePlaceholder
                 }
                 onFocus={() => props.onFocusEditor()}
                 onEdit={(ev) => props.onEditDraft(ev)}
@@ -823,7 +1375,7 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
               />,
               {
                 markdown: true,
-                ...(editorGhost ? { ghost: editorGhost } : {}),
+                ghost: editorGhost ?? "",
                 ...(editorDecor.length > 0
                   ? {
                       decor: editorDecor.map((d) => ({
@@ -843,15 +1395,115 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
             <row key="bar" role="omp.composer.bar" gap="xs" align="center">
               {composerActive ? (
                 <>
+                  {withTspProps(
+                    <row
+                      key="model_trigger"
+                      role="omp.composer.model"
+                      gap="xs"
+                      align="center"
+                      title={
+                        providerLabel
+                          ? `${providerLabel} · ${modelLabel}${effortControl ? ` · ${effortControl.currentLabel}` : ""} — model & effort (${actionHint("model")})`
+                          : `Model & effort (${actionHint("model")})`
+                      }
+                      onClick={() => props.onOpenModelPicker()}
+                    >
+                      <icon key="mic" name={modelIcon ?? "sparkles"} />
+                      <text key="mlbl" role="t3.composer.model_lbl" wrap="none">
+                        {modelLabel}
+                      </text>
+                      {providerMark ? (
+                        <icon
+                          key="pmark"
+                          role="t3.composer.pmark_ic"
+                          name={resolveComposerProviderQualifierIcon(providerMark) ?? "user"}
+                          tone="muted"
+                          title={providerLabel ?? providerMark}
+                        />
+                      ) : null}
+                      {effortControl
+                        ? withTspProps(<effort key="ef_ic" level={effortControl.glyphLevel} />, {
+                            composerPart: "effort",
+                          })
+                        : null}
+                      {fastModeControl?.active ? <icon key="fast_ic" name="bolt" /> : null}
+                      <icon key="mchev" name="chev" />
+                    </row>,
+                    { composerPart: "model" },
+                  )}
                   <row key="left_ctrls" role="omp.composer.mode" gap="xs" align="center">
                     <button
-                      key="attach_btn"
+                      key="att_btn"
                       role="t3.composer.attach"
                       size="sm"
                       variant="quiet"
                       icon="plus"
-                      title={`Attach files (${actionHint("attachFile")})`}
+                      title={`Attach file… (${actionHint("attachFile")})`}
                       onClick={() => props.onAttachFiles()}
+                    />
+                    <menu
+                      key="prefs_menu"
+                      role="t3.composer.prefs"
+                      icon="sliders"
+                      trigger="quiet"
+                      size="sm"
+                      variant="dense"
+                      align="start"
+                      title={`Permissions (${shortRuntimeModeLabel(runtimeMode, props.supportedRuntimeModes)}) & Thread options (${actionHint("prefs")})`}
+                      items={buildComposerOptionsMenuItems({
+                        runtimeMode,
+                        supportedRuntimeModes: props.supportedRuntimeModes,
+                        interactionMode,
+                        supportsPlanMode: props.supportsPlanMode,
+                        draftEditorMode: props.draftEditorMode,
+                        hasDraftEditorChoice: Boolean(props.onChangeDraftEditorMode),
+                        hasActiveThread: Boolean(activeThreadId && !props.draftMode),
+                        hasCwd: currentCwd !== null,
+                        isSettled: props.isSettled,
+                        isPinned: props.isPinned,
+                        hasToggleSettle: Boolean(props.onToggleSettle),
+                        hasTogglePin: Boolean(props.onTogglePin),
+                        hasForkThread: Boolean(props.onForkThread),
+                        hasMarkUnread: Boolean(props.onMarkUnread),
+                        hasSnooze: Boolean(props.onSnooze),
+                        hasArchive: Boolean(props.onArchive),
+                        hasNewThread: Boolean(props.onNewThread),
+                      })}
+                      onAction={{
+                        "perm:approval-required": () =>
+                          props.onPickRuntimeMode
+                            ? props.onPickRuntimeMode("approval-required")
+                            : props.onOpenRuntimePicker(),
+                        "perm:auto-accept-edits": () =>
+                          props.onPickRuntimeMode
+                            ? props.onPickRuntimeMode("auto-accept-edits")
+                            : props.onOpenRuntimePicker(),
+                        "perm:auto": () =>
+                          props.onPickRuntimeMode
+                            ? props.onPickRuntimeMode("auto")
+                            : props.onOpenRuntimePicker(),
+                        "perm:full-access": () =>
+                          props.onPickRuntimeMode
+                            ? props.onPickRuntimeMode("full-access")
+                            : props.onOpenRuntimePicker(),
+                        plan: () => props.onTogglePlanMode(),
+                        "editor:tern": () => props.onChangeDraftEditorMode?.("tern"),
+                        "editor:external": () => props.onChangeDraftEditorMode?.("external"),
+                        settle: () => props.onToggleSettle?.(),
+                        pin: () => props.onTogglePin?.(),
+                        fork: () => props.onForkThread?.(),
+                        unread: () => props.onMarkUnread?.(),
+                        snooze: () => props.onSnooze?.(),
+                        shell: () => {
+                          if (currentCwd) props.onOpenShell(currentCwd);
+                        },
+                        new_thread: () => props.onNewThread?.(),
+                        archive: () => props.onArchive?.(),
+                        connection: () =>
+                          props.onOpenConnectionPrefs
+                            ? props.onOpenConnectionPrefs()
+                            : props.onOpenPrefs(),
+                      }}
                     />
                     {interactionMode === "plan" ? (
                       <button
@@ -866,12 +1518,6 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
                         Plan
                       </button>
                     ) : null}
-                    {runtimeMode !== "full-access"
-                      ? renderRuntimeModeSelect({
-                          value: runtimeMode,
-                          onOpen: () => props.onOpenRuntimePicker(),
-                        })
-                      : null}
                     {fastModeControl?.active ? (
                       <button
                         key="fast_pill"
@@ -886,42 +1532,8 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
                       </button>
                     ) : null}
                   </row>
-                  <spacer key="sp" grow={1} />
-                  <row key="right_ctrls" role="omp.composer.mode" gap="sm" align="center">
-                    <row
-                      key="model_trigger"
-                      role="t3.composer.trigger"
-                      gap="xs"
-                      align="center"
-                      title={
-                        providerLabel
-                          ? `${providerLabel} · ${modelLabel} — model, effort, speed & permissions (${actionHint("model")})`
-                          : `Model, effort, speed & permissions (${actionHint("model")})`
-                      }
-                      onClick={() => props.onOpenModelPicker()}
-                    >
-                      <row
-                        key="mprov"
-                        role={providerMark ? "t3.composer.prov-marked" : "t3.composer.prov"}
-                        align="center"
-                      >
-                        <icon key="mic" name={modelIcon ?? "sparkles"} />
-                        {providerMark ? (
-                          <text key="pmark" role="t3.composer.pmark" wrap="none">
-                            {providerMark}
-                          </text>
-                        ) : null}
-                      </row>
-                      <text key="mlbl" role="t3.composer.model_lbl">
-                        {modelLabel}
-                      </text>
-                      {effortControl ? (
-                        <text key="ef_lbl" role="t3.composer.effort_lbl" tone="muted">
-                          {effortControl.currentLabel}
-                        </text>
-                      ) : null}
-                      {fastModeControl?.active ? <icon key="fast_ic" name="bolt" /> : null}
-                    </row>
+                  {inlineStatusBar}
+                  <row key="right_ctrls" role="omp.composer.mode" gap="xs" align="center">
                     <row key="send_grp" role="t3.composer.send" gap="sm" align="center">
                       {props.pendingAsk?.kind === "question" ? (
                         <>
@@ -1060,7 +1672,7 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
                   >
                     Browse threads
                   </button>
-                  <spacer key="sp_empty" grow={1} />
+                  {inlineStatusBar}
                 </>
               )}
             </row>,
@@ -1069,188 +1681,9 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
         </col>,
         {
           composerPart: "composer",
+          ...(foldForApproval ? { folded: true } : {}),
         },
       )}
-
-      <status key="composer_foot" role="t3.composer.foot" transparent>
-        <seg
-          key="foot_env"
-          icon={isRemoteEnv ? "server" : "laptop"}
-          tone={props.reconnectingNotice ? "warning" : props.lastError ? "error" : undefined}
-          priority={2}
-          title={
-            props.reconnectingNotice
-              ? `${props.reconnectingNotice} · Host: ${hostLabel} (${hostUrl})`
-              : `Host: ${hostLabel} (${hostUrl}) · Thread options (${actionHint("prefs")})`
-          }
-          onClick={() => props.onOpenPrefs()}
-        >
-          {props.reconnectingNotice ? `${hostLabel} · reconnecting` : hostLabel}
-        </seg>
-        {props.draftMode ? (
-          <>
-            {props.draftProjectTitle ? (
-              <seg
-                key="foot_proj"
-                icon="folder"
-                priority={1}
-                title="Switch project for new thread"
-                onClick={() => props.onOpenProjectPicker?.()}
-              >
-                {props.draftProjectTitle}
-              </seg>
-            ) : null}
-            <seg
-              key="foot_ws"
-              icon={props.draftWorkspaceMode === "worktree" ? "git-branch" : "folder"}
-              priority={1}
-              title={`Toggle Local checkout / New worktree (${actionHint("toggleWorktree")})`}
-              onClick={() => props.onToggleDraftWorkspaceMode?.()}
-            >
-              {props.draftWorkspaceMode === "worktree" ? "New worktree" : "Local checkout"}
-            </seg>
-          </>
-        ) : activeThreadId && currentCwd ? (
-          <seg
-            key="foot_co"
-            icon="folder"
-            priority={1}
-            title={
-              isRemoteEnv && remoteSshHost
-                ? `Open SSH shell on ${remoteSshHost} in ${currentCwd}`
-                : `Open shell in ${currentCwd}`
-            }
-            onClick={() => props.onOpenShell(currentCwd)}
-          >
-            {checkoutKindLabel}
-          </seg>
-        ) : null}
-        {ctxMeter ? (
-          <seg
-            key="foot_ctx"
-            side="right"
-            priority={2}
-            title={`Context window: ${ctxMeter.label}${ctxMeter.total ? ` / ${ctxMeter.total}` : ""}`}
-          >
-            {ctxMeter.label}
-          </seg>
-        ) : null}
-        {primaryPr
-          ? (() => {
-              const snap = primaryPr.snapshot;
-              const watch = primaryPr.watch;
-              const isWatching = Boolean(watch && !watch.stoppedAt);
-              const failedCount = watch?.failedChecks?.length ?? 0;
-              const conflicting =
-                watch?.conflicting === true || snap?.mergeability?.toLowerCase() === "conflicting";
-              const needsRebase = watch?.rebaseRequired === true || snap?.rebaseRequired === true;
-              const checksState = snap?.checksState?.toLowerCase();
-              const rawState = snap?.isDraft ? "draft" : snap?.state?.toLowerCase();
-
-              const statusTag =
-                failedCount > 0
-                  ? `✗ ${failedCount} failed`
-                  : conflicting
-                    ? "conflicts"
-                    : needsRebase
-                      ? "rebase"
-                      : checksState === "failure" || checksState === "error"
-                        ? "checks failed"
-                        : watch?.checksPending || checksState === "pending"
-                          ? isWatching
-                            ? "watching CI"
-                            : "checks…"
-                          : watch?.passed || checksState === "success"
-                            ? "✓"
-                            : isWatching
-                              ? "watching"
-                              : null;
-
-              const prTone: "success" | "error" | "warning" | "accent" | "muted" | undefined =
-                failedCount > 0 ||
-                conflicting ||
-                checksState === "failure" ||
-                checksState === "error"
-                  ? "error"
-                  : needsRebase || snap?.reviewDecision?.toLowerCase() === "changes_requested"
-                    ? "warning"
-                    : rawState === "merged" || watch?.passed || checksState === "success"
-                      ? "success"
-                      : isWatching || watch?.checksPending || checksState === "pending"
-                        ? "accent"
-                        : rawState === "closed" || rawState === "draft"
-                          ? "muted"
-                          : undefined;
-
-              const labelParts = [`#${primaryPr.number}`, rawState ?? null, statusTag].filter(
-                (p): p is string => Boolean(p),
-              );
-
-              const prUrl = primaryPr.url?.trim() || undefined;
-              const tipParts = [
-                `PR #${primaryPr.number}${snap?.title ? ` — ${snap.title}` : ""}`,
-                snap?.reviewDecision ? `Review: ${snap.reviewDecision}` : null,
-                failedCount > 0
-                  ? `Failed checks: ${watch!.failedChecks!.slice(0, 4).join(", ")}`
-                  : null,
-                isWatching ? `Watching${watch?.until ? ` until ${watch.until}` : ""}` : null,
-                prUrl ? "Click to open PR" : null,
-              ].filter((p): p is string => Boolean(p));
-
-              return (
-                <seg
-                  key="foot_pr"
-                  side="right"
-                  icon="pr"
-                  tone={prTone}
-                  priority={1}
-                  title={tipParts.join(" · ")}
-                  href={prUrl}
-                  actions={prUrl ? { click: "open", menu: ["open", "copy"] } : undefined}
-                >
-                  {labelParts.join(" · ")}
-                </seg>
-              );
-            })()
-          : null}
-        {(linkedIssues && linkedIssues.length > 0
-          ? linkedIssues
-          : primaryIssue
-            ? [primaryIssue]
-            : []
-        ).map((iss, idx) => {
-          const issUrl = iss.url?.trim() || undefined;
-          return (
-            <seg
-              key={`foot_iss_${idx}`}
-              side="right"
-              icon="link"
-              priority={1}
-              title={`Open ${iss.displayKey}${iss.title ? ` — ${iss.title}` : ""}`}
-              href={issUrl}
-              actions={issUrl ? { click: "open", menu: ["open", "copy"] } : undefined}
-            >
-              {iss.displayKey}
-            </seg>
-          );
-        })}
-        {(activeThreadId || props.draftMode) && branchLabel ? (
-          <seg
-            key="foot_br"
-            side="right"
-            icon="git-branch"
-            priority={3}
-            title={
-              props.draftMode
-                ? `Pick base branch for new thread (${actionHint("branch")})`
-                : `Switch branch, launch PR thread, or inspect diffs (${actionHint("branch")})`
-            }
-            onClick={() => props.onOpenBranchSheet()}
-          >
-            {branchLabel}
-          </seg>
-        ) : null}
-      </status>
 
       {lastToast
         ? (node("toast", {

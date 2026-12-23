@@ -600,7 +600,7 @@ export async function runSchedulesTab(options: SchedulesTabOptions): Promise<voi
 
     const statusBadgeCell = (task: ScheduledTask) => {
       if (task.blockedByPolicy) {
-        return { text: "blocked", dot: "bad" as const, tone: "bad" as const };
+        return { text: "blocked", dot: "error" as const, tone: "error" as const };
       }
       if (!task.enabled) {
         return { text: "paused", dot: "muted" as const, tone: "muted" as const };
@@ -610,11 +610,11 @@ export async function runSchedulesTab(options: SchedulesTabOptions): Promise<voi
         case "running":
           return { text: "running", dot: "accent" as const, tone: "accent" as const };
         case "queued":
-          return { text: "queued", dot: "warn" as const, tone: "warn" as const };
+          return { text: "queued", dot: "warning" as const, tone: "warning" as const };
         case "failed":
-          return { text: "failed", dot: "bad" as const, tone: "bad" as const };
+          return { text: "failed", dot: "error" as const, tone: "error" as const };
         case "succeeded":
-          return { text: "active", dot: "ok" as const, tone: "ok" as const };
+          return { text: "active", dot: "success" as const, tone: "success" as const };
         default:
           return { text: "scheduled", dot: "accent" as const, tone: "muted" as const };
       }
@@ -689,13 +689,13 @@ export async function runSchedulesTab(options: SchedulesTabOptions): Promise<voi
               {
                 label: "Active",
                 value: String(activeCount),
-                tone: activeCount > 0 ? "ok" : "muted",
+                tone: activeCount > 0 ? "success" : "muted",
               },
               { label: "Paused", value: String(pausedCount), tone: "muted" },
               {
                 label: "Attention",
                 value: String(attentionCount),
-                tone: attentionCount > 0 ? "bad" : "muted",
+                tone: attentionCount > 0 ? "error" : "muted",
               },
               { label: "Total runs", value: String(totalRuns) },
             ]}

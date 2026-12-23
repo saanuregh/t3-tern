@@ -51,8 +51,8 @@ export function renderInteractiveTurnItem(
         Boolean(rawCmd) && (rawCmd!.includes("\n") || rawCmd!.length > 72);
       const headerTarget = compactSingleLineTarget(
         isLongOrMultilineCmd
-          ? (item.summary ?? item.prompt ?? rawCmd ?? item.requestKind)
-          : (rawCmd ?? item.summary ?? item.prompt ?? item.requestKind),
+          ? (item.summary ?? item.prompt ?? item.detail ?? rawCmd ?? item.requestKind)
+          : (rawCmd ?? item.summary ?? item.prompt ?? item.detail ?? item.requestKind),
         72,
       );
       const approvedChip =
@@ -81,6 +81,61 @@ export function renderInteractiveTurnItem(
         item.reason?.trim() ||
         (item.prompt && item.prompt.trim() !== headerTarget ? item.prompt.trim() : undefined) ||
         "Allow this action?";
+      if (cb.pendingInDock) {
+        const heading = isCmd
+          ? `Run: ${headerTarget ?? "command"}`
+          : headerTarget || "Permission required";
+        const showReason =
+          Boolean(item.reason?.trim()) &&
+          item.reason!.trim() !== heading &&
+          item.reason!.trim() !== headerTarget;
+        return (
+          <col key={key} role="t3.ap.panel" gap="none">
+            <col key="body" role="t3.ap.body" gap="sm">
+              <text key="title" role="t3.ap.title" wrap="word">
+                {heading}
+              </text>
+              {showReason ? (
+                <text key="reason" role="t3.ap.reason" tone="muted" wrap="word">
+                  {item.reason!.trim()}
+                </text>
+              ) : null}
+              {rawCmd ? (
+                <code key="cmd" role="t3.ap.code" lang="bash">
+                  {ctx.truncateText(rawCmd, 2000)}
+                </code>
+              ) : null}
+            </col>
+            <row key="foot" role="t3.ap.foot" gap="sm" align="center">
+              <spacer key="sp" grow={1} />
+              <button
+                key="deny"
+                size="sm"
+                variant="default"
+                onClick={() => cb.onApprovalDecision(item.requestId, "decline")}
+              >
+                Deny
+              </button>
+              <button
+                key="session"
+                size="sm"
+                variant="default"
+                onClick={() => cb.onApprovalDecision(item.requestId, "acceptForSession")}
+              >
+                Allow for session
+              </button>
+              <button
+                key="once"
+                size="sm"
+                variant="primary"
+                onClick={() => cb.onApprovalDecision(item.requestId, "accept")}
+              >
+                Allow once
+              </button>
+            </row>
+          </col>
+        );
+      }
       return (
         <tool
           key={key}

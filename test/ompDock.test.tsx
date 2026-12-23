@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Node, plain } from "@stencil-hq/tern";
+import { buildConfigOptions } from "../src/acp/translate.ts";
+import type { ServerConfig } from "../src/t3/contracts.ts";
 
 import {
   applyEffortChoice,
@@ -167,7 +169,7 @@ describe("Tern native omp dock and prefs components", () => {
     expect(extractLatestTodoPhases(allDoneProjection)).toBeNull();
   });
 
-  test("renders quiet runtime mode button", () => {
+  test("renders quiet runtime mode button across all permission modes", () => {
     const sel = renderRuntimeModeSelect({
       value: "auto-accept-edits",
       onOpen: () => {},
@@ -177,16 +179,45 @@ describe("Tern native omp dock and prefs components", () => {
     expect(json.k).toBe("button");
     expect(json.p?.variant).toBe("quiet");
     expect(json.p?.text).toBe("Auto");
+
+    const disambiguated = (
+      renderRuntimeModeSelect({
+        value: "auto-accept-edits",
+        supportedModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
+        onOpen: () => {},
+      }) as unknown as Node
+    ).toJSON();
+    expect(disambiguated.p?.text).toBe("Auto edits");
+
+    const autoMode = (
+      renderRuntimeModeSelect({
+        value: "auto",
+        supportedModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
+        onOpen: () => {},
+      }) as unknown as Node
+    ).toJSON();
+    expect(autoMode.p?.text).toBe("Auto");
+
+    const fullMode = (
+      renderRuntimeModeSelect({
+        value: "full-access",
+        onOpen: () => {},
+      }) as unknown as Node
+    ).toJSON();
+    expect(fullMode.p?.text).toBe("Full");
+    expect(fullMode.p?.tone).toBe("warning");
   });
 
-  test("renders native Tern prefs sheet for T3 Code preferences", () => {
+  test("renders native Tern prefs sheet and ACP configOptions respecting provider permission capabilities", () => {
     const prefs = renderThreadPrefs({
-      environmentLabel: "rk-sr-p16v",
+      environmentLabel: "dev-workstation",
       serverUrl: "http://127.0.0.1:3774",
       viaMux: true,
       modelLabel: "gemini-4-neon",
-      runtimeMode: "auto-accept-edits",
+      runtimeMode: "auto",
+      supportedRuntimeModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
       interactionMode: "default",
+      supportsPlanMode: false,
       isSettled: false,
       page: "thread",
       onPage: () => {},
@@ -202,6 +233,110 @@ describe("Tern native omp dock and prefs components", () => {
     const json = (prefs as unknown as Node).toJSON();
     expect(json.k).toBe("prefs");
     expect(plain(prefs as unknown as Node)).toContain("T3 Code Preferences");
+    const serialized = JSON.stringify(json);
+    expect(serialized).toContain('"value":"auto"');
+    expect(serialized).not.toContain('"id":"plan_mode"');
+
+    const cfg: ServerConfig = {
+      environment: {
+        environmentId: "env1" as never,
+        label: "local",
+        serverVersion: "0.1.17",
+        capabilities: {},
+      },
+      providers: [
+        {
+          instanceId: "agy" as never,
+          driver: "antigravity",
+          enabled: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          showInteractionModeToggle: false,
+          supportedRuntimeModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
+          models: [{ slug: "gemini-4-neon", name: "Gemini Neon" }],
+          skills: [],
+          slashCommands: [],
+        },
+        {
+          instanceId: "claude" as never,
+          driver: "claudeAgent",
+          enabled: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          showInteractionModeToggle: true,
+          models: [{ slug: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" }],
+          skills: [],
+          slashCommands: [],
+        },
+        {
+          instanceId: "kiro" as never,
+          driver: "kiro",
+          enabled: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          showInteractionModeToggle: false,
+          supportedRuntimeModes: ["approval-required", "full-access"],
+          models: [{ slug: "kiro-default", name: "Kiro" }],
+          skills: [],
+          slashCommands: [],
+        },
+      ],
+    };
+
+    const agyOpts = buildConfigOptions({
+      serverConfig: cfg,
+      modelSelection: { instanceId: "agy" as never, model: "gemini-4-neon" },
+      interactionMode: "default",
+      runtimeMode: "auto",
+      projects: [],
+      projectId: null,
+      workspaceMode: "root",
+      isPreThread: false,
+    });
+    const agyRuntime = agyOpts.find((o) => o.id === "runtime");
+    expect(
+      agyRuntime?.type === "select"
+        ? agyRuntime.options.map((o) => ("value" in o ? o.value : ""))
+        : [],
+    ).toEqual(["approval-required", "auto-accept-edits", "auto", "full-access"]);
+    expect(agyOpts.find((o) => o.id === "mode")).toBeUndefined();
+
+    // Omitted supportedRuntimeModes means all 4 T3 Code runtime modes are supported (including "auto")
+    const claudeOpts = buildConfigOptions({
+      serverConfig: cfg,
+      modelSelection: { instanceId: "claude" as never, model: "claude-sonnet-4-6" },
+      interactionMode: "default",
+      runtimeMode: "auto-accept-edits",
+      projects: [],
+      projectId: null,
+      workspaceMode: "root",
+      isPreThread: false,
+    });
+    const claudeRuntime = claudeOpts.find((o) => o.id === "runtime");
+    expect(
+      claudeRuntime?.type === "select"
+        ? claudeRuntime.options.map((o) => ("value" in o ? o.value : ""))
+        : [],
+    ).toEqual(["approval-required", "auto-accept-edits", "auto", "full-access"]);
+    expect(claudeOpts.find((o) => o.id === "mode")).toBeDefined();
+
+    // Explicit provider subset (e.g. Kiro) restricts to declared modes
+    const kiroOpts = buildConfigOptions({
+      serverConfig: cfg,
+      modelSelection: { instanceId: "kiro" as never, model: "kiro-default" },
+      interactionMode: "default",
+      runtimeMode: "approval-required",
+      projects: [],
+      projectId: null,
+      workspaceMode: "root",
+      isPreThread: false,
+    });
+    const kiroRuntime = kiroOpts.find((o) => o.id === "runtime");
+    expect(
+      kiroRuntime?.type === "select"
+        ? kiroRuntime.options.map((o) => ("value" in o ? o.value : ""))
+        : [],
+    ).toEqual(["approval-required", "full-access"]);
   });
 
   test("deriveContextMeterProps handles JSON-serialized ISO timestamps without throwing", () => {
@@ -522,13 +657,8 @@ describe("Tern native omp dock and prefs components", () => {
     expect(sheetJson).toContain('"lightDismiss":true');
   });
 
-  test("renders Waiting background-task strip and expandable Details when idle with awaited command", () => {
-    const tasks = [
-      {
-        taskId: "pull-request-watch:pr-1",
-        kind: "monitor" as const,
-        description: "Internal PR watcher",
-      },
+  test("renders Waiting & Watching PR background-task strips and expandable Details", () => {
+    const commandOnly = [
       {
         taskId: "ba7h0hngh",
         kind: "command" as const,
@@ -537,7 +667,21 @@ describe("Tern native omp dock and prefs components", () => {
         command: "nix flake check -L --keep-going",
       },
     ];
-    const extracted = extractPendingBackgroundTasks(null, tasks);
+    const prWatches = [
+      {
+        taskId: "pull-request-watch:github.com/org/repo#4398",
+        kind: "monitor" as const,
+        awaited: true,
+        description: "Watching pull request #4398",
+      },
+      {
+        taskId: "pull-request-watch:github.com/org/repo#4436",
+        kind: "monitor" as const,
+        awaited: true,
+        description: "Watching pull request #4436",
+      },
+    ];
+    const extracted = extractPendingBackgroundTasks(null, commandOnly);
     expect(extracted.length).toBe(1);
     expect(extracted[0]!.taskId).toBe("ba7h0hngh");
 
@@ -545,11 +689,29 @@ describe("Tern native omp dock and prefs components", () => {
     expect(title.title).toBe("Waiting · Run the full flake check on nixpkgs unstable");
     expect(title.icon).toBe("terminal");
 
+    // Single and multiple PR-watch tasks stay visible with natural "Watching …" copy
+    const singlePr = extractPendingBackgroundTasks(null, [prWatches[0]!]);
+    expect(singlePr.length).toBe(1);
+    expect(formatBackgroundTasksTitle(singlePr, true)).toEqual({
+      title: "Watching pull request #4398",
+      icon: "pr",
+    });
+    const multiPr = extractPendingBackgroundTasks(null, prWatches);
+    expect(multiPr.length).toBe(2);
+    expect(formatBackgroundTasksTitle(multiPr, true)).toEqual({
+      title: "Watching 2 pull requests",
+      icon: "pr",
+    });
+    const mixed = extractPendingBackgroundTasks(null, [...prWatches, ...commandOnly]);
+    expect(formatBackgroundTasksTitle(mixed, true).title).toBe(
+      "Waiting on 1 command, 2 pull requests",
+    );
+
     const collapsed = renderOmpActivityRow({
       running: false,
       startedAtMs: null,
       projection: null,
-      pendingBackgroundTasks: tasks,
+      pendingBackgroundTasks: commandOnly,
       waitingStartedAtMs: Date.now() - 683_000,
       bgDetailsOpen: false,
       onToggleBgDetails: () => {},
@@ -566,7 +728,7 @@ describe("Tern native omp dock and prefs components", () => {
       running: false,
       startedAtMs: null,
       projection: null,
-      pendingBackgroundTasks: tasks,
+      pendingBackgroundTasks: commandOnly,
       waitingStartedAtMs: Date.now() - 683_000,
       bgDetailsOpen: true,
       onToggleBgDetails: () => {},

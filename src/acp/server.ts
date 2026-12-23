@@ -35,6 +35,7 @@ import {
   resolveEffortControl,
   resolveExtraModelOptions,
   resolveFastModeControl,
+  resolveProviderCapabilities,
 } from "../ui/composer/modelOptions.ts";
 import {
   AcpJsonRpcConnection,
@@ -1088,10 +1089,16 @@ export class T3AcpServer {
           session.interactionMode = value;
         }
       } else if (configId === "runtime") {
+        const supported = resolveProviderCapabilities(
+          this.#backend.serverConfig,
+          session.modelSelection,
+        ).supportedRuntimeModes;
         if (
-          value !== "approval-required" &&
-          value !== "auto-accept-edits" &&
-          value !== "full-access"
+          (value !== "approval-required" &&
+            value !== "auto-accept-edits" &&
+            value !== "auto" &&
+            value !== "full-access") ||
+          (supported.length > 0 && !supported.includes(value))
         ) {
           rejected = true;
         } else {

@@ -144,6 +144,8 @@ export function renderThreadOverlayLayer(
     case "models":
       return wrap(
         renderUnifiedModelOverlay({
+          serverConfig: state.liveServerConfig,
+          currentModelSelection: ctx.getCurrentModelSelection(),
           models: state.availableModels,
           currentModelId: ctx.getCurrentModelId(),
           query: ui.modelPickerQuery,
@@ -166,11 +168,12 @@ export function renderThreadOverlayLayer(
             ctx.render();
           },
           onPickModel: (choice) => void actions.pickModelChoice(choice, false),
-          onPickEffort: (id) => void actions.pickEffortChoice(id, false),
-          onToggleFast: () => void actions.toggleFastMode(),
-          onChangeExtraOption: (optId, val) => void actions.changeExtraModelOption(optId, val),
+          onPickEffort: (id, forChoice) => void actions.pickEffortChoice(id, false, forChoice),
+          onToggleFast: (_fast, forChoice) => void actions.toggleFastMode(forChoice),
+          onChangeExtraOption: (optId, val, forChoice) =>
+            void actions.changeExtraModelOption(optId, val, forChoice),
           onPickRuntimeMode: (mode) => void actions.pickRuntimeMode(mode),
-          onTogglePlan: () => void actions.togglePlanMode(),
+          onTogglePlan: (forChoice) => void actions.togglePlanMode(forChoice),
           onClearQuery: () => {
             ui.modelPickerQuery = "";
             ctx.render();
@@ -255,7 +258,9 @@ export function renderThreadOverlayLayer(
           viaMux: client.viaMux,
           modelLabel: d.modelLabel,
           runtimeMode: d.runtimeMode,
+          supportedRuntimeModes: d.supportedRuntimeModes,
           interactionMode: d.interactionMode,
+          supportsPlanMode: d.supportsPlanMode,
           draftEditorMode: state.draftEditorMode,
           isSettled: d.isSettled,
           isPinned: d.isPinned,

@@ -66,13 +66,13 @@ const SAMPLE_PROJECTS: OrchestrationProjectShell[] = [
   {
     id: "p1" as ProjectId,
     title: "t3-tern",
-    workspaceRoot: "/home/sr/projects/personal/t3-tern",
+    workspaceRoot: "/work/t3-tern",
     defaultModelSelection: null,
   } as OrchestrationProjectShell,
   {
     id: "p2" as ProjectId,
     title: "dotfiles",
-    workspaceRoot: "/home/sr/projects/personal/dotfiles",
+    workspaceRoot: "/work/dotfiles",
     defaultModelSelection: null,
   } as OrchestrationProjectShell,
 ];
@@ -234,6 +234,9 @@ describe("threadKeys modal and global key dispatcher", () => {
         draft.cursor = text.length;
         events.push(`accept:${text}`);
       },
+      dismissPromptSuggestion: () => {
+        events.push("dismiss-suggestion");
+      },
       isCurrentThreadRunning: () => running,
       isDraftMode: () => draftMode,
       runAction: (id) => events.push(`action:${id}`),
@@ -250,9 +253,19 @@ describe("threadKeys modal and global key dispatcher", () => {
       render: () => {},
     };
 
+    // Escape dismisses ghost prompt suggestion when idle & empty
+    dispatchThreadGlobalKey(makeKey({ name: "escape" }), ctx);
+    expect(events).toContain("dismiss-suggestion");
+
+    // Right Arrow also accepts ghost prompt suggestion when idle & empty (matching T3 Code)
+    dispatchThreadGlobalKey(makeKey({ name: "right" }), ctx);
+    expect(events).toContain("accept:run the 26.11 check too");
+    draft.text = "";
+    draft.cursor = 0;
+
     // Tab accepts ghost prompt suggestion when idle & empty
     dispatchThreadGlobalKey(makeKey({ name: "tab" }), ctx);
-    expect(events).toContain("accept:run the 26.11 check too");
+    expect(events.filter((e) => e === "accept:run the 26.11 check too").length).toBe(2);
 
     // Ctrl+A moves to line start, Ctrl+E moves back to line end (NOT hijacked by model picker!)
     dispatchThreadGlobalKey(makeKey({ name: "a", ctrl: true }), ctx);
@@ -472,6 +485,7 @@ describe("threadKeys modal and global key dispatcher", () => {
       resolvedGitBranch: null,
       resolvedGitBranchCwd: null,
       promptSuggestion: null,
+      dismissedPromptSuggestionRunIds: new Set(),
       manuallyMarkedUnread: false,
       assetsVersion: 0,
       draftMode: false,

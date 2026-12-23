@@ -16,7 +16,7 @@ import {
 
 const DESCRIPTOR = {
   environmentId: "env-1",
-  label: "rk-sr-p16v",
+  label: "dev-workstation",
   platform: { os: "linux", arch: "x64" },
   serverVersion: "0.1.17",
   capabilities: { terminalPanel: true },
@@ -484,7 +484,7 @@ describe("inbox snapshot categorization", () => {
       [
         {
           id: "env-1",
-          label: "rk-sr-p16v",
+          label: "dev-workstation",
           url: "http://127.0.0.1:3774",
           isLocal: true,
           snapshot: snap,

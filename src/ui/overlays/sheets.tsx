@@ -68,7 +68,7 @@ export function renderRemoteFileSheet(input: {
             </badge>
           ) : null}
           {input.file?.truncated ? (
-            <badge key="rfs_tr" tone="warn">
+            <badge key="rfs_tr" tone="warning">
               truncated
             </badge>
           ) : null}

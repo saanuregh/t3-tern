@@ -56,14 +56,18 @@ export interface ThreadActions {
   forkCurrentThread(runId?: RunId): Promise<void>;
   editAndRewindPrompt(text: string, prevRunId?: RunId): Promise<void>;
   togglePinThread(): Promise<void>;
-  togglePlanMode(): Promise<void>;
+  togglePlanMode(forChoice?: ModelChoice): Promise<void>;
   toggleSettleThread(): Promise<void>;
   stopActiveRun(): Promise<void>;
   isForceStopArmed(running: boolean, activeRunId: string | null): boolean;
   pickModelChoice(choice: ModelChoice, keepOpenForEffort?: boolean): Promise<void>;
-  toggleFastMode(): Promise<void>;
-  changeExtraModelOption(optionId: string, value: string | boolean): Promise<void>;
-  pickEffortChoice(choiceId: string, closeAfter?: boolean): Promise<void>;
+  toggleFastMode(forChoice?: ModelChoice): Promise<void>;
+  changeExtraModelOption(
+    optionId: string,
+    value: string | boolean,
+    forChoice?: ModelChoice,
+  ): Promise<void>;
+  pickEffortChoice(choiceId: string, closeAfter?: boolean, forChoice?: ModelChoice): Promise<void>;
   pickRuntimeMode(mode: RuntimeMode): Promise<void>;
 }
 
@@ -408,14 +412,26 @@ export function createThreadActions(deps: ThreadActionsDeps): ThreadActions {
       await toggleFlagWithUndo("pin", pinned, tid);
     },
 
-    async togglePlanMode() {
-      const caps = resolveProviderCapabilities(
-        state.liveServerConfig,
-        deps.getCurrentModelSelection(),
-      );
+    async togglePlanMode(forChoice) {
+      const targetSel = forChoice
+        ? { instanceId: forChoice.providerInstanceId, model: forChoice.model }
+        : deps.getCurrentModelSelection();
+      const caps = resolveProviderCapabilities(state.liveServerConfig, targetSel);
       if (!caps.supportsPlanMode) {
         deps.notify("Plan mode is not supported by this provider");
         return;
+      }
+      if (forChoice) {
+        await applyModelSelectionUpdate(
+          { instanceId: forChoice.providerInstanceId, model: forChoice.model },
+          {
+            message: `Model: ${forChoice.name}`,
+            closeModal: false,
+            onApplied: () => {
+              state.ui.modelPickerSelectedId = forChoice.id;
+            },
+          },
+        );
       }
       if (isDraftActive(state)) {
         state.draftInteractionMode = state.draftInteractionMode === "plan" ? "default" : "plan";
@@ -488,26 +504,42 @@ export function createThreadActions(deps: ThreadActionsDeps): ThreadActions {
       });
     },
 
-    async toggleFastMode() {
-      const sel = deps.getCurrentModelSelection();
+    async toggleFastMode(forChoice) {
+      const sel = forChoice
+        ? { instanceId: forChoice.providerInstanceId, model: forChoice.model }
+        : deps.getCurrentModelSelection();
       const ctrl = resolveFastModeControl(state.liveServerConfig, sel);
       if (!sel || !ctrl) return;
       await applyModelSelectionUpdate(applyFastModeToggle(sel, ctrl), {
         message: `${ctrl.label}: ${ctrl.active ? "Off" : "On"}`,
+        onApplied: forChoice
+          ? () => {
+              state.ui.modelPickerSelectedId = forChoice.id;
+            }
+          : undefined,
       });
     },
 
-    async changeExtraModelOption(optionId, value) {
-      const sel = deps.getCurrentModelSelection();
+    async changeExtraModelOption(optionId, value, forChoice) {
+      const sel = forChoice
+        ? { instanceId: forChoice.providerInstanceId, model: forChoice.model }
+        : deps.getCurrentModelSelection();
       if (!sel) return;
       const label = typeof value === "boolean" ? (value ? "On" : "Off") : value;
       await applyModelSelectionUpdate(applyModelOptionValue(sel, optionId, value), {
         message: `${optionId}: ${label}`,
+        onApplied: forChoice
+          ? () => {
+              state.ui.modelPickerSelectedId = forChoice.id;
+            }
+          : undefined,
       });
     },
 
-    async pickEffortChoice(choiceId, closeAfter = false) {
-      const sel = deps.getCurrentModelSelection();
+    async pickEffortChoice(choiceId, closeAfter = false, forChoice) {
+      const sel = forChoice
+        ? { instanceId: forChoice.providerInstanceId, model: forChoice.model }
+        : deps.getCurrentModelSelection();
       const ctrl = resolveEffortControl(state.liveServerConfig, sel);
       if (!sel || !ctrl) {
         deps.setModal("none");
@@ -515,15 +547,29 @@ export function createThreadActions(deps: ThreadActionsDeps): ThreadActions {
       }
       const choiceLabel = ctrl.choices.find((c) => c.id === choiceId)?.label ?? choiceId;
       await applyModelSelectionUpdate(applyEffortChoice(sel, ctrl.descriptor, choiceId), {
-        message: `${ctrl.descriptor.label}: ${choiceLabel}`,
+        message: forChoice
+          ? `${forChoice.name} · ${choiceLabel}`
+          : `${ctrl.descriptor.label}: ${choiceLabel}`,
         closeModal: closeAfter,
         onApplied: () => {
+          if (forChoice) state.ui.modelPickerSelectedId = forChoice.id;
           state.ui.effortPickerSelectedId = choiceId;
         },
       });
     },
 
     async pickRuntimeMode(mode) {
+      const supported = resolveProviderCapabilities(
+        state.liveServerConfig,
+        deps.getCurrentModelSelection(),
+      ).supportedRuntimeModes;
+      if (supported.length > 0 && !supported.includes(mode)) {
+        deps.notify(`Permission mode "${mode}" is not supported by this provider`, {
+          tone: "warning",
+        });
+        deps.setModal("none");
+        return;
+      }
       if (isDraftActive(state)) {
         state.draftRuntimeMode = mode;
         deps.setModal("none");

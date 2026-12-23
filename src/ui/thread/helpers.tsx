@@ -1,6 +1,6 @@
 /** @jsxImportSource @stencil-hq/tern */
 import { basename } from "node:path";
-import type { JSX } from "@stencil-hq/tern";
+import { span, type JSX } from "@stencil-hq/tern";
 import type {
   ModelSelection,
   OrchestrationProjectShell,
@@ -11,6 +11,7 @@ import type {
 } from "../../t3/contracts.ts";
 import { extractPlanDocItemId, type PlanDocComment } from "../turn/renderTurnItem.tsx";
 import { openRemoteShellInTern, openShellInTern } from "../tern/ternBlocks.ts";
+import { withTspProps } from "../tern/tspProps.ts";
 
 export function resolveRemoteSshHost(
   httpBaseUrl: string,
@@ -174,7 +175,7 @@ export function renderWorktreeSetupCard(input: {
       : isCancelled
         ? "Worktree setup cancelled"
         : "Worktree ready";
-  const tone = isFailed ? "error" : isRunning ? "accent" : isCancelled ? "warn" : "ok";
+  const tone = isFailed ? "error" : isRunning ? "accent" : isCancelled ? "warning" : "success";
   const branchMeta = snapshot.branch
     ? snapshot.baseRef
       ? `${snapshot.branch} ← ${snapshot.baseRef}`
@@ -186,7 +187,7 @@ export function renderWorktreeSetupCard(input: {
   return (
     <card key="wt_setup" head={head} meta={branchMeta} icon="git-branch" tone={tone}>
       <col key="wt_col" gap="xs">
-        {snapshot.stages.map((st) => {
+        {(Array.isArray(snapshot.stages) ? snapshot.stages : []).map((st) => {
           const stIcon =
             st.status === "done"
               ? "check"
@@ -258,6 +259,39 @@ export function renderWorktreeSetupCard(input: {
   );
 }
 
+function renderWelcomeCard(input: {
+  readonly title: string;
+  readonly subtitle: string;
+  readonly tip: string;
+  readonly actions?: JSX.Element;
+}): JSX.Element {
+  return withTspProps(
+    <card key="welcome" role="omp.welcome">
+      <row key="brand" role="t3.welcome.brand" gap="md" align="center">
+        <col key="title_col" role="t3.welcome.col" gap="none">
+          <text key="name" role="t3.welcome.name" wrap="none">
+            {span(input.title, "strong")}
+          </text>
+          <text key="sub" role="t3.welcome.sub" wrap="none">
+            {span(input.subtitle, "dim")}
+          </text>
+        </col>
+      </row>
+      <row key="tip" role="t3.welcome.tip" gap="sm" align="start">
+        <icon key="ic" name="lightbulb" />
+        <text key="tx" tone="muted">
+          {input.tip}
+        </text>
+      </row>
+      {input.actions ?? null}
+    </card>,
+    { chatPart: "welcome" },
+  );
+}
+
+const DEFAULT_WELCOME_TIP =
+  "Esc stops a turn · Ctrl+M model & effort · / commands · @ files · Ctrl+P palette";
+
 export function renderThreadMainBlocks(input: {
   readonly activeThreadId: ThreadId | null;
   readonly draftMode: boolean;
@@ -281,42 +315,50 @@ export function renderThreadMainBlocks(input: {
 }): JSX.Element[] {
   if (!input.activeThreadId) {
     if (input.draftMode) {
+      const wsLabel = input.draftWorkspaceMode === "worktree" ? "New worktree" : "Local checkout";
+      const subParts = [
+        input.draftProject?.title ?? null,
+        wsLabel,
+        input.branchLabel ?? null,
+      ].filter((p): p is string => Boolean(p));
       return [
-        <empty
-          key="draft_stage"
-          variant="center"
-          icon="sparkles"
-          title={input.draftProject ? input.draftProject.title : "New thread"}
-          text={
-            input.draftProject
-              ? `${input.draftWorkspaceMode === "worktree" ? "New worktree" : "Local checkout"}${input.branchLabel ? ` · ${input.branchLabel}` : ""} · ${input.draftProject.workspaceRoot}`
-              : "Pick a project below and start typing."
-          }
-        />,
+        renderWelcomeCard({
+          title: "T3 Code",
+          subtitle: subParts.length > 0 ? subParts.join(" · ") : input.environmentLabel,
+          tip: DEFAULT_WELCOME_TIP,
+        }),
       ];
     }
     return [
-      <empty
-        key="welcome"
-        variant="center"
-        icon="message"
-        title={`T3 Code · ${input.environmentLabel}`}
-        text="Pick a thread to resume or start a new thread."
-      >
-        <buttons key="empty_btns">
-          <button
-            key="pick"
-            variant="primary"
-            keys={["ctrl", "k"]}
-            onClick={input.onOpenThreadPicker}
-          >
-            Browse threads
-          </button>
-          <button key="new" variant="default" keys={["ctrl", "n"]} onClick={input.onOpenNewThread}>
-            New thread
-          </button>
-        </buttons>
-      </empty>,
+      renderWelcomeCard({
+        title: "T3 Code",
+        subtitle: input.environmentLabel,
+        tip: "Pick a thread to resume or start a new one.",
+        actions: (
+          <row key="empty_btns_row" gap="sm" align="center">
+            <spacer key="eb_l" grow={1} />
+            <buttons key="empty_btns">
+              <button
+                key="pick"
+                variant="primary"
+                keys={["ctrl", "k"]}
+                onClick={input.onOpenThreadPicker}
+              >
+                Browse threads
+              </button>
+              <button
+                key="new"
+                variant="default"
+                keys={["ctrl", "n"]}
+                onClick={input.onOpenNewThread}
+              >
+                New thread
+              </button>
+            </buttons>
+            <spacer key="eb_r" grow={1} />
+          </row>
+        ),
+      }),
     ];
   }
 
@@ -324,12 +366,13 @@ export function renderThreadMainBlocks(input: {
     return [<skeleton key="loading" shape="rows" rows={5} />];
   }
 
+  const wtStages = Array.isArray(input.worktreeSetup?.stages) ? input.worktreeSetup.stages : [];
   const wtNode =
     input.worktreeSetup &&
     (input.worktreeSetup.phase === "running" ||
       input.worktreeSetup.phase === "failed" ||
       input.worktreeSetup.phase === "cancelled" ||
-      input.worktreeSetup.stages.length > 0 ||
+      wtStages.length > 0 ||
       Boolean(input.worktreeSetup.setupScript))
       ? renderWorktreeSetupCard({
           snapshot: input.worktreeSetup,
@@ -338,29 +381,20 @@ export function renderThreadMainBlocks(input: {
         })
       : null;
 
+  const projectSub = [
+    input.projectTitle !== "No project" ? input.projectTitle : null,
+    input.branchLabel ?? null,
+  ]
+    .filter((p): p is string => Boolean(p))
+    .join(" · ");
+
   if (input.renderedItems.length === 0 && !wtNode) {
     return [
-      <col key="welcome_thread" gap="md" align="center">
-        <empty
-          key="wt_empty"
-          variant="center"
-          icon="sparkles"
-          title={input.threadTitle}
-          text={`${input.projectTitle}${input.branchLabel ? ` · ${input.branchLabel}` : ""} — type below to start a turn, or pick a prompt.`}
-        />
-        <suggestions
-          key="wt_sug"
-          variant="chips"
-          items={[
-            { text: "Summarize the current architecture of this repo" },
-            { text: "Check git status and recent commits" },
-            { text: "Run the test suite and report any failures" },
-          ]}
-          onActivate={(ev) => {
-            input.onSubmitSuggestion(ev.item);
-          }}
-        />
-      </col>,
+      renderWelcomeCard({
+        title: "T3 Code",
+        subtitle: projectSub || input.environmentLabel,
+        tip: DEFAULT_WELCOME_TIP,
+      }),
     ];
   }
 
@@ -382,7 +416,13 @@ export function renderThreadMainBlocks(input: {
             <spacer key="le_sp2" grow={1} />
           </row>,
         ]
-      : []),
+      : [
+          renderWelcomeCard({
+            title: "T3 Code",
+            subtitle: projectSub || input.environmentLabel,
+            tip: DEFAULT_WELCOME_TIP,
+          }),
+        ]),
     ...(wtNode ? [wtNode] : []),
     ...input.renderedItems,
   ];
