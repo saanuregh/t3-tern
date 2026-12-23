@@ -54,6 +54,7 @@ export interface ThreadActions {
   submitAndNextThread(): Promise<void>;
   submitAndNewThread(): Promise<void>;
   forkCurrentThread(runId?: RunId): Promise<void>;
+  editAndRewindPrompt(text: string, prevRunId?: RunId): Promise<void>;
   togglePinThread(): Promise<void>;
   togglePlanMode(): Promise<void>;
   toggleSettleThread(): Promise<void>;
@@ -354,6 +355,34 @@ export function createThreadActions(deps: ThreadActionsDeps): ThreadActions {
       try {
         const res = await client.forkThread(tid, runId ? { runId } : undefined);
         await deps.selectThread(res.threadId);
+      } catch (err) {
+        setError(err);
+        deps.render();
+      }
+    },
+
+    async editAndRewindPrompt(text, prevRunId) {
+      const tid = state.activeThreadId;
+      if (!tid) return;
+      if (deps.isCurrentThreadRunning()) {
+        deps.notify("Stop the running turn before rewinding", { tone: "warning" });
+        return;
+      }
+      try {
+        if (prevRunId) {
+          const res = await client.forkThread(tid, { runId: prevRunId });
+          await deps.selectThread(res.threadId);
+        } else {
+          const projectId =
+            state.threadState?.projection?.thread.projectId ??
+            state.shellSnapshot?.threads.find((t) => t.id === tid)?.projectId ??
+            null;
+          await deps.enterDraftMode({ projectId });
+        }
+        state.draft.text = text;
+        state.draft.cursor = text.length;
+        deps.render();
+        deps.focusEditor();
       } catch (err) {
         setError(err);
         deps.render();

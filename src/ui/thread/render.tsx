@@ -239,6 +239,7 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
     openFileViewerSheet: (filePath, line) => workspaceSheets.openFileViewerSheet(filePath, line),
     loadDiffs: (tab) => workspaceSheets.loadDiffs(tab),
     forkCurrentThread: (runId) => actions.forkCurrentThread(runId),
+    editAndRewindPrompt: (text, prevRunId) => actions.editAndRewindPrompt(text, prevRunId),
     openThreadShell: ctx.openThreadShell,
     queuePendingImage: (ev) => assets.queuePendingImage(ev),
     setModal: ctx.setModal,
@@ -273,6 +274,13 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
     visibleItems,
     transcriptCallbacks,
     state.assetsVersion,
+    projection
+      ? {
+          runs: projection.runs,
+          attempts: projection.attempts,
+          providerTurns: projection.providerTurns,
+        }
+      : undefined,
   );
   const restartNotices = (projection?.runs ?? [])
     .filter(

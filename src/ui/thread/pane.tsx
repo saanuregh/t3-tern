@@ -1476,15 +1476,8 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
   const render = (): void => renderScheduler.immediate();
   const scheduleRender = (): void => renderScheduler.coalesced();
 
-  // Keep running/waiting elapsed timers fresh even during silent command stretches.
-  const elapsedTickTimer = setInterval(() => {
-    if (!paneVisible || state.activeModal !== "none") return;
-    const hasBgWait = (activeShellThread()?.pendingBackgroundTasks?.length ?? 0) > 0;
-    if (isCurrentThreadRunning() || hasBgWait) scheduleRender();
-  }, 1_000);
-  if (typeof (elapsedTickTimer as { unref?: () => void }).unref === "function") {
-    (elapsedTickTimer as { unref: () => void }).unref();
-  }
+  // Tern natively clocks `<elapsed age={...}>` and `<tool age={...}>` on the GPU,
+  // so no 1-second full-pane JS re-render interval is needed during silent runs.
 
   const initialDriftNotice = driftTracker.checkDescriptor(client.descriptor);
   if (initialDriftNotice) {
@@ -1636,7 +1629,6 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     disposeDraftEditor();
     persistCurrentDraft();
     savedDrafts.dispose();
-    clearInterval(elapsedTickTimer);
     search.dispose();
     renderScheduler.dispose();
     writeOsc7501("clear");

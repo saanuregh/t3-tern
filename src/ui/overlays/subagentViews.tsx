@@ -9,7 +9,6 @@ import {
   type ThreadId,
 } from "../../t3/contracts.ts";
 import { formatSubagentDisplayTitle } from "../../t3/helpers.ts";
-import { actionHint } from "../keys/threadActions.ts";
 import { withTspProps } from "../tern/tspProps.ts";
 
 function mapSubagentTrayStatus(status: OrchestrationV2Subagent["status"]): string {
@@ -145,105 +144,116 @@ export function renderMinimalSubagentStrip(input: {
   if (subagents.length === 0) return null;
 
   const rows = formatSubagentRows(subagents, input.childShellsById);
-  const activeRows = rows.filter((r) => r.isActive);
-  const failedCount = rows.filter((r) => r.isFailed).length;
-  const total = rows.length;
-  const primaryActive = activeRows[0];
+  // Sort Error -> Active -> Done -> Cancelled (matches Tern `view/tray.rs`)
+  const sorted = [...rows].sort((a, b) => {
+    const rank = (r: FormattedSubagentRow) =>
+      r.isFailed ? 0 : r.isActive ? 1 : r.status === "completed" ? 2 : 3;
+    return rank(a) - rank(b);
+  });
+  const activeRows = sorted.filter((r) => r.isActive);
+  const failedCount = sorted.filter((r) => r.isFailed).length;
+  const total = sorted.length;
+  const quiet = activeRows.length === 0 && failedCount === 0;
+  const rowById = new Map(sorted.map((r) => [r.id, r]));
+  const rowByName = new Map(sorted.map((r) => [r.title, r]));
 
-  if (primaryActive) {
-    const countLabel =
-      total === 1
-        ? "1 agent"
-        : activeRows.length > 1
-          ? `${activeRows.length} working · ${total} agents`
-          : `${total} agents`;
+  const openRow = (row: FormattedSubagentRow) => {
+    if (row.childThreadId) {
+      input.onOpenChildThread(row.childThreadId);
+    } else if (row.remoteChild && input.onOpenRemoteChild) {
+      input.onOpenRemoteChild(row.remoteChild);
+    } else {
+      input.onOpenSheet();
+    }
+  };
 
-    return (
-      <row key="agents_strip" role="t3.agents.strip" gap="xs" align="center">
-        <row
-          key="ag_lead"
-          role="t3.agents.lead"
-          gap="xs"
-          align="center"
-          title={
-            primaryActive.childThreadId
-              ? `Open agent: ${primaryActive.title}`
-              : primaryActive.remoteChild
-                ? `Open remote agent on ${primaryActive.remoteChild.label}: ${primaryActive.title}`
-                : `Inspect agents (${total})`
-          }
-          onClick={() => {
-            if (primaryActive.childThreadId) {
-              input.onOpenChildThread(primaryActive.childThreadId);
-            } else if (primaryActive.remoteChild && input.onOpenRemoteChild) {
-              input.onOpenRemoteChild(primaryActive.remoteChild);
-            } else {
-              input.onOpenSheet();
+  const summaryLabel =
+    total === 1
+      ? "1 agent"
+      : activeRows.length > 1
+        ? `${activeRows.length} working · ${total} agents`
+        : `${total} agents`;
+
+  return withTspProps(
+    <col
+      key="tray"
+      role="omp.tray"
+      onAction={{
+        "agents.open": () => input.onOpenSheet(),
+        "tray.open": (ev) => {
+          const val = typeof ev.value === "string" ? ev.value : "";
+          const picked = rowById.get(val) ?? rowByName.get(val);
+          if (picked) openRow(picked);
+          else input.onOpenSheet();
+        },
+      }}
+    >
+      {sorted.slice(0, 6).map((row) => {
+        const trayStatus = row.isActive
+          ? "running"
+          : row.isFailed
+            ? "failed"
+            : row.status === "completed"
+              ? "done"
+              : "stopped";
+        const trayTone = row.isActive
+          ? "accent"
+          : row.isFailed
+            ? "error"
+            : row.status === "completed"
+              ? "success"
+              : "warning";
+        const displayName = row.remoteChild ? `${row.title} · ${row.remoteChild.label}` : row.title;
+        const doingLine =
+          row.preview ?? (row.isActive ? "Working…" : row.isFailed ? "Failed" : "Completed");
+        const modelLabel = row.subagent.model?.trim() || null;
+        return withTspProps(
+          <col
+            key={`tc_${row.id}`}
+            role="omp.tray.card"
+            tone={trayTone}
+            aria={`${displayName} (${trayStatus}, ${summaryLabel}${failedCount > 0 ? `, ${failedCount} failed` : ""})`}
+            title={
+              row.childThreadId
+                ? `Open agent: ${row.title}`
+                : row.remoteChild
+                  ? `Open remote agent on ${row.remoteChild.label}: ${row.title}`
+                  : `Inspect agents (${total})`
             }
-          }}
-        >
-          <spinner key="sp" style="dots" />
-          <text key="ttl" role="t3.agents.title" truncate="end">
-            {primaryActive.remoteChild
-              ? `${primaryActive.title} · ${primaryActive.remoteChild.label}`
-              : primaryActive.title}
-          </text>
-          {primaryActive.elapsedMs !== null ? (
-            <elapsed key="el" age={primaryActive.elapsedMs} format="short" />
-          ) : null}
-        </row>
-        <spacer key="sp" grow={1} />
-        {activeRows.length === 1 && primaryActive.childThreadId && input.onStopChildThread ? (
-          <button
-            key="ag_stop"
-            size="sm"
-            variant="quiet"
-            title="Stop running subagent"
-            onClick={() => input.onStopChildThread?.(primaryActive.childThreadId!)}
+            onClick={() => openRow(row)}
           >
-            Stop
-          </button>
-        ) : null}
-        <row
-          key="ag_open"
-          role="t3.agents.pill"
-          gap="xs"
-          align="center"
-          title={`View all subagents (${actionHint("agents")})`}
-          onClick={() => input.onOpenSheet()}
-        >
-          <icon key="ico" name="agents" />
-          <text key="cnt">{countLabel}</text>
-          {failedCount > 0 ? (
-            <text key="fail" tone="error">
-              {`· ${failedCount} failed`}
-            </text>
-          ) : null}
-        </row>
-      </row>
-    );
-  }
-
-  return (
-    <row key="agents_strip" role="t3.agents.strip-quiet" gap="xs" align="center">
-      <spacer key="sp" grow={1} />
-      <row
-        key="ag_open"
-        role="t3.agents.pill"
-        gap="xs"
-        align="center"
-        title={`View subagents (${actionHint("agents")})`}
-        onClick={() => input.onOpenSheet()}
-      >
-        <icon key="ico" name="agents" />
-        <text key="cnt">{`${total} agent${total === 1 ? "" : "s"}`}</text>
-        {failedCount > 0 ? (
-          <text key="fail" tone="error">
-            {`· ${failedCount} failed`}
-          </text>
-        ) : null}
-      </row>
-    </row>
+            <row key="head" role="omp.tray.head" gap="xs" align="center">
+              <text key="name" role="omp.tray.name" grow={1} wrap="none" truncate="end">
+                {displayName}
+              </text>
+              {row.elapsedMs !== null ? (
+                <elapsed
+                  key="time"
+                  role="omp.tray.time"
+                  format="short"
+                  age={row.isActive ? row.elapsedMs : undefined}
+                  stopped={!row.isActive ? row.elapsedMs : undefined}
+                />
+              ) : null}
+            </row>
+            {doingLine ? (
+              <text key="doing" role="omp.tray.doing" tone="muted" wrap="none" truncate="end">
+                {doingLine}
+              </text>
+            ) : null}
+            {modelLabel ? (
+              <row key="meta" role="omp.tray.meta" gap="xs" align="center">
+                <text key="model" role="omp.tray.model" tone="muted" wrap="none" truncate="end">
+                  {modelLabel}
+                </text>
+              </row>
+            ) : null}
+          </col>,
+          { item: "agent", ref: row.id, status: trayStatus, look: false },
+        );
+      })}
+    </col>,
+    { quiet, hub: true, readonly: true },
   );
 }
 

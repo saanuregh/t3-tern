@@ -133,6 +133,13 @@ export interface TurnItemRenderCallbacks {
   readonly onQuestionDismiss?: (requestId: RuntimeRequestId) => void;
   /** Active primary waiting-card ID so only the first waiting card displays Ctrl+1..9 keycaps. */
   readonly primaryPendingAskId?: string | null;
+  /** ID of the very last live streaming item so earlier items never re-flow with `stream={true}`. */
+  readonly lastLiveItemId?: string | null;
+  /** Map from a runId to the immediately preceding runId in the thread (for Edit & Rewind on user cards). */
+  readonly previousRunIdByRun?: ReadonlyMap<RunId, RunId>;
+  /** Optional `omp.turn.usage` footer embedded inside the final `omp.assistant` reply of a completed run. */
+  readonly turnFooterNode?: JSX.Element | null;
+  readonly onEditUserPrompt?: (text: string, prevRunId?: RunId) => void;
   readonly onOpenSecretSheet?: (turnItemId: TurnItemId) => void;
   readonly onSecretDraftChange?: (turnItemId: TurnItemId, fieldKey: string, value: string) => void;
   readonly onAnswerSecretRequest?: (
@@ -380,6 +387,9 @@ export function renderProjectedTurnItem(
                 ...(cb.onCopyText
                   ? [{ id: "copy-msg", label: "Copy message", icon: "copy" as const }]
                   : []),
+                ...(cb.onEditUserPrompt && item.text.length > 0
+                  ? [{ id: "edit-msg", label: "Edit & rewind", icon: "pencil" as const }]
+                  : []),
                 ...(cb.onQuoteText
                   ? [{ id: "quote-msg", label: "Quote into composer", icon: "message" as const }]
                   : []),
@@ -392,9 +402,11 @@ export function renderProjectedTurnItem(
               ],
             }
           : undefined;
+      const prevRunForUser = item.runId ? cb.previousRunIdByRun?.get(item.runId) : undefined;
       const userActionHandlers = userMenu
         ? {
             "copy-msg": () => cb.onCopyText?.(item.text),
+            "edit-msg": () => cb.onEditUserPrompt?.(displayText, prevRunForUser),
             "quote-msg": () => cb.onQuoteText?.(item.text),
             ...(item.runId ? { "fork-here": () => cb.onForkFromRun?.(item.runId!) } : {}),
           }
@@ -485,14 +497,56 @@ export function renderProjectedTurnItem(
         <rule key="fctx" variant="line" icon="sparkles" label="Fresh context" time={time} />
       ) : null;
       const hasLeadingRule = Boolean(attributionRule || modelSwitchRule || freshContextRule);
+      const hasUserTools = Boolean(
+        (cb.onCopyText || cb.onEditUserPrompt) && displayText.length > 0,
+      );
+      const userToolsRow = hasUserTools ? (
+        <row key="tools" role="omp.user.tools" gap="xs" align="center">
+          {cb.onCopyText ? (
+            <icon
+              key="copy"
+              role="omp.user.tool"
+              name="copy"
+              title="Copy message"
+              aria="Copy message"
+              actions={{ click: "copy-message" }}
+              onClick={() => cb.onCopyText?.(displayText)}
+            />
+          ) : null}
+          {cb.onEditUserPrompt ? (
+            <icon
+              key="edit"
+              role="omp.user.tool"
+              name="pencil"
+              title="Edit & rewind to this prompt"
+              aria="Edit & rewind to this prompt"
+              actions={{ click: "edit-message" }}
+              onClick={() => cb.onEditUserPrompt?.(displayText, prevRunForUser)}
+            />
+          ) : null}
+          {time ? (
+            <text key="dot" tone="muted">
+              ·
+            </text>
+          ) : null}
+          {time ? (
+            <text key="time" role="omp.user.time" tone="muted">
+              {time}
+            </text>
+          ) : null}
+        </row>
+      ) : null;
+
       const cardNode = useOmp ? (
         withTspProps(
           <card
             key={hasLeadingRule ? "umsg" : key}
             role="omp.user"
+            tone="user"
             actions={userMenu}
             onAction={userActionHandlers}
           >
+            {userToolsRow}
             {displayText.length > 0
               ? renderLinkedMd({
                   key: "md",
@@ -541,11 +595,14 @@ export function renderProjectedTurnItem(
         cb.attachmentBlobs,
         cb.onAnnotatedImage,
       );
-      const renderedMdMedia = item.streaming ? null : renderMarkdownLocalMedia(item.text, cb);
+      const isLiveStream = Boolean(
+        item.streaming && (!cb.lastLiveItemId || cb.lastLiveItemId === row.sourceItemId),
+      );
+      const renderedMdMedia = isLiveStream ? null : renderMarkdownLocalMedia(item.text, cb);
       const mdEl = renderLinkedMd({
         key: "md",
-        text: item.text.length > 0 ? item.text : item.streaming ? "…" : "",
-        stream: item.streaming,
+        text: item.text.length > 0 ? item.text : isLiveStream ? "…" : "",
+        stream: isLiveStream,
         onOpenThreadLink: cb.onOpenThreadLink,
       });
       const asstMenu =
@@ -582,6 +639,7 @@ export function renderProjectedTurnItem(
             {mdEl}
             {renderedMdMedia}
             {renderedAttachments}
+            {cb.turnFooterNode ?? null}
           </col>,
           { chatPart: "reply" },
         );
@@ -605,38 +663,65 @@ export function renderProjectedTurnItem(
 
     case "reasoning": {
       if (item.text.trim().length === 0 && !item.streaming) return null;
-      const defaultCollapsed = !item.streaming;
+      const isLiveThought = Boolean(
+        item.streaming && (!cb.lastLiveItemId || cb.lastLiveItemId === row.sourceItemId),
+      );
+      const defaultCollapsed = !isLiveThought;
       const collapsed = cb.collapsedOverrides.get(key) ?? defaultCollapsed;
+      const timing = computeToolTiming(item);
+      const finishedLabel =
+        timing.took !== undefined && timing.took >= 1000
+          ? `Thought for ${Math.round(timing.took / 1000)}s`
+          : "Thought";
       if (useOmp) {
         return withTspProps(
           <section
             key={key}
-            role={item.streaming ? "omp.thinking.live" : "omp.thinking"}
-            head={item.streaming ? "Thinking…" : "Thought"}
+            role={isLiveThought ? "omp.thinking.live" : "omp.thinking"}
+            head={
+              isLiveThought ? (
+                <row key="head" gap="sm" align="center">
+                  <spinner key="spin" role="omp.thinking.spin" style="starburst" />
+                  <text key="lbl" tone="muted">
+                    Thinking…
+                  </text>
+                  {timing.age !== undefined ? (
+                    <elapsed key="age" age={timing.age} format="short" />
+                  ) : null}
+                </row>
+              ) : (
+                finishedLabel
+              )
+            }
             collapsible
             collapsed={collapsed}
             onToggle={(ev) => cb.onToggleCollapse(key, ev.collapsed ?? !collapsed)}
           >
             {item.text.trim().length > 0 ? (
-              <md key="md" stream={item.streaming}>
+              <md key="md" stream={isLiveThought}>
                 {item.text}
               </md>
             ) : null}
           </section>,
-          { chatPart: "thought", ...(item.streaming ? { live: true } : {}) },
+          {
+            chatPart: "thought",
+            ...(isLiveThought ? { live: true } : {}),
+            ...(timing.took !== undefined && timing.took > 0 ? { took: timing.took } : {}),
+            ...(timing.at !== undefined ? { at: timing.at } : {}),
+          },
         );
       }
       return (
         <trace
           key={key}
           variant="card"
-          title={item.streaming ? "Thinking…" : "Thought"}
-          status={item.streaming ? "running" : "done"}
+          title={isLiveThought ? "Thinking…" : finishedLabel}
+          status={isLiveThought ? "running" : "done"}
           open={!collapsed}
           onToggle={(ev) => cb.onToggleCollapse(key, ev.open === false)}
         >
           {item.text.trim().length > 0 ? (
-            <md key="md" stream={item.streaming}>
+            <md key="md" stream={isLiveThought}>
               {item.text}
             </md>
           ) : null}
@@ -674,6 +759,22 @@ export function renderProjectedTurnItem(
       const defaultCollapsed = !(isRunning && output.length > 0);
       const collapsed = cb.collapsedOverrides.get(key) ?? defaultCollapsed;
       const timing = computeToolTiming(item);
+      const runStateLabel = isRunning
+        ? "running"
+        : status === "cancelled"
+          ? "cancelled"
+          : item.exitCode !== undefined && item.exitCode !== 0
+            ? `exit ${item.exitCode}`
+            : status === "error"
+              ? "failed"
+              : "done";
+      const runStateTone = isRunning
+        ? "pending"
+        : status === "cancelled"
+          ? "muted"
+          : status === "error" || (item.exitCode !== undefined && item.exitCode !== 0)
+            ? "error"
+            : "success";
       const menuItems = [
         ...(rawCmd.length > 0 && cb.onCopyText
           ? [{ id: "copy", label: "Copy command", icon: "copy" as const }]
@@ -685,8 +786,9 @@ export function renderProjectedTurnItem(
       return withTspProps(
         <tool
           key={key}
+          role="omp.tool.bash"
           name="bash"
-          title={desc || "Run"}
+          title={desc || "Bash"}
           target={headerTarget}
           targetKind={headerTarget ? "command" : undefined}
           exit={item.exitCode}
@@ -695,7 +797,7 @@ export function renderProjectedTurnItem(
           took={timing.took}
           collapsible={hasBody}
           collapsed={collapsed}
-          preview={isRunning ? { tail: 8 } : { tail: 6 }}
+          preview={isRunning ? { tail: 10 } : { tail: 6 }}
           actions={menuItems.length > 0 ? { menu: menuItems } : undefined}
           onAction={
             menuItems.length > 0
@@ -709,29 +811,52 @@ export function renderProjectedTurnItem(
           }
           onToggle={(ev) => cb.onToggleCollapse(key, ev.collapsed ?? !collapsed)}
         >
-          {showCmdInBody ? (
-            <code key="cmd" lang="bash">
-              {truncateText(rawCmd, 4000)}
-            </code>
+          {hasBody ? (
+            <col key="run" role="omp.run" tone={status === "error" ? "error" : undefined} gap="xs">
+              {showCmdInBody ? (
+                <code key="input" role="omp.tool.bash.command" lang="bash">
+                  {truncateText(rawCmd, 4000)}
+                </code>
+              ) : null}
+              {parsedTrace ? (
+                <stacktrace
+                  key="st"
+                  variant="frames"
+                  error={{
+                    ...(parsedTrace.type ? { type: parsedTrace.type } : {}),
+                    message: parsedTrace.message,
+                  }}
+                  frames={parsedTrace.frames}
+                  onActivate={(ev) => {
+                    const frame = parsedTrace.frames[Number(ev.item)];
+                    if (frame?.file) {
+                      cb.onOpenFile?.(frame.file, { line: frame.line, placement: "default" });
+                    }
+                  }}
+                />
+              ) : null}
+              {output.length > 0 ? (
+                <ansi
+                  key="output"
+                  role="omp.tool.bash.output"
+                  follow={isRunning}
+                  preview={{ lines: 10 }}
+                >
+                  {output}
+                </ansi>
+              ) : null}
+              <row key="foot" role="omp.run.foot" gap="xs" align="center">
+                <text key="st" role="omp.run.state" tone={runStateTone}>
+                  {runStateLabel}
+                </text>
+                {timing.age !== undefined ? (
+                  <elapsed key="el" age={timing.age} format="short" />
+                ) : timing.took !== undefined ? (
+                  <elapsed key="el" stopped={timing.took} format="short" />
+                ) : null}
+              </row>
+            </col>
           ) : null}
-          {parsedTrace ? (
-            <stacktrace
-              key="st"
-              variant="frames"
-              error={{
-                ...(parsedTrace.type ? { type: parsedTrace.type } : {}),
-                message: parsedTrace.message,
-              }}
-              frames={parsedTrace.frames}
-              onActivate={(ev) => {
-                const frame = parsedTrace.frames[Number(ev.item)];
-                if (frame?.file) {
-                  cb.onOpenFile?.(frame.file, { line: frame.line, placement: "default" });
-                }
-              }}
-            />
-          ) : null}
-          {output.length > 0 ? <ansi key="out">{output}</ansi> : null}
         </tool>,
         {
           lang: "bash",
@@ -744,9 +869,11 @@ export function renderProjectedTurnItem(
     case "file_change": {
       const status = mapToolStatus(item.status);
       const collapsed = cb.collapsedOverrides.get(key) ?? true;
-      const meta: string[] = [];
-      if (item.additions !== undefined && item.additions > 0) meta.push(`+${item.additions}`);
-      if (item.deletions !== undefined && item.deletions > 0) meta.push(`−${item.deletions}`);
+      const statParts: string[] = [];
+      if (item.additions !== undefined && item.additions > 0) statParts.push(`+${item.additions}`);
+      if (item.deletions !== undefined && item.deletions > 0) statParts.push(`−${item.deletions}`);
+      // Single "+N −M" token matches Tern's fold.rs Stat parser for the hoverable + / − review drawer
+      const meta = statParts.length > 0 ? [statParts.join(" ")] : undefined;
       const verb =
         item.operation === "create"
           ? "Create"
@@ -761,12 +888,13 @@ export function renderProjectedTurnItem(
       return withTspProps(
         <tool
           key={key}
+          role={item.operation === "create" ? "omp.tool.write" : "omp.tool.edit"}
           name={item.operation === "create" ? "write" : "edit"}
           title={verb}
           target={item.fileName}
           targetKind="path"
           href={fileHref}
-          meta={meta.length > 0 ? meta : undefined}
+          meta={meta}
           status={status}
           age={timing.age}
           took={timing.took}
@@ -857,6 +985,7 @@ export function renderProjectedTurnItem(
       return withTspProps(
         <tool
           key={key}
+          role="omp.tool.read"
           name="read"
           title="Read"
           target={item.fileName}
@@ -884,9 +1013,9 @@ export function renderProjectedTurnItem(
           onToggle={(ev) => cb.onToggleCollapse(key, ev.collapsed ?? !collapsed)}
         >
           {isImageRead ? (
-            <media key="media" path={item.fileName} />
+            <media key="media" role="omp.tool.read.image" path={item.fileName} />
           ) : item.content && item.content.length > 0 ? (
-            <code key="code" path={item.fileName}>
+            <code key="code" path={item.fileName} numbers start={item.startLine ?? 1}>
               {truncateText(item.content, 4000)}
             </code>
           ) : null}
@@ -900,42 +1029,83 @@ export function renderProjectedTurnItem(
       const count = results.length;
       const collapsed = cb.collapsedOverrides.get(key) ?? true;
       const target = compactSingleLineTarget(item.pattern ?? item.query ?? item.path, 72);
-      return (
+      const timing = computeToolTiming(item);
+      const byFile = new Map<string, { line?: number; preview?: string }[]>();
+      for (const m of results) {
+        const list = byFile.get(m.fileName);
+        if (list) list.push({ line: m.line, preview: m.preview });
+        else byFile.set(m.fileName, [{ line: m.line, preview: m.preview }]);
+      }
+      const fileEntries = [...byFile.entries()];
+      const shownFiles = collapsed ? fileEntries.slice(0, 2) : fileEntries.slice(0, 20);
+      const metaLabel =
+        count > 0
+          ? `${count} match${count === 1 ? "" : "es"} · ${fileEntries.length} file${fileEntries.length === 1 ? "" : "s"}`
+          : undefined;
+      return withTspProps(
         <tool
           key={key}
-          name="search"
-          title="Search files"
+          role="omp.tool.grep"
+          name="grep"
+          title="Grep"
           target={target}
           targetKind={target ? "pattern" : undefined}
-          meta={count > 0 ? [`${count} match${count === 1 ? "" : "es"}`] : undefined}
+          meta={metaLabel ? [metaLabel] : undefined}
           status={mapToolStatus(item.status)}
+          age={timing.age}
+          took={timing.took}
           frame={count > 0 ? "card" : "inline"}
           collapsible={count > 0}
           collapsed={collapsed}
+          preview={count > 0 ? { lines: 12 } : undefined}
           onToggle={(ev) => cb.onToggleCollapse(key, ev.collapsed ?? !collapsed)}
         >
           {count > 0 ? (
-            <col key="fs_res" gap="none">
-              {results.slice(0, 20).map((match, idx) => (
-                <button
-                  key={`m_${idx}`}
-                  size="sm"
-                  variant="quiet"
-                  icon="file"
-                  href={cb.isRemote ? undefined : toFileHref(match.fileName, cb.cwd, match.line)}
-                  onClick={() =>
-                    cb.onOpenFile?.(match.fileName, {
-                      line: match.line,
-                      placement: "default",
-                    })
-                  }
-                >
-                  {match.line ? `${match.fileName}:${match.line}` : match.fileName}
-                </button>
-              ))}
+            <col key="files" role="omp.tool.files" gap="xs">
+              {shownFiles.map(([fileName, hits], idx) => {
+                const firstLine = hits[0]?.line;
+                const href = cb.isRemote ? undefined : toFileHref(fileName, cb.cwd, firstLine);
+                return (
+                  <col key={`fg_${idx}`} role="omp.tool.search.file" gap="none">
+                    <row
+                      key="fh"
+                      role="omp.tool.file"
+                      gap="xs"
+                      align="center"
+                      href={href}
+                      onClick={() =>
+                        cb.onOpenFile?.(fileName, { line: firstLine, placement: "default" })
+                      }
+                    >
+                      <icon key="ic" name="file" tone="muted" />
+                      <text key="fn" truncate="middle" grow={1}>
+                        {fileName}
+                      </text>
+                      <badge key="cnt" tone="muted">
+                        {String(hits.length)}
+                      </badge>
+                    </row>
+                    {hits.slice(0, collapsed ? 2 : 5).map((hit, hIdx) =>
+                      hit.preview ? (
+                        <text key={`p_${hIdx}`} tone="muted" truncate="end">
+                          {hit.line
+                            ? `  ${hit.line}: ${hit.preview.trim()}`
+                            : `  ${hit.preview.trim()}`}
+                        </text>
+                      ) : null,
+                    )}
+                  </col>
+                );
+              })}
+              {fileEntries.length > shownFiles.length ? (
+                <text key="more" tone="muted">
+                  {`… ${fileEntries.length - shownFiles.length} more file${fileEntries.length - shownFiles.length === 1 ? "" : "s"}`}
+                </text>
+              ) : null}
             </col>
           ) : null}
-        </tool>
+        </tool>,
+        timing.at !== undefined ? { at: timing.at } : {},
       );
     }
 
@@ -945,39 +1115,49 @@ export function renderProjectedTurnItem(
       const results = item.results ?? [];
       const count = results.length;
       const collapsed = cb.collapsedOverrides.get(key) ?? true;
-      return (
+      const timing = computeToolTiming(item);
+      return withTspProps(
         <tool
           key={key}
+          role="omp.tool.web_search"
           name="web"
           title="Web search"
           target={query}
           targetKind={query ? "query" : undefined}
           meta={count > 0 ? [`${count} result${count === 1 ? "" : "s"}`] : undefined}
           status={mapToolStatus(item.status)}
+          age={timing.age}
+          took={timing.took}
           frame={count > 0 ? "card" : "inline"}
           collapsible={count > 0}
           collapsed={collapsed}
           onToggle={(ev) => cb.onToggleCollapse(key, ev.collapsed ?? !collapsed)}
         >
           {count > 0 ? (
-            <col key="ws_res" gap="none">
+            <col key="ws_res" role="omp.tool.sources" gap="none">
               {results.slice(0, 12).map((res, idx) => (
-                <button
+                <row
                   key={`wr_${idx}`}
-                  size="sm"
-                  variant="quiet"
-                  icon="globe"
+                  role="omp.tool.source"
+                  gap="xs"
+                  align="center"
                   href={res.url}
                   onClick={() => {
                     if (res.url) cb.onOpenUrl?.(res.url);
                   }}
                 >
-                  {compactSingleLineTarget(res.title ?? res.url ?? "Result", 84) ?? "Result"}
-                </button>
+                  <badge key="n" tone="muted">
+                    {String(idx + 1)}
+                  </badge>
+                  <text key="t" truncate="end" grow={1}>
+                    {compactSingleLineTarget(res.title ?? res.url ?? "Result", 84) ?? "Result"}
+                  </text>
+                </row>
               ))}
             </col>
           ) : null}
-        </tool>
+        </tool>,
+        timing.at !== undefined ? { at: timing.at } : {},
       );
     }
 
@@ -1115,53 +1295,98 @@ export function renderProjectedTurnItem(
         if (n >= 1_000) return `${Math.round(n / 1_000)}k`;
         return String(Math.round(n));
       };
-      if (item.status === "running" || item.status === "pending") {
+      const isRunning = item.status === "running" || item.status === "pending";
+      const summary = item.summary?.trim() ?? "";
+      if (isRunning) {
         const timing = computeToolTiming(item);
+        const hasSummary = summary.length > 0;
+        const collapsed = hasSummary ? (cb.collapsedOverrides.get(key) ?? false) : undefined;
         return (
-          <tool
+          <section
             key={key}
-            name="compaction"
-            title="Compacting context…"
-            status="running"
-            age={timing.age}
-            frame="inline"
-          />
+            role="omp.compaction"
+            head={
+              <row key="head" gap="sm" align="center">
+                <spinner key="spin" style="starburst" />
+                <text key="label" tone="muted">
+                  Compacting context…
+                </text>
+                {timing.age !== undefined ? (
+                  <elapsed key="age" age={timing.age} format="short" />
+                ) : null}
+              </row>
+            }
+            collapsible={hasSummary}
+            collapsed={collapsed}
+            onToggle={
+              hasSummary ? (ev) => cb.onToggleCollapse(key, ev.collapsed ?? !collapsed) : undefined
+            }
+          >
+            {hasSummary ? (
+              <text key="caption" role="omp.compaction.caption" tone="muted">
+                Summary of the earlier conversation
+              </text>
+            ) : null}
+            {hasSummary ? (
+              <md key="summary" stream>
+                {summary}
+              </md>
+            ) : null}
+          </section>
         );
       }
       if (item.status === "failed") {
         return (
-          <rule
+          <section
             key={key}
-            variant="line"
-            icon="warn"
+            role="omp.compaction"
             tone="error"
-            label={
-              item.summary
-                ? `Compaction failed · ${truncateText(item.summary, 100)}`
-                : "Compaction failed"
+            head={
+              <row key="head" gap="sm" align="center">
+                <icon key="ic" name="warn" tone="error" />
+                <text key="label" tone="error">
+                  Compaction failed
+                </text>
+              </row>
             }
-            time={time}
-          />
+          >
+            {summary.length > 0 ? (
+              <text key="err" tone="error" wrap="word">
+                {summary}
+              </text>
+            ) : null}
+          </section>
         );
       }
       const before = formatTok(item.beforeTokenCount);
       const after = formatTok(item.afterTokenCount);
       const delta = before && after ? `${before} → ${after}` : after ? `${after} tokens` : null;
-      const detailParts = [delta, item.summary ? truncateText(item.summary, 100) : null].filter(
-        (p): p is string => Boolean(p),
-      );
-      const label =
-        detailParts.length > 0
-          ? ["Context compacted", { t: ` · ${detailParts.join(" · ")}`, s: ["muted"] }]
-          : "Context compacted";
+      const hasSummary = summary.length > 0;
+      const collapsed = hasSummary ? (cb.collapsedOverrides.get(key) ?? true) : undefined;
       return (
-        <rule
+        <section
           key={key}
-          variant="line"
-          icon="compaction"
-          label={label as unknown as string}
-          time={time}
-        />
+          role="omp.compaction"
+          head={
+            <row key="head" gap="sm" align="center">
+              <text key="label" tone="muted">
+                {delta ? `Context compacted · ${delta}` : "Context compacted"}
+              </text>
+            </row>
+          }
+          collapsible={hasSummary}
+          collapsed={collapsed}
+          onToggle={
+            hasSummary ? (ev) => cb.onToggleCollapse(key, ev.collapsed ?? !collapsed) : undefined
+          }
+        >
+          {hasSummary ? (
+            <text key="caption" role="omp.compaction.caption" tone="muted">
+              Summary of the earlier conversation
+            </text>
+          ) : null}
+          {hasSummary ? <md key="summary">{summary}</md> : null}
+        </section>
       );
     }
 

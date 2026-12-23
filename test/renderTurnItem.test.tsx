@@ -692,7 +692,7 @@ describe("renderProjectedTurnItem", () => {
     expect(emptyCpJson).not.toContain("Diff");
     expect(emptyCpJson).toContain("Restore");
 
-    // 3b. Compaction item: live running spinner tool vs completed token-delta hairline
+    // 3b. Compaction item: native `omp.compaction` section (live spinner vs completed token delta)
     const liveComp = asNode(
       renderProjectedTurnItem(
         makeRow({
@@ -702,9 +702,9 @@ describe("renderProjectedTurnItem", () => {
         makeCallbacks(),
       ),
     );
-    expect(liveComp.toJSON().k).toBe("tool");
-    expect(liveComp.toJSON().p?.title).toBe("Compacting context…");
-    expect(liveComp.toJSON().p?.status).toBe("running");
+    expect(liveComp.toJSON().k).toBe("section");
+    expect(liveComp.toJSON().p?.role).toBe("omp.compaction");
+    expect(JSON.stringify(liveComp.toJSON())).toContain("Compacting context…");
 
     const doneComp = asNode(
       renderProjectedTurnItem(
@@ -713,14 +713,17 @@ describe("renderProjectedTurnItem", () => {
           status: "completed",
           beforeTokenCount: 148_000,
           afterTokenCount: 34_000,
+          summary: "Kept API compatibility.",
         }),
         makeCallbacks(),
       ),
     );
     const doneCompJson = JSON.stringify(doneComp.toJSON());
-    expect(doneComp.toJSON().k).toBe("rule");
+    expect(doneComp.toJSON().k).toBe("section");
+    expect(doneComp.toJSON().p?.role).toBe("omp.compaction");
     expect(doneCompJson).toContain("Context compacted");
     expect(doneCompJson).toContain("148k → 34k");
+    expect(doneCompJson).toContain("Kept API compatibility.");
 
     // 3c. /compact & idleCompaction user_message renders as compaction marker & suppresses duplicates
     const autoComp = asNode(

@@ -56,6 +56,7 @@ export interface BuildTurnItemCallbacksInput {
   readonly openFileViewerSheet: (filePath: string, line?: number) => void;
   readonly loadDiffs: (tab?: DiffSourceTab) => Promise<void>;
   readonly forkCurrentThread: (runId?: RunId) => Promise<void>;
+  readonly editAndRewindPrompt?: (text: string, prevRunId?: RunId) => Promise<void>;
   readonly openThreadShell: (cwd: string) => void;
   readonly queuePendingImage: (ev: {
     readonly mimeType: string;
@@ -313,6 +314,11 @@ export function buildTurnItemCallbacks(
     onForkFromRun: (runId) => {
       void input.forkCurrentThread(runId);
     },
+    onEditUserPrompt: input.editAndRewindPrompt
+      ? (text, prevRunId) => {
+          void input.editAndRewindPrompt?.(text, prevRunId);
+        }
+      : undefined,
     onOpenShell: currentCwd
       ? () => {
           input.openThreadShell(currentCwd);
