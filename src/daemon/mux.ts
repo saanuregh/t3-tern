@@ -22,7 +22,11 @@ import type {
 import type { ThreadStreamState } from "../t3/reducers.ts";
 
 import { type NavSelectionEvent, type T3SubscriptionHandle } from "../t3/backend.ts";
-import { computeInboxSnapshot, type InboxSnapshot } from "../t3/inbox.ts";
+import {
+  computeInboxSnapshot,
+  computeNextSnoozeWakeDelayMs,
+  type InboxSnapshot,
+} from "../t3/inbox.ts";
 import { T3Client } from "../t3/client.ts";
 import {
   discoverT3Server,
@@ -89,6 +93,7 @@ interface UpstreamEntry {
   reconnecting: boolean;
   reconnectAttempt: number;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
+  snoozeWakeTimer: ReturnType<typeof setTimeout> | null;
   readonly shellListeners: Set<(snap: OrchestrationV2ShellSnapshot) => void>;
   readonly workflowListeners: Set<(snap: WorkflowRunsSnapshot) => void>;
   readonly scheduledTasksListeners: Set<(snap: ScheduledTaskListResult) => void>;
@@ -305,8 +310,33 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
     }, idleExitMs);
   };
 
+  const armSnoozeWakeTimer = (entry: UpstreamEntry, summary: InboxSnapshot): void => {
+    if (entry.snoozeWakeTimer !== null) {
+      clearTimeout(entry.snoozeWakeTimer);
+      entry.snoozeWakeTimer = null;
+    }
+    if (stopped || entry.statusListeners.size === 0) return;
+    const delayMs = computeNextSnoozeWakeDelayMs(summary);
+    if (delayMs === null) return;
+    entry.snoozeWakeTimer = setTimeout(() => {
+      entry.snoozeWakeTimer = null;
+      if (!stopped && upstreams.has(entry.key)) {
+        broadcastStatus(entry);
+      }
+    }, delayMs);
+    if (typeof (entry.snoozeWakeTimer as { unref?: () => void }).unref === "function") {
+      (entry.snoozeWakeTimer as { unref: () => void }).unref();
+    }
+  };
+
   const broadcastStatus = (entry: UpstreamEntry): void => {
-    if (entry.statusListeners.size === 0) return;
+    if (entry.statusListeners.size === 0) {
+      if (entry.snoozeWakeTimer !== null) {
+        clearTimeout(entry.snoozeWakeTimer);
+        entry.snoozeWakeTimer = null;
+      }
+      return;
+    }
     const summary = computeInboxSnapshot({
       descriptor: entry.client.descriptor,
       serverConfig: entry.client.serverConfig,
@@ -316,6 +346,7 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
       activeThreadId: entry.activeThreadId,
       connectedChatPanes: entry.navListeners.size,
     });
+    armSnoozeWakeTimer(entry, summary);
     for (const listener of entry.statusListeners) {
       listener(summary);
     }
@@ -487,6 +518,7 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
         reconnecting: false,
         reconnectAttempt: 0,
         reconnectTimer: null,
+        snoozeWakeTimer: null,
         shellListeners: new Set(),
         workflowListeners: new Set(),
         scheduledTasksListeners: new Set(),
@@ -694,22 +726,26 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
           socket.data.cleanups.set(req.subId, () => {
             entry.statusListeners.delete(listener);
             entry.statusErrorListeners.delete(errListener);
+            if (entry.statusListeners.size === 0 && entry.snoozeWakeTimer !== null) {
+              clearTimeout(entry.snoozeWakeTimer);
+              entry.snoozeWakeTimer = null;
+            }
           });
           send(socket, { kind: "response", id: req.id, ok: true, result: true });
           if (entry.reconnecting) {
             errListener(`Reconnecting to ${entry.client.descriptor.label}…`);
           } else {
-            listener(
-              computeInboxSnapshot({
-                descriptor: entry.client.descriptor,
-                serverConfig: entry.client.serverConfig,
-                serverUrl: entry.client.endpoint.httpBaseUrl,
-                shell: entry.shellSnapshot,
-                workflows: entry.workflowsSnapshot,
-                activeThreadId: entry.activeThreadId,
-                connectedChatPanes: entry.navListeners.size,
-              }),
-            );
+            const initialSummary = computeInboxSnapshot({
+              descriptor: entry.client.descriptor,
+              serverConfig: entry.client.serverConfig,
+              serverUrl: entry.client.endpoint.httpBaseUrl,
+              shell: entry.shellSnapshot,
+              workflows: entry.workflowsSnapshot,
+              activeThreadId: entry.activeThreadId,
+              connectedChatPanes: entry.navListeners.size,
+            });
+            armSnoozeWakeTimer(entry, initialSummary);
+            listener(initialSummary);
           }
           return;
         }
@@ -1138,6 +1174,10 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
       if (entry.reconnectTimer !== null) {
         clearTimeout(entry.reconnectTimer);
         entry.reconnectTimer = null;
+      }
+      if (entry.snoozeWakeTimer !== null) {
+        clearTimeout(entry.snoozeWakeTimer);
+        entry.snoozeWakeTimer = null;
       }
       for (const stream of entry.threadStreams.values()) {
         await stream.sub.close().catch(() => {});

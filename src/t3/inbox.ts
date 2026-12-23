@@ -820,3 +820,26 @@ export function mergeMultiEnvInboxSnapshots(
     updatedAt: now,
   };
 }
+
+const MAX_SNOOZE_TIMER_MS = 2_147_000_000;
+
+/**
+ * Returns milliseconds until the earliest finite snoozed thread should wake back into Inbox,
+ * or `null` when no finite snooze is pending. Clamped below Node/Bun's 32-bit timer ceiling.
+ */
+export function computeNextSnoozeWakeDelayMs(
+  snapshot: Pick<InboxSnapshot, "snoozed"> | null | undefined,
+  nowMs = Date.now(),
+): number | null {
+  if (!snapshot || snapshot.snoozed.length === 0) return null;
+  let earliest: number | null = null;
+  for (const t of snapshot.snoozed) {
+    if (t.snoozeForever || t.snoozedUntilMs === null) continue;
+    if (earliest === null || t.snoozedUntilMs < earliest) {
+      earliest = t.snoozedUntilMs;
+    }
+  }
+  if (earliest === null) return null;
+  // +50ms pad ensures `Date.now() >= snoozedUntilMs` when the wakeup fires.
+  return Math.min(MAX_SNOOZE_TIMER_MS, Math.max(100, earliest - nowMs + 50));
+}

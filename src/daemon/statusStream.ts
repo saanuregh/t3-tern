@@ -22,6 +22,7 @@ import {
 } from "../t3/environments.ts";
 import {
   computeInboxSnapshot,
+  computeNextSnoozeWakeDelayMs,
   mergeMultiEnvInboxSnapshots,
   SNOOZE_FOREVER_ISO,
   type InboxSnapshot,
@@ -610,9 +611,17 @@ export async function runStatusStream(options: StatusStreamOptions): Promise<voi
           : target.label || client.descriptor.label;
         let latestShell = null as Awaited<ReturnType<T3Client["waitForShellSnapshot"]>> | null;
         let latestWf = null as WorkflowRunsSnapshot | null;
+        let snoozeWakeTimer: ReturnType<typeof setTimeout> | null = null;
+        const clearSnoozeTimer = () => {
+          if (snoozeWakeTimer !== null) {
+            clearTimeout(snoozeWakeTimer);
+            snoozeWakeTimer = null;
+          }
+        };
         const recompute = () => {
           entry.reconnectAttempt = 0;
           clearReconnectTimer(entry);
+          clearSnoozeTimer();
           entry.error = undefined;
           entry.snapshot = computeInboxSnapshot({
             descriptor: client.descriptor,
@@ -623,6 +632,16 @@ export async function runStatusStream(options: StatusStreamOptions): Promise<voi
             activeThreadId,
             sshHost: target.sshHost,
           });
+          const wakeDelayMs = computeNextSnoozeWakeDelayMs(entry.snapshot);
+          if (wakeDelayMs !== null && !closing && !entry.disposed) {
+            snoozeWakeTimer = setTimeout(() => {
+              snoozeWakeTimer = null;
+              if (!closing && !entry.disposed) recompute();
+            }, wakeDelayMs);
+            if (typeof (snoozeWakeTimer as { unref?: () => void }).unref === "function") {
+              (snoozeWakeTimer as { unref: () => void }).unref();
+            }
+          }
           emitMerged();
         };
         const shellSub = client.subscribeShell({
@@ -632,6 +651,7 @@ export async function runStatusStream(options: StatusStreamOptions): Promise<voi
           },
           onError: (err) => {
             debugLog("status-stream", `Direct shell error for ${entry.label}`, err);
+            clearSnoozeTimer();
             entry.error = err instanceof Error ? err.message : String(err);
             entry.snapshot = null;
             entry.backend = null;
@@ -646,6 +666,7 @@ export async function runStatusStream(options: StatusStreamOptions): Promise<voi
           },
         });
         entry.cleanup = async () => {
+          clearSnoozeTimer();
           await shellSub.close().catch(() => {});
           await wfSub.close().catch(() => {});
           await client.close().catch(() => {});

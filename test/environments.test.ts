@@ -25,6 +25,7 @@ import {
 } from "../src/t3/environments.ts";
 import {
   computeInboxSnapshot,
+  computeNextSnoozeWakeDelayMs,
   mergeMultiEnvInboxSnapshots,
   type MultiEnvInboxSource,
 } from "../src/t3/inbox.ts";
@@ -537,5 +538,39 @@ describe("multi-environment registry and unified inbox merging", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test("computeNextSnoozeWakeDelayMs picks earliest finite snooze and ignores snoozeForever", () => {
+    const now = 1_700_000_000_000;
+    expect(computeNextSnoozeWakeDelayMs({ snoozed: [] }, now)).toBeNull();
+    expect(
+      computeNextSnoozeWakeDelayMs(
+        {
+          snoozed: [
+            { snoozeForever: true, snoozedUntilMs: now + 10_000 } as never,
+            { snoozeForever: false, snoozedUntilMs: null } as never,
+          ],
+        },
+        now,
+      ),
+    ).toBeNull();
+    expect(
+      computeNextSnoozeWakeDelayMs(
+        {
+          snoozed: [
+            { snoozeForever: false, snoozedUntilMs: now + 60_000 } as never,
+            { snoozeForever: false, snoozedUntilMs: now + 15_000 } as never,
+            { snoozeForever: true, snoozedUntilMs: now + 1_000 } as never,
+          ],
+        },
+        now,
+      ),
+    ).toBe(15_050);
+    expect(
+      computeNextSnoozeWakeDelayMs(
+        { snoozed: [{ snoozeForever: false, snoozedUntilMs: now - 5_000 } as never] },
+        now,
+      ),
+    ).toBe(100);
   });
 });
