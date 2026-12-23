@@ -21,6 +21,7 @@ import {
   parseSecretElicitationResponse,
   parseUnifiedDiffToOldNew,
   parseUserInputElicitationResponse,
+  resolveForkRunId,
   translateTurnItemToAcpUpdates,
   type TurnItemTrackingState,
 } from "../src/acp/translate.ts";
@@ -71,6 +72,22 @@ const mockServerConfig: ServerConfig = {
                   { id: "low", label: "Low" },
                   { id: "medium", label: "Medium" },
                   { id: "high", label: "High" },
+                ],
+              },
+              {
+                id: "fastMode",
+                type: "boolean",
+                label: "Fast",
+                currentValue: false,
+              },
+              {
+                id: "contextWindow",
+                type: "select",
+                label: "Context window",
+                currentValue: "200k",
+                options: [
+                  { id: "200k", label: "200k" },
+                  { id: "1m", label: "1M" },
                 ],
               },
             ],
@@ -186,13 +203,27 @@ describe("ACP v1 translation helpers", () => {
       "model",
       "effort",
       "mode",
+      "opt:fastMode",
+      "opt:contextWindow",
       "runtime",
       "project",
       "workspace",
     ]);
-    expect(opts.find((o) => o.id === "model")?.category).toBe("model");
-    expect(opts.find((o) => o.id === "effort")?.category).toBe("thought_level");
-    expect(opts.find((o) => o.id === "mode")?.category).toBe("mode");
+    const catOf = (id: string) => {
+      const opt = opts.find((o) => o.id === id);
+      return opt && opt.type === "select" ? opt.category : undefined;
+    };
+    expect(catOf("model")).toBe("model");
+    expect(catOf("effort")).toBe("thought_level");
+    expect(catOf("mode")).toBe("mode");
+    expect(opts.find((o) => o.id === "opt:fastMode")).toMatchObject({
+      type: "boolean",
+      currentValue: false,
+    });
+    expect(opts.find((o) => o.id === "opt:contextWindow")).toMatchObject({
+      type: "select",
+      currentValue: "200k",
+    });
   });
 
   test("buildQuotaStatus and buildAuthStatus map provider metadata for Tern 1.0.1", () => {
@@ -658,8 +689,8 @@ describe("T3AcpServer end-to-end JSON-RPC stdio round-trips", () => {
         calls.push({ op: "pinThread", args: [tid] });
         return { sequence: 15 };
       },
-      forkThread: async (tid: ThreadId) => {
-        calls.push({ op: "forkThread", args: [tid] });
+      forkThread: async (tid: ThreadId, opts?: unknown) => {
+        calls.push({ op: "forkThread", args: opts ? [tid, opts] : [tid] });
         return { threadId: "thr_forked_1" as ThreadId, sequence: 8 };
       },
       archiveThread: async (tid: ThreadId) => {
@@ -776,15 +807,36 @@ describe("T3AcpServer end-to-end JSON-RPC stdio round-trips", () => {
       ).result as { outcome: string };
       expect(idleSteer.outcome).toBe("promptRequired");
 
-      // 5. session/set_config_option updates mode & effort before launch
+      // 5. session/set_config_option updates mode, boolean fastMode, and extra select contextWindow
       const setMode = (
         await h.rpc("session/set_config_option", {
           sessionId: created.sessionId,
           configId: "mode",
           value: "plan",
         })
-      ).result as { configOptions: { id: string; currentValue: string }[] };
+      ).result as { configOptions: { id: string; currentValue: string | boolean }[] };
       expect(setMode.configOptions.find((o) => o.id === "mode")?.currentValue).toBe("plan");
+
+      const setFast = (
+        await h.rpc("session/set_config_option", {
+          sessionId: created.sessionId,
+          configId: "opt:fastMode",
+          type: "boolean",
+          value: true,
+        })
+      ).result as { configOptions: { id: string; currentValue: string | boolean }[] };
+      expect(setFast.configOptions.find((o) => o.id === "opt:fastMode")?.currentValue).toBe(true);
+
+      const setCtx = (
+        await h.rpc("session/set_config_option", {
+          sessionId: created.sessionId,
+          configId: "opt:contextWindow",
+          value: "1m",
+        })
+      ).result as { configOptions: { id: string; currentValue: string | boolean }[] };
+      expect(setCtx.configOptions.find((o) => o.id === "opt:contextWindow")?.currentValue).toBe(
+        "1m",
+      );
 
       // 6. session/prompt launches thread, streams thought + approval + question + secret + subagent
       const promptPromise = h.rpc("session/prompt", {
@@ -1090,6 +1142,19 @@ describe("T3AcpServer end-to-end JSON-RPC stdio round-trips", () => {
       h.emitProjection("thr_launched_1", {
         visibleTurnItems: [
           {
+            position: 5,
+            visibility: "local",
+            sourceThreadId: "thr_launched_1",
+            sourceItemId: "msg_1",
+            item: {
+              id: "msg_1",
+              runId: "run_1",
+              type: "assistant_message",
+              status: "completed",
+              text: "ACP is ready.",
+            } as never,
+          },
+          {
             position: 6,
             visibility: "local",
             sourceThreadId: "thr_launched_1",
@@ -1107,17 +1172,58 @@ describe("T3AcpServer end-to-end JSON-RPC stdio round-trips", () => {
       await Bun.sleep(5);
       expect(h.outbound.some((m) => m.method === "$/cancel_request")).toBe(true);
 
-      // 9. session/list, session/fork, session/cancel, session/delete
+      // 9. session/list, message-cut session/fork (_meta.jetbrains.air.fork), session/cancel, session/delete
       const listed = (await h.rpc("session/list", { cwd: "/home/dev/t3-tern" })).result as {
         sessions: { sessionId: string }[];
       };
       expect(listed.sessions.map((s) => s.sessionId)).toEqual(["thr_existing"]);
 
-      const forkPromise = h.rpc("session/fork", { sessionId: created.sessionId });
+      // Verify resolveForkRunId resolves by messageId and sha256 fingerprint
+      const hasher = new Bun.CryptoHasher("sha256");
+      hasher.update("ACP is ready.");
+      const fp = `sha256:${hasher.digest("hex")}`;
+      expect(
+        resolveForkRunId(
+          {
+            visibleTurnItems: [
+              {
+                item: {
+                  id: "msg_1",
+                  messageId: "m_1",
+                  runId: "run_1",
+                  type: "assistant_message",
+                  text: "ACP is ready.",
+                },
+              },
+            ],
+          } as never,
+          {
+            jetbrains: {
+              air: {
+                fork: {
+                  version: 1,
+                  messageId: "unknown",
+                  messageFingerprint: fp,
+                  messageOccurrence: 1,
+                },
+              },
+            },
+          },
+        ),
+      ).toBe("run_1");
+
+      const forkPromise = h.rpc("session/fork", {
+        sessionId: created.sessionId,
+        _meta: { jetbrains: { air: { fork: { version: 1, messageId: "msg_1" } } } },
+      });
       await Bun.sleep(5);
       h.emitProjection("thr_forked_1", { runs: [] });
       const forked = (await forkPromise).result as { sessionId: string };
       expect(forked.sessionId).toBe("thr_forked_1");
+      expect(h.calls).toContainEqual({
+        op: "forkThread",
+        args: ["thr_launched_1", { runId: "run_1" }],
+      });
 
       const cancelPrompt = h.rpc("session/prompt", {
         sessionId: created.sessionId,

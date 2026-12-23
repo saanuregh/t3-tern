@@ -20,7 +20,12 @@ import type {
   ThreadTokenUsageSnapshot,
 } from "../t3/contracts.ts";
 import { planUsageWindows } from "../t3/helpers.ts";
-import { resolveEffortControl, resolveProviderCapabilities } from "../ui/composer/modelOptions.ts";
+import {
+  resolveEffortControl,
+  resolveExtraModelOptions,
+  resolveFastModeControl,
+  resolveProviderCapabilities,
+} from "../ui/composer/modelOptions.ts";
 
 export interface AcpContentBlock {
   readonly type: string;
@@ -125,15 +130,25 @@ export interface AcpConfigOptionGroup {
   readonly options: readonly AcpConfigOptionChoice[];
 }
 
-export interface AcpConfigOption {
-  readonly id: string;
-  readonly name: string;
-  readonly description?: string;
-  readonly category?: "model" | "thought_level" | "mode";
-  readonly type: "select";
-  readonly currentValue: string;
-  readonly options: readonly AcpConfigOptionChoice[] | readonly AcpConfigOptionGroup[];
-}
+export type AcpConfigOption =
+  | {
+      readonly id: string;
+      readonly name: string;
+      readonly description?: string;
+      readonly category?: "model" | "thought_level" | "mode";
+      readonly type: "select";
+      readonly currentValue: string;
+      readonly options: readonly AcpConfigOptionChoice[] | readonly AcpConfigOptionGroup[];
+    }
+  | {
+      readonly id: string;
+      readonly name: string;
+      readonly description?: string;
+      readonly type: "boolean";
+      readonly currentValue: boolean;
+    };
+
+export const EXTRA_MODEL_OPT_PREFIX = "opt:";
 
 export interface BuildConfigOptionsInput {
   readonly serverConfig: ServerConfig;
@@ -224,7 +239,44 @@ export function buildConfigOptions(input: BuildConfigOptionsInput): readonly Acp
     });
   }
 
-  // 4. Runtime permissions (appears under Tern's Settings button)
+  // 4. Per-model extra controls (Fast mode, Ultracode, Context window, etc.) → Tern's Settings popover
+  const fastCtrl = resolveFastModeControl(input.serverConfig, input.modelSelection);
+  if (fastCtrl) {
+    out.push({
+      id: `${EXTRA_MODEL_OPT_PREFIX}${fastCtrl.descriptorId}`,
+      name: fastCtrl.label || "Fast",
+      description: "Toggle fast inference mode",
+      type: "boolean",
+      currentValue: fastCtrl.active,
+    });
+  }
+  const extraOpts = resolveExtraModelOptions(input.serverConfig, input.modelSelection);
+  for (const opt of extraOpts) {
+    if (opt.kind === "boolean") {
+      out.push({
+        id: `${EXTRA_MODEL_OPT_PREFIX}${opt.id}`,
+        name: opt.label,
+        ...(opt.description ? { description: opt.description } : {}),
+        type: "boolean",
+        currentValue: opt.value,
+      });
+    } else if (opt.choices.length > 1) {
+      out.push({
+        id: `${EXTRA_MODEL_OPT_PREFIX}${opt.id}`,
+        name: opt.label,
+        ...(opt.description ? { description: opt.description } : {}),
+        type: "select",
+        currentValue: opt.currentId,
+        options: opt.choices.map((c) => ({
+          value: c.id,
+          name: c.label,
+          ...(c.description ? { description: c.description } : {}),
+        })),
+      });
+    }
+  }
+
+  // 5. Runtime permissions (appears under Tern's Settings button)
   out.push({
     id: "runtime",
     name: "Permissions",
@@ -801,9 +853,11 @@ export function translateTurnItemToAcpUpdates(
     if (text.length <= state.textLength) return [];
     const delta = text.slice(state.textLength);
     state.textLength = text.length;
+    const messageId = item.messageId || item.id;
     return [
       {
         sessionUpdate: "agent_message_chunk",
+        ...(messageId ? { messageId } : {}),
         content: { type: "text", text: delta },
       },
     ];
@@ -1250,6 +1304,64 @@ export function buildSecretElicitationParams(
       ...(required.length > 0 ? { required } : {}),
     },
   };
+}
+
+/**
+ * Resolves `session/fork._meta.jetbrains.air.fork` (`messageId` or `sha256:<hex>`
+ * `messageFingerprint` + 1-based `messageOccurrence`) against a T3 thread projection
+ * so Tern's native Rewind / "Fork from here" cuts cleanly at the target T3 `runId`.
+ */
+export function resolveForkRunId(
+  proj: OrchestrationV2ThreadProjection | null | undefined,
+  meta: unknown,
+): string | undefined {
+  if (!proj || !meta || typeof meta !== "object") return undefined;
+  const jetbrains = (meta as Record<string, unknown>).jetbrains;
+  if (!jetbrains || typeof jetbrains !== "object") return undefined;
+  const air = (jetbrains as Record<string, unknown>).air;
+  if (!air || typeof air !== "object") return undefined;
+  const fork = (air as Record<string, unknown>).fork;
+  if (!fork || typeof fork !== "object") return undefined;
+
+  const rec = fork as Record<string, unknown>;
+  const messageId = typeof rec.messageId === "string" ? rec.messageId : undefined;
+  const fingerprint =
+    typeof rec.messageFingerprint === "string" ? rec.messageFingerprint : undefined;
+  const occurrence =
+    typeof rec.messageOccurrence === "number" && Number.isFinite(rec.messageOccurrence)
+      ? Math.max(1, Math.floor(rec.messageOccurrence))
+      : 1;
+
+  const assistantItems = proj.visibleTurnItems
+    .map((r) => r.item)
+    .filter(
+      (item): item is Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }> =>
+        item.type === "assistant_message",
+    );
+
+  if (messageId) {
+    const direct = assistantItems.find(
+      (item) => item.messageId === messageId || item.id === messageId,
+    );
+    if (direct?.runId) return direct.runId;
+  }
+
+  if (fingerprint) {
+    let seen = 0;
+    for (const item of assistantItems) {
+      const hasher = new Bun.CryptoHasher("sha256");
+      hasher.update(item.text ?? "");
+      const digest = `sha256:${hasher.digest("hex")}`;
+      if (digest === fingerprint) {
+        seen += 1;
+        if (seen === occurrence && item.runId) {
+          return item.runId;
+        }
+      }
+    }
+  }
+
+  return undefined;
 }
 
 /**

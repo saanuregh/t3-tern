@@ -329,8 +329,19 @@ export function resolveExtraModelOptions(
 ): ResolvedExtraModelOption[] {
   if (!modelSelection) return [];
   const provider = serverConfig.providers.find((p) => p.instanceId === modelSelection.instanceId);
-  const model = provider?.models.find((m) => m.slug === modelSelection.model);
-  const descriptors = model?.capabilities?.optionDescriptors ?? [];
+  const model =
+    provider?.models.find((m) => m.slug === modelSelection.model) ??
+    provider?.models.find((m) => m.aliases?.includes(modelSelection.model));
+  const caps = model?.capabilities;
+  const profiles = (
+    serverConfig as unknown as {
+      readonly modelCapabilityProfiles?: Record<string, readonly ProviderOptionDescriptor[]>;
+    }
+  ).modelCapabilityProfiles;
+  const descriptors =
+    caps?.optionDescriptors ??
+    (caps?.optionProfileId && profiles ? profiles[caps.optionProfileId] : undefined) ??
+    [];
   if (descriptors.length === 0) return [];
 
   const effortId = resolveEffortControl(serverConfig, modelSelection)?.descriptor.id;

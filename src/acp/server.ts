@@ -28,7 +28,14 @@ import type {
   RuntimeRequestId,
   ThreadId,
 } from "../t3/contracts.ts";
-import { applyEffortChoice, resolveEffortControl } from "../ui/composer/modelOptions.ts";
+import {
+  applyEffortChoice,
+  applyFastModeToggle,
+  applyModelOptionValue,
+  resolveEffortControl,
+  resolveExtraModelOptions,
+  resolveFastModeControl,
+} from "../ui/composer/modelOptions.ts";
 import {
   AcpJsonRpcConnection,
   JSONRPC_ERRORS,
@@ -45,10 +52,12 @@ import {
   buildUsageUpdate,
   buildUserInputElicitationParams,
   decodeModelValue,
+  EXTRA_MODEL_OPT_PREFIX,
   extractPromptInput,
   mapSubagentTerminalState,
   parseSecretElicitationResponse,
   parseUserInputElicitationResponse,
+  resolveForkRunId,
   translateTurnItemToAcpUpdates,
   type AcpConfigOption,
   type AcpElicitationResponse,
@@ -861,13 +870,21 @@ export class T3AcpServer {
       }
 
       case "session/fork": {
-        const p = (params ?? {}) as { readonly sessionId?: string; readonly cwd?: string };
+        const p = (params ?? {}) as {
+          readonly sessionId?: string;
+          readonly cwd?: string;
+          readonly _meta?: unknown;
+        };
         if (typeof p.sessionId !== "string" || p.sessionId.length === 0) {
           throw new JsonRpcError(JSONRPC_ERRORS.INVALID_PARAMS, "sessionId is required");
         }
         const sourceSession = this.#sessions.get(p.sessionId);
         const sourceThreadId = (sourceSession?.threadId ?? p.sessionId) as ThreadId;
-        const forked = await this.#backend.forkThread(sourceThreadId);
+        const forkRunId = resolveForkRunId(sourceSession?.latestProjection, p._meta);
+        const forked = await this.#backend.forkThread(
+          sourceThreadId,
+          forkRunId ? { runId: forkRunId } : undefined,
+        );
         const forkedSession = this.#createEmptySession({
           sessionId: forked.threadId,
           threadId: forked.threadId,
@@ -920,9 +937,12 @@ export class T3AcpServer {
         const p = (params ?? {}) as {
           readonly sessionId?: string;
           readonly configId?: string;
-          readonly value?: string;
+          readonly value?: string | boolean;
         };
-        if (typeof p.configId !== "string" || typeof p.value !== "string") {
+        if (
+          typeof p.configId !== "string" ||
+          (typeof p.value !== "string" && typeof p.value !== "boolean")
+        ) {
           throw new JsonRpcError(JSONRPC_ERRORS.INVALID_PARAMS, "configId and value are required");
         }
         return await this.#applyConfigOption(this.#requireSession(p), p.configId, p.value);
@@ -942,12 +962,12 @@ export class T3AcpServer {
   async #applyConfigOption(
     session: AcpSessionState,
     configId: string,
-    value: string,
+    value: string | boolean,
   ): Promise<{ readonly configOptions: readonly AcpConfigOption[] }> {
     let rejected = false;
     try {
       if (configId === "model") {
-        const decoded = decodeModelValue(value);
+        const decoded = typeof value === "string" ? decodeModelValue(value) : null;
         if (!decoded) {
           rejected = true;
         } else {
@@ -960,7 +980,7 @@ export class T3AcpServer {
       } else if (configId === "effort") {
         const cfg = await this.#backend.getServerConfig().catch(() => this.#backend.serverConfig);
         const ctrl = resolveEffortControl(cfg, session.modelSelection);
-        if (!ctrl || !session.modelSelection) {
+        if (!ctrl || !session.modelSelection || typeof value !== "string") {
           rejected = true;
         } else {
           const nextSel = applyEffortChoice(session.modelSelection, ctrl.descriptor, value);
@@ -968,6 +988,43 @@ export class T3AcpServer {
             await this.#backend.setModelSelection(session.threadId, nextSel);
           }
           session.modelSelection = nextSel;
+        }
+      } else if (configId.startsWith(EXTRA_MODEL_OPT_PREFIX)) {
+        const optId = configId.slice(EXTRA_MODEL_OPT_PREFIX.length);
+        const cfg = await this.#backend.getServerConfig().catch(() => this.#backend.serverConfig);
+        const fastCtrl = resolveFastModeControl(cfg, session.modelSelection);
+        if (!session.modelSelection) {
+          rejected = true;
+        } else if (fastCtrl && fastCtrl.descriptorId === optId) {
+          const wantActive =
+            typeof value === "boolean" ? value : value === "true" || value === "on";
+          const nextSel =
+            wantActive === fastCtrl.active
+              ? session.modelSelection
+              : applyFastModeToggle(session.modelSelection, fastCtrl);
+          if (session.threadId) {
+            await this.#backend.setModelSelection(session.threadId, nextSel);
+          }
+          session.modelSelection = nextSel;
+        } else {
+          const extra = resolveExtraModelOptions(cfg, session.modelSelection).find(
+            (o) => o.id === optId,
+          );
+          if (!extra) {
+            rejected = true;
+          } else {
+            const parsedVal: string | boolean =
+              extra.kind === "boolean"
+                ? typeof value === "boolean"
+                  ? value
+                  : value === "true" || value === "on"
+                : String(value);
+            const nextSel = applyModelOptionValue(session.modelSelection, optId, parsedVal);
+            if (session.threadId) {
+              await this.#backend.setModelSelection(session.threadId, nextSel);
+            }
+            session.modelSelection = nextSel;
+          }
         }
       } else if (configId === "mode") {
         if (value !== "default" && value !== "plan") {
@@ -992,7 +1049,7 @@ export class T3AcpServer {
           session.runtimeMode = value;
         }
       } else if (configId === "project") {
-        if (session.threadId !== null) {
+        if (session.threadId !== null || typeof value !== "string") {
           rejected = true;
         } else {
           const snap = await this.#ensureShell();
