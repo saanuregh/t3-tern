@@ -79,6 +79,7 @@ type PanelModel = {
 	workingOpen: boolean?,
 	snoozedOpen: boolean?,
 	settledOpen: boolean?,
+	defaultOpenMode: string?,
 }
 
 type CtxMenuState = {
@@ -850,6 +851,11 @@ local function render_context_menu(ui: any, shell: any)
 
 	add_item("open_here", "Open in current tab", "message", "open_here", false)
 	add_item("open", "Open in new tab", "sparkle", "open_tab", false)
+	if latest_model.defaultOpenMode == "acp" then
+		add_item("open_tsp", "Open in t3-tern", "terminal", "open_tsp", false)
+	else
+		add_item("open_acp", "Open in Tern ACP", "sparkle", "open_acp", false)
+	end
 	add_item("split", "Open in split", "sidebar", "split", false)
 	if is_running then
 		add_item("stop", "Stop run", "x", "stop", true)

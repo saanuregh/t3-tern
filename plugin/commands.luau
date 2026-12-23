@@ -987,6 +987,24 @@ function M.register(api: PluginApi): PluginFlows
 		api.open_or_focus_special_tab(cx, "schedules", "schedules", "T3 Code · Scheduled Tasks")
 	end)
 
+	km.register_handler("open_in_acp", function(cx)
+		with_active_thread(cx, function(tid)
+			local meta = api.find_thread_meta(tid)
+			api.open_thread_in_acp(cx, tid, api.thread_local_cwd(meta), api.thread_env_id(meta))
+		end)
+	end)
+
+	km.register_handler("toggle_acp_default", function(cx)
+		local mode = api.toggle_default_open_mode()
+		cx:toast(
+			"info",
+			"T3 Code",
+			if mode == "acp"
+				then "Default thread view: Tern ACP (tern acp t3)"
+				else "Default thread view: t3-tern"
+		)
+	end)
+
 	km.register_handler("send_last_command", function(cx)
 		if not send_last_terminal_output(cx) then
 			cx:toast("warning", "T3 Code", "Focus a terminal pane with output first")

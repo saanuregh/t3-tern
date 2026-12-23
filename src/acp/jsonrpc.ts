@@ -82,12 +82,29 @@ export class AcpJsonRpcConnection {
     this.#send(params === undefined ? { method } : { method, params });
   }
 
-  callClient<T = unknown>(method: string, params?: unknown, timeoutMs = 0): Promise<T> {
-    if (this.#closed) {
-      return Promise.reject(new Error(`ACP connection is closed (cannot call ${method})`));
+  cancelClientRequest(requestId: string): void {
+    const pending = this.#pending.get(requestId);
+    if (pending) {
+      this.#pending.delete(requestId);
+      if (pending.timer !== undefined) clearTimeout(pending.timer);
+      pending.reject(new Error(`ACP client request "${requestId}" was withdrawn`));
     }
+    this.sendNotification("$/cancel_request", { requestId });
+  }
+
+  callClientWithId<T = unknown>(
+    method: string,
+    params?: unknown,
+    timeoutMs = 0,
+  ): { readonly id: string; readonly promise: Promise<T> } {
     const id = `srv-${this.#nextId++}`;
-    return new Promise<T>((resolve, reject) => {
+    if (this.#closed) {
+      return {
+        id,
+        promise: Promise.reject(new Error(`ACP connection is closed (cannot call ${method})`)),
+      };
+    }
+    const promise = new Promise<T>((resolve, reject) => {
       const timer =
         timeoutMs > 0
           ? setTimeout(() => {
@@ -105,6 +122,11 @@ export class AcpJsonRpcConnection {
       });
       this.#send(params === undefined ? { id, method } : { id, method, params });
     });
+    return { id, promise };
+  }
+
+  callClient<T = unknown>(method: string, params?: unknown, timeoutMs = 0): Promise<T> {
+    return this.callClientWithId<T>(method, params, timeoutMs).promise;
   }
 
   #handleLine(line: string): void {

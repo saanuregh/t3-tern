@@ -139,6 +139,7 @@ local sidebar_width = SIDEBAR_DEFAULT_W
 local sidebar_group_project = false
 local sidebar_needs_only = false
 local sidebar_env_filter: string? = nil
+local default_open_mode: string = "tsp"
 local section_open = { working = true, snoozed = true, settled = false }
 do
 	local ok, saved = pcall(tern.kv.get, "sidebar_collapsed")
@@ -152,6 +153,10 @@ do
 	local ok_gp, saved_gp = pcall(tern.kv.get, "sidebar_group_project")
 	if ok_gp and type(saved_gp) == "boolean" then
 		sidebar_group_project = saved_gp
+	end
+	local ok_om, saved_om = pcall(tern.kv.get, "default_open_mode")
+	if ok_om and (saved_om == "tsp" or saved_om == "acp") then
+		default_open_mode = saved_om
 	end
 	local ok_sec, saved_sec = pcall(tern.kv.get, "sidebar_sections")
 	if ok_sec and type(saved_sec) == "table" then
@@ -168,6 +173,7 @@ local stream_restarting = false
 -- Bidirectional mapping between T3 Code thread IDs (and special tabs) and open Tern pane IDs
 local pane_by_thread: { [string]: number } = {}
 local thread_by_pane: { [number]: string } = {}
+local pane_mode_by_pane: { [number]: string } = {}
 local special_panes: { [string]: number } = {}
 local tab_color_applied: { [number]: string } = {}
 
@@ -516,6 +522,7 @@ local function unbind_pane(pane_id: number)
 		pane_by_thread[tid] = nil
 	end
 	thread_by_pane[pane_id] = nil
+	pane_mode_by_pane[pane_id] = nil
 	last_cmd_by_pane[pane_id] = nil
 	for key, pid in pairs(special_panes) do
 		if pid == pane_id then
@@ -582,6 +589,7 @@ local function build_panel_model(): { [string]: any }
 	out.workingOpen = section_open.working
 	out.snoozedOpen = section_open.snoozed
 	out.settledOpen = section_open.settled
+	out.defaultOpenMode = default_open_mode
 	out.nowMs = os.time() * 1000
 	return out
 end
@@ -738,7 +746,7 @@ local function open_thread_in_current_tab(cx: any, tid: string, explicit_cwd: st
 	end
 end
 
-local function open_or_focus_thread(cx: any, tid: string, explicit_cwd: string?, explicit_env_id: string?)
+local function open_thread_in_tsp(cx: any, tid: string, explicit_cwd: string?, explicit_env_id: string?)
 	record_thread_visit_history(tid)
 	latest_status.activeThreadId = tid
 	push_panel_updates()
@@ -754,7 +762,7 @@ local function open_or_focus_thread(cx: any, tid: string, explicit_cwd: string?,
 		return
 	end
 	local existing = find_pane_for_thread(cx, tid)
-	if type(existing) == "number" then
+	if type(existing) == "number" and pane_mode_by_pane[existing] ~= "acp" then
 		cx.layout:focus(existing)
 		return
 	end
@@ -762,8 +770,71 @@ local function open_or_focus_thread(cx: any, tid: string, explicit_cwd: string?,
 	local cwd = if is_remote then nil else (explicit_cwd or thread_local_cwd(meta))
 	local opened = open_in_tab(cx, subargs, cwd)
 	if type(opened) == "number" then
+		pane_mode_by_pane[opened] = "tsp"
 		bind_pane_thread(opened, tid)
 	end
+end
+
+local function open_thread_in_acp(cx: any, tid: string, explicit_cwd: string?, explicit_env_id: string?)
+	record_thread_visit_history(tid)
+	latest_status.activeThreadId = tid
+	push_panel_updates()
+	local meta = find_thread_meta(tid)
+	local is_remote = type(meta) == "table" and meta.isRemote == true
+	if is_remote then
+		if cx then
+			cx:toast("info", "T3 Code", "Remote threads open in t3-tern tab")
+		end
+		open_thread_in_tsp(cx, tid, explicit_cwd, explicit_env_id)
+		return
+	end
+	local cwd = explicit_cwd or thread_local_cwd(meta)
+	local acp_cmd = "tern acp t3 --resume " .. quote_arg(tid)
+	if not cx then
+		tern.process.run({ "tern", "new", "tab", "--", "tern", "acp", "t3", "--resume", tid })
+		return
+	end
+	local existing = find_pane_for_thread(cx, tid)
+	if type(existing) == "number" and pane_mode_by_pane[existing] == "acp" then
+		cx.layout:focus(existing)
+		return
+	end
+	local opts: { [string]: any } = { command = acp_cmd }
+	if type(cwd) == "string" and cwd ~= "" then
+		opts.cwd = cwd
+	end
+	local opened = extract_pane_id(cx.layout:new_tab(opts))
+	if type(opened) == "number" then
+		pane_mode_by_pane[opened] = "acp"
+		bind_pane_thread(opened, tid)
+	end
+end
+
+local function open_or_focus_thread(cx: any, tid: string, explicit_cwd: string?, explicit_env_id: string?)
+	if cx then
+		local existing = find_pane_for_thread(cx, tid)
+		if type(existing) == "number" then
+			record_thread_visit_history(tid)
+			latest_status.activeThreadId = tid
+			push_panel_updates()
+			cx.layout:focus(existing)
+			return
+		end
+	end
+	local meta = find_thread_meta(tid)
+	local is_remote = type(meta) == "table" and meta.isRemote == true
+	if default_open_mode == "acp" and not is_remote then
+		open_thread_in_acp(cx, tid, explicit_cwd, explicit_env_id)
+		return
+	end
+	open_thread_in_tsp(cx, tid, explicit_cwd, explicit_env_id)
+end
+
+local function toggle_default_open_mode(): string
+	default_open_mode = if default_open_mode == "acp" then "tsp" else "acp"
+	pcall(tern.kv.set, "default_open_mode", default_open_mode)
+	push_panel_updates()
+	return default_open_mode
 end
 
 local function open_thread_from_meta(cx: any, meta: any): boolean
@@ -1307,6 +1378,10 @@ local function handle_panel_event(ev: any, cx: any)
 		open_thread_in_current_tab(cx, value, cwd, env_id)
 	elseif action == "open_tab" then
 		open_or_focus_thread(cx, value, cwd, env_id)
+	elseif action == "open_acp" then
+		open_thread_in_acp(cx, value, cwd, env_id)
+	elseif action == "open_tsp" then
+		open_thread_in_tsp(cx, value, cwd, env_id)
 	elseif action == "split" then
 		latest_status.activeThreadId = value
 		push_panel_updates()
@@ -1628,6 +1703,12 @@ local api: PluginApi = {
 	open_remote_ssh_pane = open_remote_ssh_pane,
 	open_or_focus_thread = open_or_focus_thread,
 	open_thread_in_current_tab = open_thread_in_current_tab,
+	open_thread_in_acp = open_thread_in_acp,
+	open_thread_in_tsp = open_thread_in_tsp,
+	get_default_open_mode = function(): string
+		return default_open_mode
+	end,
+	toggle_default_open_mode = toggle_default_open_mode,
 	open_thread_from_meta = open_thread_from_meta,
 	open_or_focus_special_tab = open_or_focus_special_tab,
 	pick_next_waiting = pick_next_waiting,

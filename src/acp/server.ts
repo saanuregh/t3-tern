@@ -1,9 +1,13 @@
 /**
  * Zero-dependency ACP v1 server over stdio backed by `T3Backend` (`MuxT3Client` / `T3Client`).
- * Supports Tern 1.0.1's native Agent pane (`agents.custom` / `tern acp t3`), including
- * incremental streaming, `session/cancel`, `session/load|resume|list|fork|close|delete`,
- * `configOptions` (`model`, `thought_level`, `mode`, `runtime`, `project`, `workspace`),
- * `session/request_permission`, `_session/steering`, and `quota/status`.
+ * Supports Tern 1.0.1's native Agent pane (`agents.custom` / `tern acp t3`), including:
+ * - Incremental streaming (`agent_message_chunk`, `agent_thought_chunk`, native `diff` & shell boxes)
+ * - `session/cancel`, `session/load|resume|list|fork|close|delete`, `_session/steering`
+ * - `configOptions` (`model`, `thought_level`, `mode`, `runtime`, `project`, `workspace`) with live sync
+ * - `session/request_permission` & form-mode `elicitation/create` (user questions + masked secrets) with `$/cancel_request`
+ * - Live native subagent cards (`subagent_spawned`, child thread streaming, `subagent_state_update`)
+ * - Context-window `usage_update`, turn `_meta.quota`, `quota/status` + `quota/status_update`,
+ *   `_auth/status_update`, `session_info_update`, `plan_update`, `compaction_update`, and `notice`
  */
 
 import type { T3Backend, T3SubscriptionHandle } from "../t3/backend.ts";
@@ -17,6 +21,7 @@ import type {
   OrchestrationProjectShell,
   OrchestrationV2ShellSnapshot,
   OrchestrationV2ThreadProjection,
+  OrchestrationV2TurnItem,
   ProviderApprovalDecision,
   ProviderInteractionMode,
   RuntimeMode,
@@ -31,25 +36,41 @@ import {
   type AcpTransportWriter,
 } from "./jsonrpc.ts";
 import {
+  buildAuthStatus,
   buildConfigOptions,
   buildPermissionRequestParams,
   buildQuotaStatus,
+  buildSecretElicitationParams,
+  buildTurnQuotaMeta,
+  buildUsageUpdate,
+  buildUserInputElicitationParams,
   decodeModelValue,
   extractPromptInput,
+  mapSubagentTerminalState,
+  parseSecretElicitationResponse,
+  parseUserInputElicitationResponse,
   translateTurnItemToAcpUpdates,
   type AcpConfigOption,
+  type AcpElicitationResponse,
   type TurnItemTrackingState,
 } from "./translate.ts";
 
-const AGENT_VERSION = "0.2.1";
+const AGENT_VERSION = "0.2.2";
 
 interface ActiveTurnState {
   readonly priorRunIds: ReadonlySet<string>;
   observedRunId: string | null;
   cancelled: boolean;
   settled: boolean;
-  readonly resolve: (result: { readonly stopReason: string }) => void;
+  readonly resolve: (result: Record<string, unknown>) => void;
   readonly reject: (err: Error) => void;
+}
+
+interface SubagentStreamState {
+  readonly childThreadId: ThreadId;
+  sub: T3SubscriptionHandle | null;
+  readonly itemTracker: Map<string, TurnItemTrackingState>;
+  settled: boolean;
 }
 
 interface AcpSessionState {
@@ -65,6 +86,15 @@ interface AcpSessionState {
   latestProjection: OrchestrationV2ThreadProjection | null;
   readonly itemTracker: Map<string, TurnItemTrackingState>;
   readonly promptedApprovals: Set<string>;
+  readonly promptedInputs: Set<string>;
+  readonly promptedSecrets: Set<string>;
+  /** Maps T3 request/item key -> outbound ACP JSON-RPC requestId for `$/cancel_request`. */
+  readonly openClientRequests: Map<string, string>;
+  /** Active child subagent sessions keyed by `childThreadId`. */
+  readonly subagents: Map<string, SubagentStreamState>;
+  lastTitle: string | null;
+  lastUsageSig: string | null;
+  lastConfigSig: string | null;
   activeTurn: ActiveTurnState | null;
   launching: boolean;
 }
@@ -93,6 +123,14 @@ function matchProjectForCwd(
   return projects[0] ?? null;
 }
 
+function configSignature(
+  modelSelection: ModelSelection | null,
+  interactionMode: ProviderInteractionMode,
+  runtimeMode: RuntimeMode,
+): string {
+  return JSON.stringify([modelSelection, interactionMode, runtimeMode]);
+}
+
 export class T3AcpServer {
   readonly #backend: T3Backend;
   readonly #conn: AcpJsonRpcConnection;
@@ -100,6 +138,8 @@ export class T3AcpServer {
   readonly #sessions = new Map<string, AcpSessionState>();
   #shellSnapshot: OrchestrationV2ShellSnapshot | null = null;
   #shellSub: T3SubscriptionHandle | null = null;
+  #lastQuotaSig: string | null = null;
+  #lastAuthSig: string | null = null;
   #closed = false;
 
   constructor(options: T3AcpServerOptions) {
@@ -171,12 +211,38 @@ export class T3AcpServer {
     this.#conn.sendNotification("session/update", { sessionId, update });
   }
 
+  #emitAuthStatus(modelSelection: ModelSelection | null): void {
+    const status = buildAuthStatus(this.#backend.serverConfig, modelSelection);
+    if (!status) return;
+    const sig = JSON.stringify(status);
+    if (sig === this.#lastAuthSig) return;
+    this.#lastAuthSig = sig;
+    this.#conn.sendNotification("_auth/status_update", { authStatus: status });
+  }
+
+  async #pushQuotaIfChanged(): Promise<void> {
+    const cfg = await this.#backend.getServerConfig().catch(() => this.#backend.serverConfig);
+    const status = buildQuotaStatus(cfg);
+    const sig = JSON.stringify(status);
+    if (sig === this.#lastQuotaSig) return;
+    this.#lastQuotaSig = sig;
+    this.#conn.sendNotification("quota/status_update", status);
+  }
+
   async #emitAvailableCommands(sessionId: string): Promise<void> {
     this.#sendSessionUpdate(sessionId, {
       sessionUpdate: "available_commands_update",
       availableCommands: [
-        { name: "plan", description: "Toggle Plan mode on/off" },
+        { name: "plan", description: "Switch to Plan interaction mode" },
         { name: "default", description: "Switch back to Default interaction mode" },
+        {
+          name: "rename",
+          description: "Rename this T3 Code thread",
+          input: { hint: "New thread title" },
+        },
+        { name: "settle", description: "Mark this thread settled in T3 Code Inbox" },
+        { name: "unsettle", description: "Move this thread back to T3 Code Inbox" },
+        { name: "pin", description: "Pin this thread to the top of T3 Code Inbox" },
       ],
     });
   }
@@ -187,6 +253,17 @@ export class T3AcpServer {
       session.activeTurn.resolve({ stopReason: "cancelled" });
       session.activeTurn = null;
     }
+    for (const reqId of session.openClientRequests.values()) {
+      this.#conn.cancelClientRequest(reqId);
+    }
+    session.openClientRequests.clear();
+    for (const child of session.subagents.values()) {
+      if (child.sub) {
+        await child.sub.close().catch(() => {});
+        child.sub = null;
+      }
+    }
+    session.subagents.clear();
     if (session.threadSub) {
       await session.threadSub.close().catch(() => {});
       session.threadSub = null;
@@ -223,20 +300,31 @@ export class T3AcpServer {
         const proj = streamState.projection;
         if (!proj) return;
         session.latestProjection = proj;
-        // Sync thread metadata back to session state
+
+        const prevConfigSig = session.lastConfigSig;
         session.modelSelection = proj.thread.modelSelection;
         session.interactionMode = proj.thread.interactionMode;
         session.runtimeMode = proj.thread.runtimeMode;
         session.projectId = proj.thread.projectId;
+        const nextConfigSig = configSignature(
+          session.modelSelection,
+          session.interactionMode,
+          session.runtimeMode,
+        );
+        session.lastConfigSig = nextConfigSig;
 
         if (!firstSnapshotSeen) {
           firstSnapshotSeen = true;
           clearTimeout(initialTimer);
+          this.#syncTitleAndUsage(session, proj);
+          this.#emitAuthStatus(session.modelSelection);
           if (options?.skipInitialItems) {
-            // Seed tracker with existing items so only new items stream on future prompts
             for (const row of proj.visibleTurnItems) {
-              translateTurnItemToAcpUpdates(row.item, session.itemTracker);
+              translateTurnItemToAcpUpdates(row.item, session.itemTracker, {
+                skipSubagentWithChildThread: true,
+              });
             }
+            this.#reconcileInteractiveRequests(session, proj);
             resolveInitial(proj);
             return;
           }
@@ -244,15 +332,27 @@ export class T3AcpServer {
             for (const row of proj.visibleTurnItems) {
               const updates = translateTurnItemToAcpUpdates(row.item, session.itemTracker, {
                 includeUserMessages: true,
+                skipSubagentWithChildThread: false,
               });
               for (const u of updates) {
                 this.#sendSessionUpdate(session.sessionId, u);
               }
             }
+            this.#reconcileInteractiveRequests(session, proj);
             resolveInitial(proj);
             return;
           }
           resolveInitial(proj);
+        } else if (prevConfigSig !== null && prevConfigSig !== nextConfigSig) {
+          this.#emitAuthStatus(session.modelSelection);
+          void this.#getConfigOptionsFor(session)
+            .then((configOptions) => {
+              this.#sendSessionUpdate(session.sessionId, {
+                sessionUpdate: "config_option_update",
+                configOptions,
+              });
+            })
+            .catch(() => {});
         }
 
         this.#processProjectionUpdate(session, proj);
@@ -265,7 +365,6 @@ export class T3AcpServer {
         }
         if (session.activeTurn && !session.activeTurn.settled) {
           const msg = err instanceof Error ? err.message : String(err);
-          // Reconnecting notices are transient; only fail if connection closed fatally
           if (!msg.startsWith("Reconnecting to ")) {
             const turn = session.activeTurn;
             turn.settled = true;
@@ -279,22 +378,174 @@ export class T3AcpServer {
     return initialPromise;
   }
 
-  #processProjectionUpdate(session: AcpSessionState, proj: OrchestrationV2ThreadProjection): void {
-    // 1. Stream incremental turn-item updates & bridge live approval requests
+  #syncTitleAndUsage(session: AcpSessionState, proj: OrchestrationV2ThreadProjection): void {
+    const title = proj.thread.title?.trim();
+    if (title && title !== session.lastTitle) {
+      session.lastTitle = title;
+      this.#sendSessionUpdate(session.sessionId, {
+        sessionUpdate: "session_info_update",
+        title,
+      });
+    }
+
+    const usage = buildUsageUpdate(proj);
+    if (usage) {
+      const sig = JSON.stringify(usage);
+      if (sig !== session.lastUsageSig) {
+        session.lastUsageSig = sig;
+        this.#sendSessionUpdate(session.sessionId, usage);
+      }
+    }
+  }
+
+  #reconcileInteractiveRequests(
+    session: AcpSessionState,
+    proj: OrchestrationV2ThreadProjection,
+  ): void {
+    const activeKeys = new Set<string>();
+
     for (const row of proj.visibleTurnItems) {
       const item = row.item;
       if (
         item.type === "approval_request" &&
         (item.status === "pending" || item.status === "waiting") &&
-        item.requestId &&
-        !session.promptedApprovals.has(item.requestId)
+        item.requestId
       ) {
-        session.promptedApprovals.add(item.requestId);
-        this.#bridgeApprovalRequest(session, item);
+        const key = `approval:${item.requestId}`;
+        activeKeys.add(key);
+        if (!session.promptedApprovals.has(item.requestId)) {
+          session.promptedApprovals.add(item.requestId);
+          this.#bridgeApprovalRequest(session, item, key);
+        }
+      } else if (
+        item.type === "user_input_request" &&
+        (item.status === "pending" || item.status === "waiting") &&
+        item.requestId
+      ) {
+        const key = `input:${item.requestId}`;
+        activeKeys.add(key);
+        if (!session.promptedInputs.has(item.requestId)) {
+          session.promptedInputs.add(item.requestId);
+          this.#bridgeUserInputRequest(session, item, key);
+        }
+      } else if (
+        item.type === "secret_request" &&
+        item.secretStatus === "pending" &&
+        !item.answered &&
+        !item.declined
+      ) {
+        const key = `secret:${item.id}`;
+        activeKeys.add(key);
+        if (!session.promptedSecrets.has(item.id)) {
+          session.promptedSecrets.add(item.id);
+          this.#bridgeSecretRequest(session, item, key);
+        }
+      }
+    }
+
+    // Withdraw any Tern sheet whose underlying T3 request was answered/dismissed elsewhere
+    for (const [key, rpcId] of [...session.openClientRequests.entries()]) {
+      if (!activeKeys.has(key)) {
+        session.openClientRequests.delete(key);
+        this.#conn.cancelClientRequest(rpcId);
+      }
+    }
+  }
+
+  #syncSubagentItem(
+    session: AcpSessionState,
+    item: Extract<OrchestrationV2TurnItem, { readonly type: "subagent" }>,
+  ): void {
+    const childId = item.childThreadId;
+    if (!childId) return;
+
+    let tracked = session.subagents.get(childId);
+    if (!tracked) {
+      const name =
+        item.title?.trim() || item.remoteChild?.title?.trim() || item.driver || "Subagent";
+      const task = item.prompt.split("\n")[0]?.slice(0, 140) || name;
+      this.#sendSessionUpdate(session.sessionId, {
+        sessionUpdate: "subagent_spawned",
+        subagentSessionId: childId,
+        name,
+        task,
+        ...(item.prompt ? { prompt: item.prompt } : {}),
+      });
+      tracked = {
+        childThreadId: childId,
+        sub: null,
+        itemTracker: new Map(),
+        settled: false,
+      };
+      session.subagents.set(childId, tracked);
+
+      const childState = tracked;
+      const terminalNow = mapSubagentTerminalState(item.status);
+      if (!terminalNow) {
+        childState.sub = this.#backend.subscribeThread(childId, {
+          onState: (streamState) => {
+            const cproj = streamState.projection;
+            if (!cproj || childState.settled) return;
+            for (const crow of cproj.visibleTurnItems) {
+              const updates = translateTurnItemToAcpUpdates(crow.item, childState.itemTracker, {
+                includeUserMessages: false,
+                skipSubagentWithChildThread: false,
+              });
+              for (const u of updates) {
+                this.#sendSessionUpdate(childId, u);
+              }
+            }
+          },
+          onError: () => {
+            // Child thread stream errors should not fail the parent turn
+          },
+        });
+      }
+    }
+
+    const terminal = mapSubagentTerminalState(item.status);
+    if (terminal && !tracked.settled) {
+      tracked.settled = true;
+      if (tracked.sub) {
+        void tracked.sub.close().catch(() => {});
+        tracked.sub = null;
+      }
+      if (item.result && tracked.itemTracker.size === 0) {
+        this.#sendSessionUpdate(childId, {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: item.result },
+        });
+      }
+      this.#sendSessionUpdate(session.sessionId, {
+        sessionUpdate: "subagent_state_update",
+        subagentSessionId: childId,
+        state: terminal,
+      });
+    }
+  }
+
+  #processProjectionUpdate(session: AcpSessionState, proj: OrchestrationV2ThreadProjection): void {
+    this.#syncTitleAndUsage(session, proj);
+    this.#reconcileInteractiveRequests(session, proj);
+
+    // 1. Stream incremental turn-item updates & live subagent cards
+    for (const row of proj.visibleTurnItems) {
+      const item = row.item;
+      if (
+        item.type === "approval_request" ||
+        item.type === "user_input_request" ||
+        item.type === "secret_request"
+      ) {
+        continue;
+      }
+      if (item.type === "subagent" && item.childThreadId) {
+        this.#syncSubagentItem(session, item);
         continue;
       }
 
-      const updates = translateTurnItemToAcpUpdates(item, session.itemTracker);
+      const updates = translateTurnItemToAcpUpdates(item, session.itemTracker, {
+        skipSubagentWithChildThread: true,
+      });
       for (const u of updates) {
         this.#sendSessionUpdate(session.sessionId, u);
       }
@@ -319,29 +570,33 @@ export class T3AcpServer {
         turn.cancelled || trackedRun.status === "cancelled" || trackedRun.status === "interrupted"
           ? "cancelled"
           : "end_turn";
-      turn.resolve({ stopReason });
+      const quota = buildTurnQuotaMeta(proj, session.modelSelection);
+      void this.#pushQuotaIfChanged().catch(() => {});
+      turn.resolve(quota ? { stopReason, _meta: { quota } } : { stopReason });
     }
   }
 
   #bridgeApprovalRequest(
     session: AcpSessionState,
-    item: Extract<
-      OrchestrationV2ThreadProjection["visibleTurnItems"][number]["item"],
-      { readonly type: "approval_request" }
-    >,
+    item: Extract<OrchestrationV2TurnItem, { readonly type: "approval_request" }>,
+    key: string,
   ): void {
     const tid = session.threadId;
     const reqId = item.requestId as RuntimeRequestId | undefined;
     if (!tid || !reqId) return;
 
     const params = buildPermissionRequestParams(session.sessionId, item);
-    void this.#conn
-      .callClient<{
-        readonly outcome?:
-          | { readonly outcome: "selected"; readonly optionId?: string }
-          | { readonly outcome: "cancelled" };
-      }>("session/request_permission", params)
+    const { id: rpcId, promise } = this.#conn.callClientWithId<{
+      readonly outcome?:
+        | { readonly outcome: "selected"; readonly optionId?: string }
+        | { readonly outcome: "cancelled" };
+    }>("session/request_permission", params);
+    session.openClientRequests.set(key, rpcId);
+
+    void promise
       .then((res) => {
+        if (session.openClientRequests.get(key) !== rpcId) return;
+        session.openClientRequests.delete(key);
         let decision: ProviderApprovalDecision = "decline";
         if (res?.outcome && res.outcome.outcome === "selected") {
           const opt = res.outcome.optionId;
@@ -352,7 +607,76 @@ export class T3AcpServer {
         return this.#backend.respondApproval(tid, reqId, decision);
       })
       .catch(() => {
+        if (session.openClientRequests.get(key) !== rpcId) return;
+        session.openClientRequests.delete(key);
         void this.#backend.respondApproval(tid, reqId, "decline").catch(() => {});
+      });
+  }
+
+  #bridgeUserInputRequest(
+    session: AcpSessionState,
+    item: Extract<OrchestrationV2TurnItem, { readonly type: "user_input_request" }>,
+    key: string,
+  ): void {
+    const tid = session.threadId;
+    const reqId = item.requestId as RuntimeRequestId | undefined;
+    if (!tid || !reqId) return;
+
+    const params = buildUserInputElicitationParams(session.sessionId, item);
+    const { id: rpcId, promise } = this.#conn.callClientWithId<AcpElicitationResponse>(
+      "elicitation/create",
+      params,
+    );
+    session.openClientRequests.set(key, rpcId);
+
+    void promise
+      .then((res) => {
+        if (session.openClientRequests.get(key) !== rpcId) return;
+        session.openClientRequests.delete(key);
+        const parsed = parseUserInputElicitationResponse(item, res);
+        if (parsed.action === "accept") {
+          return this.#backend.respondUserInput(tid, reqId, parsed.answers);
+        }
+        if (this.#backend.dismissUserInput) {
+          return this.#backend.dismissUserInput(tid, reqId);
+        }
+        return undefined;
+      })
+      .catch(() => {
+        if (session.openClientRequests.get(key) !== rpcId) return;
+        session.openClientRequests.delete(key);
+        if (this.#backend.dismissUserInput) {
+          void this.#backend.dismissUserInput(tid, reqId).catch(() => {});
+        }
+      });
+  }
+
+  #bridgeSecretRequest(
+    session: AcpSessionState,
+    item: Extract<OrchestrationV2TurnItem, { readonly type: "secret_request" }>,
+    key: string,
+  ): void {
+    const tid = session.threadId;
+    if (!tid) return;
+
+    const params = buildSecretElicitationParams(session.sessionId, item);
+    const { id: rpcId, promise } = this.#conn.callClientWithId<AcpElicitationResponse>(
+      "elicitation/create",
+      params,
+    );
+    session.openClientRequests.set(key, rpcId);
+
+    void promise
+      .then((res) => {
+        if (session.openClientRequests.get(key) !== rpcId) return;
+        session.openClientRequests.delete(key);
+        const payload = parseSecretElicitationResponse(item, res);
+        return this.#backend.answerSecretRequest(tid, item.id, payload);
+      })
+      .catch(() => {
+        if (session.openClientRequests.get(key) !== rpcId) return;
+        session.openClientRequests.delete(key);
+        void this.#backend.answerSecretRequest(tid, item.id, { type: "decline" }).catch(() => {});
       });
   }
 
@@ -369,6 +693,38 @@ export class T3AcpServer {
       throw new JsonRpcError(JSONRPC_ERRORS.INVALID_PARAMS, `Unknown sessionId: ${sid}`);
     }
     return session;
+  }
+
+  #createEmptySession(fields: {
+    readonly sessionId: string;
+    readonly threadId: ThreadId | null;
+    readonly cwd: string;
+    readonly projectId: string | null;
+    readonly workspaceMode: "root" | "worktree";
+    readonly modelSelection: ModelSelection | null;
+    readonly interactionMode: ProviderInteractionMode;
+    readonly runtimeMode: RuntimeMode;
+  }): AcpSessionState {
+    return {
+      ...fields,
+      threadSub: null,
+      latestProjection: null,
+      itemTracker: new Map(),
+      promptedApprovals: new Set(),
+      promptedInputs: new Set(),
+      promptedSecrets: new Set(),
+      openClientRequests: new Map(),
+      subagents: new Map(),
+      lastTitle: null,
+      lastUsageSig: null,
+      lastConfigSig: configSignature(
+        fields.modelSelection,
+        fields.interactionMode,
+        fields.runtimeMode,
+      ),
+      activeTurn: null,
+      launching: false,
+    };
   }
 
   async #handleRequest(method: string, params: unknown): Promise<unknown> {
@@ -407,7 +763,9 @@ export class T3AcpServer {
 
       case "quota/status": {
         const cfg = await this.#backend.getServerConfig().catch(() => this.#backend.serverConfig);
-        return buildQuotaStatus(cfg);
+        const status = buildQuotaStatus(cfg);
+        this.#lastQuotaSig = JSON.stringify(status);
+        return status;
       }
 
       case "session/new": {
@@ -420,7 +778,7 @@ export class T3AcpServer {
         const models = extractAvailableModels(cfg);
         const defaultModel = resolveDefaultModelSelection(models, project?.defaultModelSelection);
         const sessionId = `t3-new-${crypto.randomUUID()}`;
-        const session: AcpSessionState = {
+        const session = this.#createEmptySession({
           sessionId,
           threadId: null,
           cwd: p.cwd || project?.workspaceRoot || process.cwd(),
@@ -429,15 +787,10 @@ export class T3AcpServer {
           modelSelection: defaultModel,
           interactionMode: "default",
           runtimeMode: "auto-accept-edits",
-          threadSub: null,
-          latestProjection: null,
-          itemTracker: new Map(),
-          promptedApprovals: new Set(),
-          activeTurn: null,
-          launching: false,
-        };
+        });
         this.#sessions.set(sessionId, session);
         const configOptions = await this.#getConfigOptionsFor(session);
+        this.#emitAuthStatus(defaultModel);
         void this.#emitAvailableCommands(sessionId);
         return { sessionId, configOptions };
       }
@@ -486,7 +839,7 @@ export class T3AcpServer {
         const proj = shellThread
           ? snap.projects.find((pr) => pr.id === shellThread.projectId)
           : matchProjectForCwd(snap.projects, p.cwd);
-        const session: AcpSessionState = {
+        const session = this.#createEmptySession({
           sessionId: p.sessionId,
           threadId,
           cwd: p.cwd || shellThread?.worktreePath || proj?.workspaceRoot || process.cwd(),
@@ -495,13 +848,7 @@ export class T3AcpServer {
           modelSelection: shellThread?.modelSelection ?? null,
           interactionMode: shellThread?.interactionMode ?? "default",
           runtimeMode: shellThread?.runtimeMode ?? "auto-accept-edits",
-          threadSub: null,
-          latestProjection: null,
-          itemTracker: new Map(),
-          promptedApprovals: new Set(),
-          activeTurn: null,
-          launching: false,
-        };
+        });
         this.#sessions.set(p.sessionId, session);
         const replayHistory = method === "session/load";
         await this.#attachThreadStream(session, threadId, {
@@ -521,7 +868,7 @@ export class T3AcpServer {
         const sourceSession = this.#sessions.get(p.sessionId);
         const sourceThreadId = (sourceSession?.threadId ?? p.sessionId) as ThreadId;
         const forked = await this.#backend.forkThread(sourceThreadId);
-        const forkedSession: AcpSessionState = {
+        const forkedSession = this.#createEmptySession({
           sessionId: forked.threadId,
           threadId: forked.threadId,
           cwd: p.cwd || sourceSession?.cwd || process.cwd(),
@@ -530,16 +877,11 @@ export class T3AcpServer {
           modelSelection: sourceSession?.modelSelection ?? null,
           interactionMode: sourceSession?.interactionMode ?? "default",
           runtimeMode: sourceSession?.runtimeMode ?? "auto-accept-edits",
-          threadSub: null,
-          latestProjection: null,
-          itemTracker: new Map(),
-          promptedApprovals: new Set(),
-          activeTurn: null,
-          launching: false,
-        };
+        });
         this.#sessions.set(forked.threadId, forkedSession);
         await this.#attachThreadStream(forkedSession, forked.threadId, { skipInitialItems: true });
         const configOptions = await this.#getConfigOptionsFor(forkedSession);
+        void this.#emitAvailableCommands(forked.threadId);
         return { sessionId: forked.threadId, configOptions };
       }
 
@@ -613,6 +955,7 @@ export class T3AcpServer {
             await this.#backend.setModelSelection(session.threadId, decoded);
           }
           session.modelSelection = decoded;
+          this.#emitAuthStatus(decoded);
         }
       } else if (configId === "effort") {
         const cfg = await this.#backend.getServerConfig().catch(() => this.#backend.serverConfig);
@@ -650,7 +993,6 @@ export class T3AcpServer {
         }
       } else if (configId === "project") {
         if (session.threadId !== null) {
-          // Project cannot be changed after the T3 thread is created; snap chip back
           rejected = true;
         } else {
           const snap = await this.#ensureShell();
@@ -675,9 +1017,13 @@ export class T3AcpServer {
       rejected = true;
     }
 
+    session.lastConfigSig = configSignature(
+      session.modelSelection,
+      session.interactionMode,
+      session.runtimeMode,
+    );
     const configOptions = await this.#getConfigOptionsFor(session);
     if (rejected) {
-      // Snap back Tern's optimistic chip UI to authoritative values
       this.#sendSessionUpdate(session.sessionId, {
         sessionUpdate: "config_option_update",
         configOptions,
@@ -686,15 +1032,10 @@ export class T3AcpServer {
     return { configOptions };
   }
 
-  async #handlePrompt(params: unknown): Promise<{ readonly stopReason: string }> {
-    const session = this.#requireSession(params);
-    const p = (params ?? {}) as { readonly prompt?: unknown };
-    const { text, attachments } = extractPromptInput(p.prompt);
-    if (text.length === 0 && attachments.length === 0) {
-      return { stopReason: "end_turn" };
-    }
-
-    // Handle local slash mode shortcuts cleanly
+  async #handleLocalSlashCommand(
+    session: AcpSessionState,
+    text: string,
+  ): Promise<{ readonly stopReason: string } | null> {
     if (text === "/plan" || text === "/default") {
       const nextMode: ProviderInteractionMode = text === "/plan" ? "plan" : "default";
       const res = await this.#applyConfigOption(session, "mode", nextMode);
@@ -704,6 +1045,75 @@ export class T3AcpServer {
       });
       return { stopReason: "end_turn" };
     }
+
+    if (text.startsWith("/rename ")) {
+      const nextTitle = text.slice("/rename ".length).trim();
+      if (!session.threadId || nextTitle.length === 0) {
+        this.#sendSessionUpdate(session.sessionId, {
+          sessionUpdate: "notice",
+          severity: "warning",
+          title: session.threadId
+            ? "Usage: /rename <new title>"
+            : "Start a thread before renaming.",
+        });
+        return { stopReason: "end_turn" };
+      }
+      await this.#backend.renameThread(session.threadId, nextTitle);
+      session.lastTitle = nextTitle;
+      this.#sendSessionUpdate(session.sessionId, {
+        sessionUpdate: "session_info_update",
+        title: nextTitle,
+      });
+      return { stopReason: "end_turn" };
+    }
+
+    if (text === "/settle" || text === "/unsettle" || text === "/pin") {
+      if (!session.threadId) {
+        this.#sendSessionUpdate(session.sessionId, {
+          sessionUpdate: "notice",
+          severity: "warning",
+          title: "Send a prompt first to create a T3 thread.",
+        });
+        return { stopReason: "end_turn" };
+      }
+      if (text === "/settle") {
+        await this.#backend.settleThread(session.threadId);
+        this.#sendSessionUpdate(session.sessionId, {
+          sessionUpdate: "notice",
+          severity: "info",
+          title: "Thread settled in T3 Code Inbox.",
+        });
+      } else if (text === "/unsettle") {
+        await this.#backend.unsettleThread(session.threadId);
+        this.#sendSessionUpdate(session.sessionId, {
+          sessionUpdate: "notice",
+          severity: "info",
+          title: "Thread moved back to T3 Code Inbox.",
+        });
+      } else {
+        await this.#backend.pinThread(session.threadId);
+        this.#sendSessionUpdate(session.sessionId, {
+          sessionUpdate: "notice",
+          severity: "info",
+          title: "Thread pinned in T3 Code Inbox.",
+        });
+      }
+      return { stopReason: "end_turn" };
+    }
+
+    return null;
+  }
+
+  async #handlePrompt(params: unknown): Promise<Record<string, unknown>> {
+    const session = this.#requireSession(params);
+    const p = (params ?? {}) as { readonly prompt?: unknown };
+    const { text, attachments } = extractPromptInput(p.prompt);
+    if (text.length === 0 && attachments.length === 0) {
+      return { stopReason: "end_turn" };
+    }
+
+    const slashResult = await this.#handleLocalSlashCommand(session, text);
+    if (slashResult) return slashResult;
 
     if (session.activeTurn && !session.activeTurn.settled) {
       throw new JsonRpcError(
@@ -721,9 +1131,9 @@ export class T3AcpServer {
 
     const priorRunIds = new Set<string>(session.latestProjection?.runs.map((r) => r.id) ?? []);
 
-    let resolveTurn!: (result: { readonly stopReason: string }) => void;
+    let resolveTurn!: (result: Record<string, unknown>) => void;
     let rejectTurn!: (err: Error) => void;
-    const turnPromise = new Promise<{ readonly stopReason: string }>((resolve, reject) => {
+    const turnPromise = new Promise<Record<string, unknown>>((resolve, reject) => {
       resolveTurn = resolve;
       rejectTurn = reject;
     });
@@ -780,7 +1190,6 @@ export class T3AcpServer {
           replayHistory: false,
           skipInitialItems: false,
         });
-        // Re-check immediately in case the initial snapshot already contained the completed run
         if (session.latestProjection) {
           this.#processProjectionUpdate(session, session.latestProjection);
         }
@@ -833,13 +1242,25 @@ export class T3AcpServer {
           ? (params as { readonly sessionId?: unknown }).sessionId
           : undefined;
       if (typeof sid !== "string") return;
+
       const session = this.#sessions.get(sid);
-      if (!session) return;
-      if (session.activeTurn) {
-        session.activeTurn.cancelled = true;
+      if (session) {
+        if (session.activeTurn) {
+          session.activeTurn.cancelled = true;
+        }
+        if (session.threadId) {
+          await this.#backend.stopThread(session.threadId).catch(() => {});
+        }
+        return;
       }
-      if (session.threadId) {
-        await this.#backend.stopThread(session.threadId).catch(() => {});
+
+      // Support cancelling a live subagent directly from Tern's `/agents` roster
+      for (const parent of this.#sessions.values()) {
+        const child = parent.subagents.get(sid);
+        if (child && !child.settled) {
+          await this.#backend.stopThread(child.childThreadId).catch(() => {});
+          return;
+        }
       }
     }
   }

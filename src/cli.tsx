@@ -26,6 +26,11 @@ import {
 } from "./t3/environments.ts";
 import { getDefaultSecretStore } from "./t3/secretStore.ts";
 import { createT3DriftTracker } from "./t3/health.ts";
+import {
+  getTernAcpInstallStatus,
+  installTernAcpConfig,
+  uninstallTernAcpConfig,
+} from "./acp/install.ts";
 import { runAcpStdioServer } from "./acp/server.ts";
 import { runLimitsTab } from "./ui/tabs/limitsTab.tsx";
 import { runSchedulesTab } from "./ui/tabs/schedulesTab.tsx";
@@ -170,7 +175,10 @@ function parseArgs(argv: readonly string[]): CliArgs {
   if (mapped) {
     out.command = mapped;
     if (mapped === "new" && !out.projectId && positional[1]) out.projectId = positional[1];
-    else if (mapped === "env") {
+    else if (mapped === "acp") {
+      out.subcommand = positional[1];
+      out.subarg = positional[2];
+    } else if (mapped === "env") {
       out.subcommand = positional[1] ?? "ls";
       out.subarg = positional[2];
     } else if (mapped === "daemon") {
@@ -199,6 +207,7 @@ Usage:
   t3-tern limits                  Open the T3 Code Limits & Usage tab (provider quotas, spend)
   t3-tern schedules               Open the T3 Code Scheduled Tasks tab (cron/interval/webhook)
   t3-tern acp                     Run streaming ACP v1 stdio server for Tern's native Agent pane
+  t3-tern acp install|uninstall|status  Register/check 't3' custom agent in Tern settings.json
   t3-tern keys                    Print all global and Thread Tab keyboard shortcuts
   t3-tern env ls                  List local, saved remote, and peer-linked T3 Code hosts
   t3-tern env add <url>           Pair & save a remote host (--pair <code> or --token <tok>)
@@ -728,6 +737,39 @@ async function main(): Promise<void> {
     // Keep event loop alive until shutdown or idle exit, then exit cleanly
     await handle.stopped;
     process.exit(0);
+  }
+
+  if (args.command === "acp" && args.subcommand) {
+    const sub = args.subcommand.toLowerCase();
+    if (sub === "install") {
+      const res = installTernAcpConfig();
+      console.log(
+        `${res.changed ? "Registered" : "Already registered"} Tern ACP agent "${res.agentId}" (${res.command} acp) in ${res.settingsPath}`,
+      );
+      console.log(`Launch in Tern with: tern acp ${res.agentId}`);
+      return;
+    }
+    if (sub === "uninstall" || sub === "remove") {
+      const res = uninstallTernAcpConfig();
+      console.log(
+        res.removed
+          ? `Removed Tern ACP agent "t3" from ${res.settingsPath}`
+          : `Tern ACP agent "t3" was not configured in ${res.settingsPath}`,
+      );
+      return;
+    }
+    if (sub === "status") {
+      const st = getTernAcpInstallStatus();
+      console.log(`Settings:  ${st.settingsPath}${st.exists ? "" : " (not found)"}`);
+      console.log(
+        `Agent t3:  ${st.installed ? `installed (${st.command ?? "?"} ${(st.args ?? []).join(" ")})` : "not installed"}`,
+      );
+      console.log(`own_tools: ${st.ownTools ? "yes" : "no"}`);
+      return;
+    }
+    throw new Error(
+      `Unknown acp subcommand "${args.subcommand}". Use: install, uninstall, status.`,
+    );
   }
 
   if (args.command === "env") {

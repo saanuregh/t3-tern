@@ -74,6 +74,7 @@ t3-tern send latest "Please review this diff"
 
 # Streaming ACP v1 stdio server for Tern's built-in Agent pane (`agents.custom`)
 t3-tern acp [--env <id|label>]
+t3-tern acp install|status|uninstall
 
 # Manage the shared local Unix-socket mux daemon
 t3-tern daemon status
@@ -86,24 +87,19 @@ By default, `t3-tern` auto-starts a lightweight local Unix-socket daemon (`t3-te
 
 ### Tern Built-In Agent Pane (`t3-tern acp`)
 
-To also use T3 Code inside Tern's native Agent pane (`tern acp t3`), add a custom agent entry to Tern's `settings.json` (`~/.config/tern/settings.json` or `~/Library/Application Support/Tern/settings.json`):
+Run `t3-tern acp install` to register `t3` in Tern's `settings.json` (`agents.custom` + `agents.own_tools`), then launch with `tern acp t3`, Tern's Agent picker, or right-click any thread in the T3 sidebar → **Open in Tern ACP** (you can also flip the default thread view via **Toggle Default Thread View (t3-tern / Tern ACP)** in the T3 Hub):
 
-```json
-{
-  "agents": {
-    "custom": [
-      {
-        "id": "t3",
-        "name": "T3 Code",
-        "command": "t3-tern",
-        "args": ["acp"]
-      }
-    ]
-  }
-}
+```sh
+t3-tern acp install   # registers `t3` in ~/.config/tern/settings.json
+tern acp t3           # open Tern's native Agent pane backed by T3 Code
 ```
 
-`t3-tern acp` speaks ACP v1 over stdio with zero extra dependencies, sharing the local mux daemon connection for incremental text/thought/tool streaming, `session/cancel`, `session/list|load|resume|fork|close|delete`, native Tern `model`/`thought_level`/`mode` composer chips, `session/request_permission` approvals, mid-turn `_session/steering`, and `quota/status` meters.
+`t3-tern acp` speaks ACP v1 over stdio with zero extra dependencies, sharing the local mux daemon connection for:
+- Incremental text/thought streaming, native syntax-highlighted `diff` cards (+ Tern's `+ / −` edited-files drawer), and native Bash run boxes (`rawOutput` + exit codes)
+- Interactive Ask-User Questions & masked Secret Requests via Tern's native Question Sheet (`elicitation/create` with `<key>__other` and `_meta.codex.isSecret`), plus `session/request_permission` approvals with `$/cancel_request` withdrawal if answered elsewhere
+- Live native subagent cards above the composer & `/agents` roster (`subagent_spawned`, child thread streaming, `subagent_state_update`, and subagent `session/cancel`)
+- Context-window `usage_update` gauge, turn `_meta.quota` token counts, live `quota/status` + `quota/status_update` meters, `_auth/status_update`, `session_info_update` title sync, native `plan_update`, `compaction_update`, and `notice` cards
+- Native composer chips (`model`, `thought_level`, `mode`, plus `runtime`/`project`/`workspace` under Settings) with live sync, mid-turn `_session/steering`, `session/list|load|resume|fork|close|delete`, and `/plan`, `/default`, `/rename`, `/settle`, `/unsettle`, `/pin` slash commands.
 
 ### Multi-Host, Peer Sync & OS Secret Store
 

@@ -549,6 +549,22 @@
       "icon": "sparkle",
       "group": "T3 Code",
       "category": "Navigate"
+    },
+    {
+      "id": "open_in_acp",
+      "title": "Open Active T3 Thread in Tern ACP",
+      "description": "Open the active T3 Code thread in Tern's native Agent pane (`tern acp t3 --resume`)",
+      "icon": "sparkle",
+      "group": "T3 Code",
+      "category": "Views"
+    },
+    {
+      "id": "toggle_acp_default",
+      "title": "Toggle Default Thread View (t3-tern / Tern ACP)",
+      "description": "Switch whether clicking local threads opens `t3-tern` or Tern's native ACP Agent pane (`tern acp t3`)",
+      "icon": "sliders",
+      "group": "T3 Code",
+      "category": "Setup"
     }
   ]
 }

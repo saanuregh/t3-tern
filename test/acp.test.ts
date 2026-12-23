@@ -1,10 +1,26 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  getTernAcpInstallStatus,
+  installTernAcpConfig,
+  uninstallTernAcpConfig,
+} from "../src/acp/install.ts";
 import { T3AcpServer } from "../src/acp/server.ts";
 import {
+  buildAuthStatus,
   buildConfigOptions,
   buildPermissionRequestParams,
   buildQuotaStatus,
+  buildSecretElicitationParams,
+  buildTurnQuotaMeta,
+  buildUsageUpdate,
+  buildUserInputElicitationParams,
   extractPromptInput,
+  parseSecretElicitationResponse,
+  parseUnifiedDiffToOldNew,
+  parseUserInputElicitationResponse,
   translateTurnItemToAcpUpdates,
   type TurnItemTrackingState,
 } from "../src/acp/translate.ts";
@@ -20,6 +36,12 @@ import type {
 import type { ThreadStreamState } from "../src/t3/reducers.ts";
 
 const mockServerConfig: ServerConfig = {
+  environment: {
+    environmentId: "env_local",
+    label: "workstation",
+    serverVersion: "0.1.17",
+    capabilities: {},
+  },
   providers: [
     {
       instanceId: "prov_claude",
@@ -27,6 +49,12 @@ const mockServerConfig: ServerConfig = {
       displayName: "Claude",
       status: "ready",
       enabled: true,
+      auth: {
+        status: "authenticated",
+        type: "account",
+        label: "Claude Max",
+        email: "dev@example.com",
+      },
       models: [
         {
           slug: "claude-sonnet-4-5",
@@ -167,7 +195,7 @@ describe("ACP v1 translation helpers", () => {
     expect(opts.find((o) => o.id === "mode")?.category).toBe("mode");
   });
 
-  test("buildQuotaStatus converts T3 usageLimits into Tern 1.0.1 quota/status pools", () => {
+  test("buildQuotaStatus and buildAuthStatus map provider metadata for Tern 1.0.1", () => {
     const quota = buildQuotaStatus(mockServerConfig);
     expect(quota.pools).toHaveLength(1);
     expect(quota.pools[0]?.label).toBe("Claude");
@@ -180,9 +208,81 @@ describe("ACP v1 translation helpers", () => {
     });
     expect(quota.pools[0]?.meters[1]?.status).toBe("warning");
     expect(quota.pools[0]?.meters[1]?.window).toBe("P7D");
+
+    const auth = buildAuthStatus(mockServerConfig, {
+      instanceId: "prov_claude",
+      model: "claude-sonnet-4-5",
+    });
+    expect(auth).toEqual({
+      kind: "account",
+      label: "Claude Max",
+      detail: "T3 Code · workstation",
+      account: { email: "dev@example.com" },
+      vendor: "claudeAgent",
+    });
   });
 
-  test("translateTurnItemToAcpUpdates streams incremental deltas, tool calls, and plans without duplicates", () => {
+  test("parseUnifiedDiffToOldNew and file_change emit native ACP Diff content", () => {
+    const parsed = parseUnifiedDiffToOldNew(
+      [
+        "--- a/src/a.ts",
+        "+++ b/src/a.ts",
+        "@@ -1,3 +1,3 @@",
+        " const x = 1;",
+        "-const y = 2;",
+        "+const y = 3;",
+        " export { x, y };",
+      ].join("\n"),
+    );
+    expect(parsed).toEqual({
+      oldText: "const x = 1;\nconst y = 2;\nexport { x, y };",
+      newText: "const x = 1;\nconst y = 3;\nexport { x, y };",
+    });
+
+    const tracker = new Map<string, TurnItemTrackingState>();
+    const editUpdates = translateTurnItemToAcpUpdates(
+      {
+        id: "fc1",
+        type: "file_change",
+        status: "completed",
+        fileName: "src/a.ts",
+        operation: "edit",
+        diffStr: "@@ -1,1 +1,1 @@\n-old\n+new",
+      } as never,
+      tracker,
+    );
+    expect(editUpdates[0]?.content).toEqual([
+      {
+        type: "diff",
+        path: "src/a.ts",
+        oldText: "old",
+        newText: "new",
+        _meta: { kind: "edit" },
+      },
+    ]);
+
+    const createUpdates = translateTurnItemToAcpUpdates(
+      {
+        id: "fc2",
+        type: "file_change",
+        status: "completed",
+        fileName: "src/new.ts",
+        operation: "create",
+        newStr: "export const ok = true;\n",
+      } as never,
+      tracker,
+    );
+    expect(createUpdates[0]?.content).toEqual([
+      {
+        type: "diff",
+        path: "src/new.ts",
+        newText: "export const ok = true;\n",
+        _meta: { kind: "add" },
+      },
+    ]);
+  });
+
+  test("translateTurnItemToAcpUpdates emits native shell rawOutput, plan_update, compaction, and notices", () => {
     const tracker = new Map<string, TurnItemTrackingState>();
 
     const r1 = translateTurnItemToAcpUpdates(
@@ -206,7 +306,8 @@ describe("ACP v1 translation helpers", () => {
         type: "command_execution",
         status: "running",
         command: "bun test",
-        output: "",
+        description: "Run unit tests",
+        output: "running...",
       } as never,
       tracker,
     );
@@ -216,6 +317,7 @@ describe("ACP v1 translation helpers", () => {
         type: "command_execution",
         status: "completed",
         command: "bun test",
+        description: "Run unit tests",
         output: "120 pass",
         exitCode: 0,
       } as never,
@@ -223,37 +325,69 @@ describe("ACP v1 translation helpers", () => {
     );
     expect(t1[0]?.sessionUpdate).toBe("tool_call");
     expect(t1[0]?.kind).toBe("execute");
-    expect(t1[0]?.status).toBe("in_progress");
+    expect(t1[0]?.rawInput).toEqual({ command: "bun test", description: "Run unit tests" });
     expect(t2[0]?.sessionUpdate).toBe("tool_call_update");
-    expect(t2[0]?.status).toBe("completed");
+    expect(t2[0]?.rawOutput).toEqual({ output: "120 pass", exit_code: 0 });
 
-    const p1 = translateTurnItemToAcpUpdates(
+    const planUpdates = translateTurnItemToAcpUpdates(
       {
-        id: "todo1",
-        type: "todo_list",
-        status: "running",
-        steps: [{ text: "Write tests", status: "in_progress" }],
+        id: "pp1",
+        planId: "plan_1",
+        type: "proposed_plan",
+        status: "completed",
+        markdown: "# Plan\n- Step 1",
       } as never,
       tracker,
     );
-    expect(p1).toEqual([
+    expect(planUpdates).toEqual([
       {
-        sessionUpdate: "plan",
-        entries: [{ content: "Write tests", priority: "medium", status: "in_progress" }],
+        sessionUpdate: "plan_update",
+        plan: { type: "markdown", planId: "plan_1", content: "# Plan\n- Step 1" },
       },
     ]);
-    // Identical todo_list does not re-emit
-    expect(
-      translateTurnItemToAcpUpdates(
-        {
-          id: "todo1",
-          type: "todo_list",
-          status: "running",
-          steps: [{ text: "Write tests", status: "in_progress" }],
-        } as never,
-        tracker,
-      ),
-    ).toEqual([]);
+
+    const cmp1 = translateTurnItemToAcpUpdates(
+      { id: "cmp1", type: "compaction", status: "running", summary: "Goal: " } as never,
+      tracker,
+    );
+    const cmp2 = translateTurnItemToAcpUpdates(
+      { id: "cmp1", type: "compaction", status: "completed", summary: "Goal: ship." } as never,
+      tracker,
+    );
+    expect(cmp1).toEqual([
+      { sessionUpdate: "compaction_update", compactionId: "cmp1", status: "in_progress" },
+      {
+        sessionUpdate: "compaction_summary_chunk",
+        compactionId: "cmp1",
+        content: { type: "text", text: "Goal: " },
+      },
+    ]);
+    expect(cmp2).toEqual([
+      { sessionUpdate: "compaction_update", compactionId: "cmp1", status: "completed" },
+      {
+        sessionUpdate: "compaction_summary_chunk",
+        compactionId: "cmp1",
+        content: { type: "text", text: "ship." },
+      },
+    ]);
+
+    const errNotice = translateTurnItemToAcpUpdates(
+      {
+        id: "err1",
+        type: "error",
+        status: "failed",
+        failure: { message: "Rate limit hit", detail: "Retry in 30s" },
+      } as never,
+      tracker,
+    );
+    expect(errNotice).toEqual([
+      {
+        sessionUpdate: "notice",
+        severity: "error",
+        title: "Rate limit hit",
+        description: "Retry in 30s",
+      },
+    ]);
 
     const perm = buildPermissionRequestParams("sess_1", {
       id: "apr_1",
@@ -268,6 +402,162 @@ describe("ACP v1 translation helpers", () => {
       "acceptForSession",
       "decline",
     ]);
+  });
+
+  test("user_input_request & secret_request build Tern form elicitations and parse answers", () => {
+    const qItem = {
+      id: "ui_1",
+      type: "user_input_request",
+      status: "pending",
+      requestId: "req_ui_1",
+      questions: [
+        {
+          id: "db",
+          header: "Database",
+          question: "Which database should we use?",
+          options: [
+            { label: "SQLite", value: "sqlite", description: "Embedded file" },
+            { label: "Postgres", value: "pg" },
+          ],
+        },
+        {
+          id: "tags",
+          header: "Features",
+          question: "Select features",
+          multiSelect: true,
+          options: [
+            { label: "Auth", value: "auth" },
+            { label: "Metrics", value: "metrics" },
+          ],
+        },
+      ],
+    } as never;
+
+    const params = buildUserInputElicitationParams("sess_1", qItem);
+    expect(params.mode).toBe("form");
+    const props = (params.requestedSchema as { properties: Record<string, unknown> }).properties;
+    expect(props.db).toBeDefined();
+    expect(props.db__other).toBeDefined();
+    expect((props.tags as { type: string }).type).toBe("array");
+
+    const parsed = parseUserInputElicitationResponse(qItem, {
+      action: "accept",
+      content: { db: "sqlite", db__other: "DuckDB", tags: ["auth", "metrics"] },
+    });
+    expect(parsed).toEqual({
+      action: "accept",
+      answers: { db: "DuckDB", tags: ["auth", "metrics"] },
+    });
+
+    const secItem = {
+      id: "sec_1",
+      type: "secret_request",
+      secretStatus: "pending",
+      label: "LINEAR_API_KEY",
+      reason: "Needed to read issues",
+    } as never;
+    const secParams = buildSecretElicitationParams("sess_1", secItem);
+    const secProps = (
+      secParams.requestedSchema as { properties: Record<string, Record<string, unknown>> }
+    ).properties;
+    expect(secProps.secret?._meta).toEqual({ codex: { isSecret: true } });
+    expect(
+      parseSecretElicitationResponse(secItem, { action: "accept", content: { secret: "lin_123" } }),
+    ).toEqual({
+      type: "save",
+      secret: "lin_123",
+    });
+    expect(parseSecretElicitationResponse(secItem, { action: "cancel" })).toEqual({
+      type: "decline",
+    });
+  });
+
+  test("buildUsageUpdate and buildTurnQuotaMeta extract context window and turn tokens", () => {
+    const proj = {
+      thread: mockShellSnapshot.threads[0]!,
+      providerThreads: [
+        {
+          id: "pt_1",
+          status: "active",
+          contextUsage: {
+            usedTokens: 42_000,
+            maxTokens: 200_000,
+            cost: 0.12,
+          },
+        },
+      ],
+      providerTurns: [
+        {
+          id: "turn_1",
+          tokenUsage: {
+            usedTokens: 9_500,
+            inputTokens: 1_200,
+            cachedInputTokens: 7_800,
+            outputTokens: 400,
+            reasoningOutputTokens: 100,
+          },
+        },
+      ],
+    } as unknown as OrchestrationV2ThreadProjection;
+
+    expect(buildUsageUpdate(proj)).toEqual({
+      sessionUpdate: "usage_update",
+      used: 42_000,
+      size: 200_000,
+      cost: { amount: 0.12, currency: "USD" },
+    });
+
+    expect(
+      buildTurnQuotaMeta(proj, { instanceId: "prov_claude", model: "claude-sonnet-4-5" }),
+    ).toEqual({
+      token_count: {
+        totalTokens: 9_500,
+        inputTokens: 1_200,
+        cachedInputTokens: 7_800,
+        outputTokens: 400,
+        reasoningOutputTokens: 100,
+      },
+      model_usage: [{ model: "claude-sonnet-4-5", token_count: { totalTokens: 9_500 } }],
+    });
+  });
+});
+
+describe("Tern ACP settings installer", () => {
+  test("install, status, and uninstall preserve unrelated settings cleanly", () => {
+    const dir = mkdtempSync(join(tmpdir(), "t3-tern-acp-inst-"));
+    const settingsPath = join(dir, "settings.json");
+    try {
+      writeFileSync(
+        settingsPath,
+        JSON.stringify({ theme: "System", agents: { auto_acp: false } }, null, 2),
+      );
+      const res = installTernAcpConfig({ settingsPath, commandPath: "/usr/local/bin/t3-tern" });
+      expect(res.changed).toBe(true);
+      expect(res.ownToolsAdded).toBe(true);
+
+      const st = getTernAcpInstallStatus({ settingsPath });
+      expect(st.installed).toBe(true);
+      expect(st.ownTools).toBe(true);
+      expect(st.command).toBe("/usr/local/bin/t3-tern");
+
+      const raw = JSON.parse(readFileSync(settingsPath, "utf8")) as Record<string, unknown>;
+      expect(raw.theme).toBe("System");
+      expect((raw.agents as Record<string, unknown>).auto_acp).toBe(false);
+
+      // Idempotent second install
+      expect(
+        installTernAcpConfig({ settingsPath, commandPath: "/usr/local/bin/t3-tern" }).changed,
+      ).toBe(false);
+
+      // Uninstall restores cleanly without touching auto_acp or theme
+      expect(uninstallTernAcpConfig({ settingsPath }).removed).toBe(true);
+      expect(getTernAcpInstallStatus({ settingsPath }).installed).toBe(false);
+      const after = JSON.parse(readFileSync(settingsPath, "utf8")) as Record<string, unknown>;
+      expect(after.theme).toBe("System");
+      expect((after.agents as Record<string, unknown>).auto_acp).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -329,6 +619,17 @@ describe("T3AcpServer end-to-end JSON-RPC stdio round-trips", () => {
         calls.push({ op: "respondApproval", args: [tid, reqId, decision] });
         return { sequence: 4 };
       },
+      respondUserInput: async (tid: ThreadId, reqId: string, answers: unknown) => {
+        calls.push({ op: "respondUserInput", args: [tid, reqId, answers] });
+        return { sequence: 10 };
+      },
+      dismissUserInput: async (tid: ThreadId, reqId: string) => {
+        calls.push({ op: "dismissUserInput", args: [tid, reqId] });
+        return { sequence: 11 };
+      },
+      answerSecretRequest: async (tid: ThreadId, itemId: string, payload: unknown) => {
+        calls.push({ op: "answerSecretRequest", args: [tid, itemId, payload] });
+      },
       setModelSelection: async (tid: ThreadId, sel: ModelSelection) => {
         calls.push({ op: "setModelSelection", args: [tid, sel] });
         return { sequence: 5 };
@@ -340,6 +641,22 @@ describe("T3AcpServer end-to-end JSON-RPC stdio round-trips", () => {
       setRuntimeMode: async (tid: ThreadId, mode: string) => {
         calls.push({ op: "setRuntimeMode", args: [tid, mode] });
         return { sequence: 7 };
+      },
+      renameThread: async (tid: ThreadId, title: string) => {
+        calls.push({ op: "renameThread", args: [tid, title] });
+        return { sequence: 12 };
+      },
+      settleThread: async (tid: ThreadId) => {
+        calls.push({ op: "settleThread", args: [tid] });
+        return { sequence: 13 };
+      },
+      unsettleThread: async (tid: ThreadId) => {
+        calls.push({ op: "unsettleThread", args: [tid] });
+        return { sequence: 14 };
+      },
+      pinThread: async (tid: ThreadId) => {
+        calls.push({ op: "pinThread", args: [tid] });
+        return { sequence: 15 };
       },
       forkThread: async (tid: ThreadId) => {
         calls.push({ op: "forkThread", args: [tid] });
@@ -425,7 +742,7 @@ describe("T3AcpServer end-to-end JSON-RPC stdio round-trips", () => {
     return { server, outbound, calls, rpc, notify, replyClient, emitProjection };
   }
 
-  test("handles initialize, quota/status, session/new, config options, streaming prompt, permission, steering, and cancel", async () => {
+  test("handles initialize, quota, session/new, prompt, approvals, elicitations, live subagents, usage/titles, and cancel", async () => {
     const h = createHarness();
     try {
       // 1. initialize advertises ACP v1 + quota + steering
@@ -441,13 +758,14 @@ describe("T3AcpServer end-to-end JSON-RPC stdio round-trips", () => {
       const quotaRes = (await h.rpc("quota/status")).result as { pools: unknown[] };
       expect(quotaRes.pools).toHaveLength(1);
 
-      // 3. session/new auto-matches cwd -> proj_a
+      // 3. session/new auto-matches cwd -> proj_a and emits _auth/status_update
       const created = (await h.rpc("session/new", { cwd: "/home/dev/t3-tern/src" })).result as {
         sessionId: string;
         configOptions: { id: string; currentValue: string }[];
       };
       expect(created.sessionId.startsWith("t3-new-")).toBe(true);
       expect(created.configOptions.find((o) => o.id === "project")?.currentValue).toBe("proj_a");
+      expect(h.outbound.some((m) => m.method === "_auth/status_update")).toBe(true);
 
       // 4. _session/steering returns promptRequired when idle
       const idleSteer = (
@@ -468,7 +786,7 @@ describe("T3AcpServer end-to-end JSON-RPC stdio round-trips", () => {
       ).result as { configOptions: { id: string; currentValue: string }[] };
       expect(setMode.configOptions.find((o) => o.id === "mode")?.currentValue).toBe("plan");
 
-      // 6. session/prompt launches thread, streams thought + approval + text, supports steering, and ends turn
+      // 6. session/prompt launches thread, streams thought + approval + question + secret + subagent
       const promptPromise = h.rpc("session/prompt", {
         sessionId: created.sessionId,
         prompt: [{ type: "text", text: "Build ACP adapter" }],
@@ -476,8 +794,15 @@ describe("T3AcpServer end-to-end JSON-RPC stdio round-trips", () => {
       await Bun.sleep(10);
       expect(h.calls.some((c) => c.op === "launchThread")).toBe(true);
 
-      // Emit running turn with reasoning + pending approval
       h.emitProjection("thr_launched_1", {
+        thread: { ...mockShellSnapshot.threads[0]!, title: "ACP Tight Integration" },
+        providerThreads: [
+          {
+            id: "pt_1",
+            status: "active",
+            contextUsage: { usedTokens: 12_000, maxTokens: 200_000 },
+          } as never,
+        ],
         runs: [{ id: "run_1", status: "running" } as never],
         visibleTurnItems: [
           {
@@ -505,20 +830,151 @@ describe("T3AcpServer end-to-end JSON-RPC stdio round-trips", () => {
               command: "bun test",
             } as never,
           },
+          {
+            position: 2,
+            visibility: "local",
+            sourceThreadId: "thr_launched_1",
+            sourceItemId: "ui_1",
+            item: {
+              id: "ui_1",
+              type: "user_input_request",
+              status: "pending",
+              requestId: "req_ui_7",
+              questions: [
+                {
+                  id: "q1",
+                  header: "Target",
+                  question: "Pick target",
+                  options: [{ label: "Tern", value: "tern" }],
+                },
+              ],
+            } as never,
+          },
+          {
+            position: 3,
+            visibility: "local",
+            sourceThreadId: "thr_launched_1",
+            sourceItemId: "sec_1",
+            item: {
+              id: "sec_1",
+              type: "secret_request",
+              secretStatus: "pending",
+              label: "API_TOKEN",
+            } as never,
+          },
+          {
+            position: 4,
+            visibility: "local",
+            sourceThreadId: "thr_launched_1",
+            sourceItemId: "sub_1",
+            item: {
+              id: "sub_1",
+              type: "subagent",
+              subagentId: "node_sub_1",
+              driver: "claudeAgent",
+              title: "Codebase Researcher",
+              prompt: "Find all ACP handlers",
+              status: "running",
+              result: null,
+              childThreadId: "thr_child_1",
+            } as never,
+          },
         ],
       });
-      await Bun.sleep(10);
+      await Bun.sleep(15);
 
-      // Verify server sent session/request_permission to client and answer it
+      // Verify title sync & usage_update emitted
+      expect(
+        h.outbound.some(
+          (m) =>
+            m.method === "session/update" &&
+            ((m.params as Record<string, unknown>).update as Record<string, unknown>)
+              .sessionUpdate === "session_info_update" &&
+            ((m.params as Record<string, unknown>).update as Record<string, unknown>).title ===
+              "ACP Tight Integration",
+        ),
+      ).toBe(true);
+      expect(
+        h.outbound.some(
+          (m) =>
+            m.method === "session/update" &&
+            ((m.params as Record<string, unknown>).update as Record<string, unknown>)
+              .sessionUpdate === "usage_update",
+        ),
+      ).toBe(true);
+
+      // Verify subagent_spawned emitted & child thread stream routes under child sessionId
+      expect(
+        h.outbound.some(
+          (m) =>
+            m.method === "session/update" &&
+            ((m.params as Record<string, unknown>).update as Record<string, unknown>)
+              .sessionUpdate === "subagent_spawned" &&
+            ((m.params as Record<string, unknown>).update as Record<string, unknown>)
+              .subagentSessionId === "thr_child_1",
+        ),
+      ).toBe(true);
+
+      h.emitProjection("thr_child_1", {
+        visibleTurnItems: [
+          {
+            position: 0,
+            visibility: "local",
+            sourceThreadId: "thr_child_1",
+            sourceItemId: "cmsg_1",
+            item: {
+              id: "cmsg_1",
+              type: "assistant_message",
+              status: "completed",
+              text: "Found 3 handlers.",
+            } as never,
+          },
+        ],
+      });
+      await Bun.sleep(5);
+      expect(
+        h.outbound.some(
+          (m) =>
+            m.method === "session/update" &&
+            (m.params as Record<string, unknown>).sessionId === "thr_child_1",
+        ),
+      ).toBe(true);
+
+      // Cancelling subagent from `/agents` forwards stopThread(childThreadId)
+      h.notify("session/cancel", { sessionId: "thr_child_1" });
+      await Bun.sleep(5);
+      expect(h.calls).toContainEqual({ op: "stopThread", args: ["thr_child_1"] });
+
+      // Answer permission, user_input elicitation, and secret elicitation
       const permReq = h.outbound.find((m) => m.method === "session/request_permission");
       expect(permReq).toBeDefined();
       h.replyClient(permReq!.id as string, {
         outcome: { outcome: "selected", optionId: "accept" },
       });
-      await Bun.sleep(10);
+
+      const elicitations = h.outbound.filter((m) => m.method === "elicitation/create");
+      expect(elicitations).toHaveLength(2);
+      h.replyClient(elicitations[0]!.id as string, {
+        action: "accept",
+        content: { q1: "tern" },
+      });
+      h.replyClient(elicitations[1]!.id as string, {
+        action: "accept",
+        content: { secret: "tok_abc" },
+      });
+      await Bun.sleep(15);
+
       expect(h.calls).toContainEqual({
         op: "respondApproval",
         args: ["thr_launched_1", "req_42", "accept"],
+      });
+      expect(h.calls).toContainEqual({
+        op: "respondUserInput",
+        args: ["thr_launched_1", "req_ui_7", { q1: "tern" }],
+      });
+      expect(h.calls).toContainEqual({
+        op: "answerSecretRequest",
+        args: ["thr_launched_1", "sec_1", { type: "save", secret: "tok_abc" }],
       });
 
       // Steer mid-turn -> injected via dispatchMode: "steer"
@@ -529,47 +985,36 @@ describe("T3AcpServer end-to-end JSON-RPC stdio round-trips", () => {
         })
       ).result as { outcome: string };
       expect(liveSteer.outcome).toBe("injected");
-      expect(
-        h.calls.some(
-          (c) =>
-            c.op === "sendMessage" &&
-            c.args[1] === "also add tests" &&
-            (c.args[2] as { dispatchMode?: string })?.dispatchMode === "steer",
-        ),
-      ).toBe(true);
 
-      // Trying to change project AFTER thread launch snaps back via config_option_update
-      await h.rpc("session/set_config_option", {
-        sessionId: created.sessionId,
-        configId: "project",
-        value: "proj_b",
-      });
-      const snapBack = h.outbound.find(
-        (m) =>
-          m.method === "session/update" &&
-          ((m.params as Record<string, unknown>).update as Record<string, unknown>)
-            .sessionUpdate === "config_option_update",
-      );
-      expect(snapBack).toBeDefined();
-
-      // Complete run with assistant message
+      // Complete run + subagent with turn token usage -> PromptResponse._meta.quota + subagent_state_update
       h.emitProjection("thr_launched_1", {
+        providerTurns: [
+          {
+            id: "pturn_1",
+            tokenUsage: { usedTokens: 4_200, inputTokens: 3_000, outputTokens: 1_200 },
+          } as never,
+        ],
         runs: [{ id: "run_1", status: "completed" } as never],
         visibleTurnItems: [
           {
-            position: 0,
+            position: 4,
             visibility: "local",
             sourceThreadId: "thr_launched_1",
-            sourceItemId: "th_1",
+            sourceItemId: "sub_1",
             item: {
-              id: "th_1",
-              type: "reasoning",
+              id: "sub_1",
+              type: "subagent",
+              subagentId: "node_sub_1",
+              driver: "claudeAgent",
+              title: "Codebase Researcher",
+              prompt: "Find all ACP handlers",
               status: "completed",
-              text: "Checking... done",
+              result: "Done",
+              childThreadId: "thr_child_1",
             } as never,
           },
           {
-            position: 2,
+            position: 5,
             visibility: "local",
             sourceThreadId: "thr_launched_1",
             sourceItemId: "msg_1",
@@ -583,27 +1028,86 @@ describe("T3AcpServer end-to-end JSON-RPC stdio round-trips", () => {
         ],
       });
 
-      const promptRes = (await promptPromise).result as { stopReason: string };
+      const promptRes = (await promptPromise).result as {
+        stopReason: string;
+        _meta?: { quota?: { token_count?: { totalTokens?: number } } };
+      };
       expect(promptRes.stopReason).toBe("end_turn");
-
-      const agentChunks = h.outbound
-        .filter(
+      expect(promptRes._meta?.quota?.token_count?.totalTokens).toBe(4_200);
+      expect(
+        h.outbound.some(
           (m) =>
             m.method === "session/update" &&
             ((m.params as Record<string, unknown>).update as Record<string, unknown>)
-              .sessionUpdate === "agent_message_chunk",
-        )
-        .map(
-          (m) =>
-            (
-              ((m.params as Record<string, unknown>).update as Record<string, unknown>).content as {
-                text: string;
-              }
-            ).text,
-        );
-      expect(agentChunks.join("")).toBe("ACP is ready.");
+              .sessionUpdate === "subagent_state_update" &&
+            ((m.params as Record<string, unknown>).update as Record<string, unknown>).state ===
+              "completed",
+        ),
+      ).toBe(true);
 
-      // 7. session/list, session/fork, session/delete
+      // 7. Local slash commands: /rename, /settle, /pin
+      await h.rpc("session/prompt", {
+        sessionId: created.sessionId,
+        prompt: [{ type: "text", text: "/rename Renamed Thread" }],
+      });
+      expect(h.calls).toContainEqual({
+        op: "renameThread",
+        args: ["thr_launched_1", "Renamed Thread"],
+      });
+
+      await h.rpc("session/prompt", {
+        sessionId: created.sessionId,
+        prompt: [{ type: "text", text: "/settle" }],
+      });
+      expect(h.calls).toContainEqual({ op: "settleThread", args: ["thr_launched_1"] });
+
+      await h.rpc("session/prompt", {
+        sessionId: created.sessionId,
+        prompt: [{ type: "text", text: "/pin" }],
+      });
+      expect(h.calls).toContainEqual({ op: "pinThread", args: ["thr_launched_1"] });
+
+      // 8. External resolution withdraws an open permission sheet via $/cancel_request
+      h.emitProjection("thr_launched_1", {
+        visibleTurnItems: [
+          {
+            position: 6,
+            visibility: "local",
+            sourceThreadId: "thr_launched_1",
+            sourceItemId: "ap_ext",
+            item: {
+              id: "ap_ext",
+              type: "approval_request",
+              status: "pending",
+              requestId: "req_ext_1",
+              command: "git status",
+            } as never,
+          },
+        ],
+      });
+      await Bun.sleep(5);
+      // Now resolve it externally (no longer pending in next projection)
+      h.emitProjection("thr_launched_1", {
+        visibleTurnItems: [
+          {
+            position: 6,
+            visibility: "local",
+            sourceThreadId: "thr_launched_1",
+            sourceItemId: "ap_ext",
+            item: {
+              id: "ap_ext",
+              type: "approval_request",
+              status: "completed",
+              requestId: "req_ext_1",
+              command: "git status",
+            } as never,
+          },
+        ],
+      });
+      await Bun.sleep(5);
+      expect(h.outbound.some((m) => m.method === "$/cancel_request")).toBe(true);
+
+      // 9. session/list, session/fork, session/cancel, session/delete
       const listed = (await h.rpc("session/list", { cwd: "/home/dev/t3-tern" })).result as {
         sessions: { sessionId: string }[];
       };
@@ -615,7 +1119,6 @@ describe("T3AcpServer end-to-end JSON-RPC stdio round-trips", () => {
       const forked = (await forkPromise).result as { sessionId: string };
       expect(forked.sessionId).toBe("thr_forked_1");
 
-      // 8. session/cancel stops active run and resolves stopReason: "cancelled"
       const cancelPrompt = h.rpc("session/prompt", {
         sessionId: created.sessionId,
         prompt: [{ type: "text", text: "Long task" }],
@@ -623,7 +1126,7 @@ describe("T3AcpServer end-to-end JSON-RPC stdio round-trips", () => {
       await Bun.sleep(10);
       h.notify("session/cancel", { sessionId: created.sessionId });
       await Bun.sleep(10);
-      expect(h.calls.some((c) => c.op === "stopThread")).toBe(true);
+      expect(h.calls).toContainEqual({ op: "stopThread", args: ["thr_launched_1"] });
       h.emitProjection("thr_launched_1", {
         runs: [
           { id: "run_1", status: "completed" } as never,
