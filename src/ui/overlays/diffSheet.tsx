@@ -95,7 +95,7 @@ export function renderDiffPanelBody(input: {
 
   return (
     <col key="diff_body" gap="sm">
-      <row key="diff_tabs_row" gap="sm" align="center">
+      <row key="diff_tabs_row" gap="sm" align="center" wrap>
         <tabs
           key="diff_tabs"
           variant="segmented"
@@ -137,7 +137,7 @@ export function renderDiffPanelBody(input: {
           Refresh
         </button>
       </row>
-      <text key="tern_git_hint" tone="muted">
+      <text key="tern_git_hint" role="t3.kbd.hint" tone="muted">
         {callbacks.onOpenTernReview
           ? "Tab checkpoints/diff · ↑/↓ or j/k select · Enter revert/open · v Tern review · g Git block · o open · a ask · r refresh"
           : "Tab checkpoints/diff · ↑/↓ or j/k select · Enter revert/open · o open · a ask · r refresh"}
@@ -173,7 +173,7 @@ export function renderDiffPanelBody(input: {
                   head={`${isSelected ? "▸ " : ""}Turn ${cp.appRunOrdinal ?? cp.ordinalWithinScope} · ${fileCount} file${fileCount === 1 ? "" : "s"}`}
                   tone={confirming ? "warn" : isSelected ? "accent" : "neutral"}
                 >
-                  <row key="row" gap="sm" align="center">
+                  <row key="row" gap="sm" align="center" wrap>
                     <badge key="st" tone={statusTone}>
                       {cp.status}
                     </badge>

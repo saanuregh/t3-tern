@@ -17,6 +17,7 @@ import {
 } from "../src/ui/tern/ternBlocks.ts";
 import {
   renderThreadComposerDock,
+  THREAD_SURFACE_CSS,
   type ThreadComposerDockProps,
 } from "../src/ui/thread/composer.tsx";
 import { renderWorktreeSetupCard } from "../src/ui/thread/helpers.tsx";
@@ -506,5 +507,38 @@ describe("native model picker, project picker, and composer dock", () => {
     expect(osc).toContain(":progress=40\x1b\\");
     expect(osc).toContain(`title=${Buffer.from("Fix build", "utf8").toString("base64")}`);
     expect(osc).toContain(`msg=${Buffer.from("Run bun test", "utf8").toString("base64")}`);
+  });
+
+  test("phone-responsive composer wraps direct bar children in omp.composer.mode and includes mobile CSS rules", () => {
+    const dock = renderThreadComposerDock(
+      makeBaseDockProps({
+        interactionMode: "plan",
+        runtimeMode: "auto-accept-edits",
+        providerMark: "CP",
+      }),
+    );
+    const bar = findNode(
+      dock,
+      (n) => (n.props as Record<string, unknown>)?.role === "omp.composer.bar",
+    );
+    expect(bar).not.toBeNull();
+    const children = ((bar?.children ?? []) as Array<Record<string, unknown>>).filter(
+      (c) => c && typeof c === "object",
+    );
+    // Every non-spacer direct child of omp.composer.bar must use a canonical omp.composer.* role
+    // so Tern's native .sf-folded hides it beneath .sf-caption on phone viewports.
+    for (const child of children) {
+      if (child.kind === "spacer") continue;
+      const role = (child.props as Record<string, unknown>)?.role;
+      expect(typeof role).toBe("string");
+      expect(String(role).startsWith("omp.composer.")).toBe(true);
+    }
+
+    // Verify phone stylesheet hooks (scoped inside .sf-region, so must use @media max-width, not html.tn-phone)
+    expect(THREAD_SURFACE_CSS).toContain("@media (max-width: 520px)");
+    expect(THREAD_SURFACE_CSS).not.toContain("html.tn-phone");
+    expect(THREAD_SURFACE_CSS).toContain(':has(> .sf-attach) [data-role="t3.composer.attach"]');
+    expect(THREAD_SURFACE_CSS).toContain('[data-role="t3.composer.foot"]');
+    expect(THREAD_SURFACE_CSS).toContain("min-height: 44px;");
   });
 });

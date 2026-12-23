@@ -259,6 +259,236 @@ export const THREAD_SURFACE_CSS = `
   border-radius: 999px !important;
   font-weight: 500;
 }
+[data-role="t3.composer.model_lbl"] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-role="t3.composer.effort_lbl"] {
+  flex: none;
+  white-space: nowrap;
+}
+/* Direct bar groups use role="omp.composer.mode" so Tern's native .sf-folded hides them cleanly
+   beneath .sf-caption; restore normal color/alignment when unfolded. */
+.sf-row[data-role="omp.composer.bar"] > [data-role="omp.composer.mode"] {
+  align-self: center;
+  color: inherit;
+}
+.sf-row[data-role="omp.composer.bar"] > [data-role="omp.composer.mode"]:has([data-role="t3.composer.send"]) {
+  flex: none;
+  gap: 8px !important;
+  align-items: center;
+}
+/* Hide our desktop attach button whenever Tern's touch host injects its native .sf-attach (+) */
+.sf-row[data-role="omp.composer.bar"]:has(> .sf-attach) [data-role="t3.composer.attach"] {
+  display: none;
+}
+
+/* ---------- Narrow / phone viewport (<= 520px): touch targets, wrapping bar, mobile sheets */
+@media (max-width: 520px) {
+  /* Hide desktop keyboard-only hints and keycaps on narrow/touch viewports */
+  [data-role="t3.q.key"],
+  [data-role="t3.kbd.hint"] {
+    display: none;
+  }
+
+  /* Editor line: comfortable tap height */
+  .sf-row[data-role="omp.composer.line"] .sf-editor {
+    min-height: 36px;
+  }
+
+  /* Composer bar: wrap cleanly on 390px without clipping Send/Submit; finger-sized targets */
+  .sf-row[data-role="omp.composer.bar"] {
+    flex-wrap: wrap;
+    row-gap: 8px;
+    column-gap: 6px;
+    padding-top: 2px;
+  }
+  .sf-row[data-role="omp.composer.bar"] > .sf-spacer {
+    min-width: 0;
+    flex: 1 1 0;
+  }
+  .sf-row[data-role="omp.composer.bar"] > [data-role="omp.composer.mode"] {
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
+    gap: 6px !important;
+  }
+  .sf-row[data-role="omp.composer.bar"] > [data-role="omp.composer.mode"] > button {
+    min-height: 36px;
+    height: 36px;
+    padding: 0 12px;
+    border-radius: var(--ctl-r-touch, 18px);
+    font-size: 14px;
+  }
+  .sf-row[data-role="omp.composer.bar"] [data-role="t3.composer.attach"] {
+    width: 36px;
+    min-width: 36px;
+    padding: 0;
+  }
+  .sf-row[data-role="omp.composer.bar"] > [data-role="omp.composer.mode"]:has([data-role="t3.composer.send"]) {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    margin-left: auto;
+    gap: 6px !important;
+    flex-wrap: nowrap;
+  }
+  [data-role="t3.composer.trigger"] {
+    min-height: 36px;
+    height: 36px;
+    min-width: 0;
+    max-width: 100%;
+    flex: 0 1 auto;
+    padding: 0 10px;
+    border-radius: var(--ctl-r-touch, 18px);
+    font-size: 14px;
+  }
+  /* Inline 11px provider mark pill on phone (readable & avoids <11px tiny-text audit findings) */
+  [data-role="t3.composer.prov-marked"] {
+    width: auto;
+    height: auto;
+    margin-right: 0;
+    gap: 4px;
+  }
+  [data-role="t3.composer.pmark"] {
+    position: static;
+    right: auto;
+    bottom: auto;
+    padding: 1px 5px;
+    border-radius: 5px;
+    font-size: 11px;
+    line-height: 1.2;
+    font-weight: 600;
+    background: var(--fill-2);
+    border: 1px solid var(--l2);
+  }
+  [data-role="t3.composer.send"] {
+    flex: none;
+    gap: 6px !important;
+  }
+  [data-role="t3.composer.send"] button:not([data-role="t3.composer.pill_btn"]) {
+    width: 36px !important;
+    height: 36px !important;
+    min-width: 36px !important;
+  }
+  [data-role="t3.composer.pill_btn"] {
+    min-height: 36px !important;
+    height: 36px !important;
+    padding: 0 14px !important;
+    font-size: 14px;
+    white-space: nowrap;
+  }
+
+  /* Footer status strip: 44px touch height + home-indicator clearance */
+  [data-role="t3.composer.foot"] {
+    height: auto;
+    min-height: 44px;
+    padding-bottom: max(0px, calc(var(--tn-home, 0px) * 0.45));
+    background: var(--tv-bg, var(--bg-2));
+  }
+  [data-role="t3.composer.foot"] .sf-st-row,
+  [data-role="t3.composer.foot"] :is(.sf-st-l, .sf-st-r) {
+    align-self: stretch;
+    align-items: stretch;
+  }
+  [data-role="t3.composer.foot"] .sf-seg {
+    height: 44px;
+    align-items: center;
+    padding: 0 8px;
+    font-size: 12.5px;
+  }
+
+  /* Question card: finger-sized header, dismiss button, and option rows */
+  [data-role="t3.q.head"] {
+    min-height: 44px;
+    padding: 2px 6px 2px 16px;
+    gap: 4px;
+  }
+  [data-role="t3.q.head_toggle"] {
+    min-height: 44px;
+  }
+  [data-role="t3.q.dismiss"] {
+    width: 44px !important;
+    min-width: 44px !important;
+    height: 44px !important;
+    min-height: 44px !important;
+    padding: 0 !important;
+  }
+  [data-role="t3.q.hdr"],
+  [data-role="t3.q.snip"],
+  [data-role="t3.q.cnt"] {
+    font-size: 13px;
+  }
+  [data-role="t3.q.body"] {
+    padding: 2px 14px 12px 14px;
+    gap: 8px;
+    max-height: 36vh;
+  }
+  [data-role="t3.q.prompt"] {
+    font-size: 15px;
+    line-height: 1.4;
+    padding: 0 2px;
+  }
+  [data-role="t3.q.options"] {
+    gap: 6px;
+  }
+  [data-role="t3.q.opt"],
+  [data-role="t3.q.opt-on"] {
+    min-height: 52px;
+    padding: 10px 12px;
+    border-radius: 14px;
+    gap: 12px;
+    background: var(--fill-1);
+  }
+  [data-role="t3.q.opt-on"] {
+    background: var(--fill-2);
+  }
+  [data-role="t3.q.radio"],
+  [data-role="t3.q.radio-on"],
+  [data-role="t3.q.check"],
+  [data-role="t3.q.check-on"] {
+    width: 20px;
+    height: 20px;
+    min-width: 20px;
+    min-height: 20px;
+    margin-top: 1px;
+  }
+  [data-role="t3.q.dot"] {
+    width: 8px;
+    height: 8px;
+    min-width: 8px;
+    min-height: 8px;
+  }
+  [data-role="t3.q.label"] {
+    font-size: 15px;
+    line-height: 1.35;
+  }
+  [data-role="t3.q.desc"],
+  [data-role="t3.q.preview"] {
+    font-size: 13px;
+    line-height: 1.4;
+  }
+
+  /* Subagent pill, exit bar, waiting banner, and sheets: touch-sized */
+  [data-role="t3.agents.pill"],
+  [data-role="t3.waiting"] {
+    min-height: 36px;
+    padding: 0 10px;
+  }
+  [data-role="t3.composer.exit_bar"] button {
+    min-height: 36px;
+  }
+  .sf-overlay .sf-ov-head button,
+  .sf-overlay .sf-ov-body button {
+    min-height: 36px;
+    min-width: 36px;
+  }
+  [data-role="t3.agents.rtop"] {
+    min-height: 44px;
+  }
+}
 `;
 
 export interface ComposerToastNotice {
@@ -575,15 +805,15 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
                       : props.pendingAsk?.kind === "question"
                         ? (props.pendingAsk.questionIndex ?? 0) + 1 <
                           (props.pendingAsk.questionCount ?? 1)
-                          ? `Or type a custom answer… (Enter for next · Ctrl+1${props.pendingAsk.options.length > 1 ? `–${props.pendingAsk.options.length}` : ""} to pick)`
-                          : `Or type a custom answer… (Enter to submit · Ctrl+1${props.pendingAsk.options.length > 1 ? `–${props.pendingAsk.options.length}` : ""} to pick)`
+                          ? "Or type a custom answer… (Enter for next)"
+                          : "Or type a custom answer… (Enter to submit)"
                         : props.pendingAsk?.kind === "approval"
-                          ? "Send feedback to decline this request (Enter) · Ctrl+1 Allow · Ctrl+2 Session · Ctrl+3 Deny"
+                          ? "Type feedback to decline, or pick an option above…"
                           : props.pendingAsk?.kind === "secret"
-                            ? "Press Ctrl+1 to open masked secret sheet, or Ctrl+2 to decline"
+                            ? "Open the masked secret sheet above, or decline"
                             : running
                               ? "Steer turn (Enter) or queue next (Alt+Enter)…"
-                              : `Ask anything · ${actionHint("palette")} actions · @ files · / commands`
+                              : `Ask anything · @ files · / commands · ${actionHint("palette")}`
                 }
                 onFocus={() => props.onFocusEditor()}
                 onEdit={(ev) => props.onEditDraft(ev)}
@@ -612,49 +842,51 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
             <row key="bar" role="omp.composer.bar" gap="xs" align="center">
               {composerActive ? (
                 <>
-                  <button
-                    key="attach_btn"
-                    role="t3.composer.attach"
-                    size="sm"
-                    variant="quiet"
-                    icon="plus"
-                    title={`Attach files (${actionHint("attachFile")})`}
-                    onClick={() => props.onAttachFiles()}
-                  />
-                  {interactionMode === "plan" ? (
+                  <row key="left_ctrls" role="omp.composer.mode" gap="xs" align="center">
                     <button
-                      key="plan_pill"
-                      size="sm"
-                      variant="primary"
-                      icon="compass"
-                      on
-                      title={`Plan mode ON — click or press ${actionHint("plan")} to exit`}
-                      onClick={() => props.onTogglePlanMode()}
-                    >
-                      Plan
-                    </button>
-                  ) : null}
-                  {runtimeMode !== "full-access"
-                    ? renderRuntimeModeSelect({
-                        value: runtimeMode,
-                        onOpen: () => props.onOpenRuntimePicker(),
-                      })
-                    : null}
-                  {fastModeControl?.active ? (
-                    <button
-                      key="fast_pill"
+                      key="attach_btn"
+                      role="t3.composer.attach"
                       size="sm"
                       variant="quiet"
-                      icon="bolt"
-                      on
-                      title="Fast mode ON — click to turn off"
-                      onClick={() => props.onToggleFastMode()}
-                    >
-                      {fastModeControl.label}
-                    </button>
-                  ) : null}
+                      icon="plus"
+                      title={`Attach files (${actionHint("attachFile")})`}
+                      onClick={() => props.onAttachFiles()}
+                    />
+                    {interactionMode === "plan" ? (
+                      <button
+                        key="plan_pill"
+                        size="sm"
+                        variant="primary"
+                        icon="compass"
+                        on
+                        title={`Plan mode ON — click or press ${actionHint("plan")} to exit`}
+                        onClick={() => props.onTogglePlanMode()}
+                      >
+                        Plan
+                      </button>
+                    ) : null}
+                    {runtimeMode !== "full-access"
+                      ? renderRuntimeModeSelect({
+                          value: runtimeMode,
+                          onOpen: () => props.onOpenRuntimePicker(),
+                        })
+                      : null}
+                    {fastModeControl?.active ? (
+                      <button
+                        key="fast_pill"
+                        size="sm"
+                        variant="quiet"
+                        icon="bolt"
+                        on
+                        title="Fast mode ON — click to turn off"
+                        onClick={() => props.onToggleFastMode()}
+                      >
+                        {fastModeControl.label}
+                      </button>
+                    ) : null}
+                  </row>
                   <spacer key="sp" grow={1} />
-                  <row key="right_ctrls" role="t3.composer.right" gap="sm" align="center">
+                  <row key="right_ctrls" role="omp.composer.mode" gap="sm" align="center">
                     <row
                       key="model_trigger"
                       role="t3.composer.trigger"
@@ -818,6 +1050,7 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
                 <>
                   <button
                     key="pick_inline"
+                    role="omp.composer.mode"
                     size="sm"
                     variant="quiet"
                     icon="list"

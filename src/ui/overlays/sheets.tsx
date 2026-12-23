@@ -49,7 +49,7 @@ export function renderRemoteFileSheet(input: {
       onAction={{ close: () => input.onClose() }}
     >
       <col key="rfs_root" gap="sm">
-        <row key="rfs_meta" gap="xs" align="center">
+        <row key="rfs_meta" gap="xs" align="center" wrap>
           <badge key="rfs_host" tone={input.isRemote ? "accent" : "muted"}>
             {input.hostLabel}
           </badge>
@@ -184,7 +184,7 @@ export function renderBranchAndPrSheet(input: {
       onAction={{ close: () => input.onClose() }}
     >
       <col key="bp_root" gap="sm">
-        <row key="bp_head" gap="xs" align="center">
+        <row key="bp_head" gap="xs" align="center" wrap>
           <tabs
             key="bp_tabs"
             variant="segmented"
@@ -265,8 +265,8 @@ export function renderBranchAndPrSheet(input: {
                 </list>
               </scroll>
             )}
-            <row key="bp_foot" gap="xs" align="center">
-              <text key="bp_hint" tone="muted">
+            <row key="bp_foot" gap="xs" align="center" wrap>
+              <text key="bp_hint" role="t3.kbd.hint" tone="muted">
                 Enter to switch · type to filter
               </text>
               <spacer key="bp_fsp" grow={1} />
@@ -299,7 +299,7 @@ export function renderBranchAndPrSheet(input: {
                 cursor={input.prReference.length}
               />
             </field>
-            <row key="bp_mode" gap="xs" align="center">
+            <row key="bp_mode" gap="xs" align="center" wrap>
               <text key="bp_mlbl" tone="muted">
                 Checkout
               </text>

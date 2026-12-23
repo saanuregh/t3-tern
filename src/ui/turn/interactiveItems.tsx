@@ -366,7 +366,7 @@ export function renderInteractiveTurnItem(
               <md key="md">{item.markdown}</md>
             )}
             {cb.onImplementPlan || (comments.length > 0 && cb.onSendPlanComments) ? (
-              <row key="pbar" gap="sm" align="center">
+              <row key="pbar" gap="sm" align="center" wrap>
                 <buttons key="pbtns">
                   {comments.length > 0 && cb.onSendPlanComments ? (
                     <button
