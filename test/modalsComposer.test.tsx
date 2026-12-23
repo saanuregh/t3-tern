@@ -1,13 +1,18 @@
 /** @jsxImportSource @stencil-hq/tern */
+import { View } from "@stencil-hq/tern";
 import { describe, expect, test } from "bun:test";
-import type { ModelChoice } from "../src/t3/backend.ts";
+import type { ModelChoice, T3Backend } from "../src/t3/backend.ts";
 import type { OrchestrationProjectShell, ProjectId, RunId, ThreadId } from "../src/t3/contracts.ts";
 import { createDraft } from "../src/ui/composer/draft.ts";
 import {
+  renderBranchAndPrSheet,
+  renderMentionPopup,
   renderProjectPicker,
   renderSecretSheet,
   renderUnifiedModelOverlay,
 } from "../src/ui/overlays/modals.tsx";
+import { createThreadSearchController } from "../src/ui/thread/search.ts";
+import type { ThreadPaneState } from "../src/ui/thread/state.ts";
 import { formatOsc7501 } from "../src/ui/tern/ternBlocks.ts";
 import {
   buildTernBrowserOpenPayload,
@@ -540,5 +545,163 @@ describe("native model picker, project picker, and composer dock", () => {
     expect(THREAD_SURFACE_CSS).toContain(':has(> .sf-attach) [data-role="t3.composer.attach"]');
     expect(THREAD_SURFACE_CSS).toContain('[data-role="t3.composer.foot"]');
     expect(THREAD_SURFACE_CSS).toContain("min-height: 44px;");
+  });
+
+  test("list components emit and match full reconciled Tern item node IDs (mention, project, branch)", () => {
+    // 1. Mention popup
+    const pickedMentions: string[] = [];
+    let closedMention = false;
+    const mentionNode = renderMentionPopup({
+      anchorEditorId: "dock.composer.line.ed",
+      trigger: "/",
+      query: "c",
+      candidates: [
+        {
+          id: "cmd:compact",
+          kind: "command",
+          label: "/compact",
+          detail: "Compact context",
+          insertText: "/compact ",
+        },
+        {
+          id: "builtin:branch",
+          kind: "command",
+          label: "/branch",
+          detail: "Switch branch",
+          insertText: "/branch ",
+          builtInAction: "branch",
+        },
+      ],
+      selectedIndex: 0,
+      onPick: (c) => pickedMentions.push(c.id),
+      onClose: () => {
+        closedMention = true;
+      },
+    });
+    const mentionView = View.from({ layer: <col key="layer_root">{mentionNode}</col> });
+    const mentionList = mentionView.find("layer.mention_popup.mention_list");
+    const compactItem = mentionView.find("layer.mention_popup.mention_list.cmd:compact");
+    expect(mentionList).toBeDefined();
+    expect(compactItem).toBeDefined();
+    expect(mentionList?.props.selected).toBe(compactItem?.id);
+    const onMentionActivate = mentionList?.node.handlers?.onActivate as
+      ((ev: { item: string }) => void) | undefined;
+    onMentionActivate?.({ item: compactItem!.id });
+    expect(pickedMentions).toEqual(["cmd:compact"]);
+    const mentionOverlay = mentionView.find("layer.mention_popup");
+    const onMentionClose = (
+      mentionOverlay?.node.handlers?.onAction as Record<string, () => void> | undefined
+    )?.close;
+    onMentionClose?.();
+    expect(closedMention).toBe(true);
+
+    // 2. Project picker list
+    const pickedProjects: ProjectId[] = [];
+    const projNode = renderProjectPicker({
+      projects: [
+        {
+          id: "proj_1" as ProjectId,
+          title: "demo",
+          workspaceRoot: "/work/demo",
+          repositoryIdentity: null,
+          defaultModelSelection: null,
+          scripts: [],
+          createdAt: "2026-12-23T00:00:00Z",
+          updatedAt: "2026-12-23T00:00:00Z",
+        },
+      ],
+      currentProjectId: "proj_1" as ProjectId,
+      query: "",
+      selectedId: "proj_1" as ProjectId,
+      onSelect: () => {},
+      onPick: (id) => pickedProjects.push(id),
+      onClear: () => {},
+      onClose: () => {},
+    });
+    const projView = View.from({ layer: <col key="layer_root">{projNode}</col> });
+    const projList = projView.find("layer.proj_picker.pp_body.pp_sc.pp_list");
+    const projItem = projView.find("layer.proj_picker.pp_body.pp_sc.pp_list.proj_1");
+    expect(projList).toBeDefined();
+    expect(projItem).toBeDefined();
+    expect(projList?.props.selected).toBe(projItem?.id);
+    (projList?.node.handlers?.onActivate as ((ev: { item: string }) => void) | undefined)?.({
+      item: projItem!.id,
+    });
+    expect(pickedProjects).toEqual(["proj_1" as ProjectId]);
+
+    // 3. Branch sheet list
+    const pickedBranches: string[] = [];
+    const branchNode = renderBranchAndPrSheet({
+      tab: "branches",
+      currentBranch: "main",
+      cwd: "/work/demo",
+      query: "",
+      refs: [{ name: "feat/mobile", current: false, isDefault: false, isRemote: false }],
+      selectedRef: "feat/mobile",
+      loading: false,
+      switching: false,
+      prReference: "",
+      prMode: "worktree",
+      prPreparing: false,
+      error: null,
+      onTab: () => {},
+      onSelectRef: () => {},
+      onSwitchRef: (name) => pickedBranches.push(name),
+      onClearQuery: () => {},
+      onTogglePrMode: () => {},
+      onPreparePr: () => {},
+      onOpenDiffs: () => {},
+      onClose: () => {},
+    });
+    const branchView = View.from({ layer: <col key="layer_root">{branchNode}</col> });
+    const branchList = branchView.find("layer.branch_pr_sheet.bp_root.bp_br.bp_scroll.bp_list");
+    const branchItem = branchView.find(
+      "layer.branch_pr_sheet.bp_root.bp_br.bp_scroll.bp_list.feat/mobile",
+    );
+    expect(branchList?.props.selected).toBe(branchItem?.id);
+    (branchList?.node.handlers?.onActivate as ((ev: { item: string }) => void) | undefined)?.({
+      item: branchItem!.id,
+    });
+    expect(pickedBranches).toEqual(["feat/mobile"]);
+  });
+
+  test("createThreadSearchController keeps dismissed mention closed until leaving token", () => {
+    const state = {
+      draft: createDraft("/co"),
+      liveServerConfig: null,
+      availableModels: [],
+    } as unknown as ThreadPaneState;
+    const ctrl = createThreadSearchController({
+      client: {
+        searchWorkspaceEntries: async () => [],
+      } as unknown as T3Backend,
+      state,
+      getCurrentCwd: () => "/work/demo",
+      getCurrentModelSelection: () => undefined,
+      focusEditor: () => {},
+      render: () => {},
+      onBuiltInAction: () => {},
+    });
+
+    ctrl.refreshMentions();
+    expect(ctrl.getActiveMention()?.trigger).toBe("/");
+
+    // Dismissing keeps the popup closed on subsequent edits inside the same `/...` token
+    ctrl.dismissMention();
+    expect(ctrl.getActiveMention()).toBeNull();
+    state.draft.text = "/com";
+    state.draft.cursor = 4;
+    ctrl.refreshMentions();
+    expect(ctrl.getActiveMention()).toBeNull();
+
+    // Moving past the token (space) resets dismissal so a new trigger opens normally
+    state.draft.text = "/com ";
+    state.draft.cursor = 5;
+    ctrl.refreshMentions();
+    expect(ctrl.getActiveMention()).toBeNull();
+    state.draft.text = "/com /m";
+    state.draft.cursor = 7;
+    ctrl.refreshMentions();
+    expect(ctrl.getActiveMention()?.query).toBe("m");
   });
 });

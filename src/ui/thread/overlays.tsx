@@ -471,6 +471,10 @@ export function renderThreadOverlayLayer(
             candidates: d.mentionCandidates,
             selectedIndex: search.mentionSelectedIdx,
             onPick: (candidate) => search.pickMentionCandidate(candidate),
+            onClose: () => {
+              search.dismissMention();
+              ctx.render();
+            },
           }),
         );
       }

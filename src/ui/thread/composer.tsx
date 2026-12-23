@@ -289,7 +289,8 @@ export const THREAD_SURFACE_CSS = `
 @media (max-width: 520px) {
   /* Hide desktop keyboard-only hints and keycaps on narrow/touch viewports */
   [data-role="t3.q.key"],
-  [data-role="t3.kbd.hint"] {
+  [data-role="t3.kbd.hint"],
+  [data-role="omp.autocomplete"] .sf-ov-meta {
     display: none;
   }
 

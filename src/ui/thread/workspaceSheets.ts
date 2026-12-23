@@ -226,7 +226,7 @@ export function createWorkspaceSheetsController(
       void deps.client
         .listVcsRefs(cwd, query, 60)
         .then((res) => {
-          branchRefs = res.refs;
+          branchRefs = Array.isArray(res?.refs) ? res.refs : [];
           if (!branchRefs.some((r) => r.name === ctrl.branchSelectedRef)) {
             ctrl.branchSelectedRef = branchRefs.find((r) => r.current)?.name ?? branchRefs[0]?.name;
           }

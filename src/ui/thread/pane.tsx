@@ -526,6 +526,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
       persistCurrentDraft();
       clearDraft(draft);
     }
+    search.clearMentions();
     disposeDraftEditor();
     threadSub = await closeSubscription(threadSub);
     commandOutput.clear();
@@ -1595,7 +1596,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
         mentionCandidates: search.getMentionCandidates(),
         getMentionSelectedIdx: () => search.mentionSelectedIdx,
         setMentionSelectedIdx: (idx) => (search.mentionSelectedIdx = idx),
-        clearMentions: () => search.clearMentions(),
+        clearMentions: () => search.dismissMention(),
         pickMentionCandidate: (c) => search.pickMentionCandidate(c),
         promptSuggestion: state.promptSuggestion,
         acceptPromptSuggestion: (text) => {

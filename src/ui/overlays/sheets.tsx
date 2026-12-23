@@ -2,6 +2,9 @@
 import type { JSX } from "@stencil-hq/tern";
 import type { ProjectReadFileResult, VcsRef } from "../../t3/contracts.ts";
 import { withTspProps } from "../tern/tspProps.ts";
+import { extractListItemKey, listItemNodeId } from "./modals.tsx";
+
+const BRANCH_LIST_NODE_ID = "layer.branch_pr_sheet.bp_root.bp_br.bp_scroll.bp_list";
 
 export function renderRemoteFileSheet(input: {
   readonly filePath: string;
@@ -153,7 +156,8 @@ export function renderBranchAndPrSheet(input: {
   readonly onClose: () => void;
 }): JSX.Element {
   const q = input.query.trim().toLowerCase();
-  const filteredRefs = input.refs.filter((r) =>
+  const refs = Array.isArray(input.refs) ? input.refs : [];
+  const filteredRefs = refs.filter((r) =>
     q.length === 0 ? true : r.name.toLowerCase().includes(q),
   );
   const selectedName =
@@ -240,9 +244,15 @@ export function renderBranchAndPrSheet(input: {
               <scroll key="bp_scroll" grow={1}>
                 <list
                   key="bp_list"
-                  selected={selectedName}
-                  onSelect={(ev) => input.onSelectRef(ev.item)}
-                  onActivate={(ev) => input.onSwitchRef(ev.item)}
+                  selected={
+                    selectedName ? listItemNodeId(BRANCH_LIST_NODE_ID, selectedName) : undefined
+                  }
+                  onSelect={(ev) =>
+                    input.onSelectRef(extractListItemKey(BRANCH_LIST_NODE_ID, ev.item))
+                  }
+                  onActivate={(ev) =>
+                    input.onSwitchRef(extractListItemKey(BRANCH_LIST_NODE_ID, ev.item))
+                  }
                 >
                   {filteredRefs.slice(0, 80).map((r) => (
                     <item

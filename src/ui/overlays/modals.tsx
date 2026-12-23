@@ -449,6 +449,18 @@ export function renderRuntimeModePicker(input: {
     onClose: input.onClose,
   });
 }
+export function listItemNodeId(listNodeId: string, itemKey: string): string {
+  return `${listNodeId}.${itemKey}`;
+}
+
+export function extractListItemKey(listNodeId: string, rawItemId: string): string {
+  const prefix = `${listNodeId}.`;
+  return rawItemId.startsWith(prefix) ? rawItemId.slice(prefix.length) : rawItemId;
+}
+
+const MENTION_LIST_NODE_ID = "layer.mention_popup.mention_list";
+const PROJECT_LIST_NODE_ID = "layer.proj_picker.pp_body.pp_sc.pp_list";
+
 export function renderMentionPopup(input: {
   readonly anchorEditorId: string;
   readonly trigger?: "@" | "/" | "$";
@@ -456,32 +468,47 @@ export function renderMentionPopup(input: {
   readonly candidates: readonly MentionCandidate[];
   readonly selectedIndex: number;
   readonly onPick: (candidate: MentionCandidate) => void;
+  readonly onClose?: () => void;
 }): JSX.Element | null {
   if (input.candidates.length === 0) return null;
   const clamped = Math.max(0, Math.min(input.selectedIndex, input.candidates.length - 1));
   const selected = input.candidates[clamped];
   const prefix = input.trigger ?? "@";
+  const pickByRawId = (rawItemId: string) => {
+    const key = extractListItemKey(MENTION_LIST_NODE_ID, rawItemId);
+    const hit = input.candidates.find((c) => c.id === key);
+    if (hit) input.onPick(hit);
+  };
 
-  return (
+  return withTspProps(
     <overlay
       key="mention_popup"
+      role="omp.autocomplete"
       anchor={{ caret: input.anchorEditorId }}
       size="md"
       head={`${prefix}${input.query || "…"}`}
       meta="Tab / Enter to insert"
+      end={
+        input.onClose ? (
+          <button
+            key="mention_close"
+            size="sm"
+            variant="quiet"
+            icon="x"
+            title="Dismiss completion (Esc)"
+            onClick={() => input.onClose?.()}
+          />
+        ) : undefined
+      }
+      onAction={input.onClose ? { close: () => input.onClose?.() } : undefined}
     >
       <list
         key="mention_list"
-        selected={selected?.id}
+        selected={selected ? listItemNodeId(MENTION_LIST_NODE_ID, selected.id) : undefined}
         filter={input.query || undefined}
-        onSelect={(ev) => {
-          const hit = input.candidates.find((c) => c.id === ev.item);
-          if (hit) input.onPick(hit);
-        }}
-        onActivate={(ev) => {
-          const hit = input.candidates.find((c) => c.id === ev.item);
-          if (hit) input.onPick(hit);
-        }}
+        max={{ lines: 6 }}
+        onSelect={(ev) => pickByRawId(ev.item)}
+        onActivate={(ev) => pickByRawId(ev.item)}
       >
         {input.candidates.map((candidate) => (
           <item
@@ -495,12 +522,15 @@ export function renderMentionPopup(input: {
                   ? "terminal"
                   : candidate.kind === "skill"
                     ? "bolt"
-                    : "file"
+                    : candidate.detail === "folder"
+                      ? "folder"
+                      : "file"
             }
           />
         ))}
       </list>
-    </overlay>
+    </overlay>,
+    { lightDismiss: true },
   );
 }
 
@@ -601,9 +631,17 @@ export function renderProjectPicker(input: {
           ) : (
             <list
               key="pp_list"
-              selected={effectiveSelected}
-              onSelect={(ev) => input.onSelect(ev.item as ProjectId)}
-              onActivate={(ev) => input.onPick(ev.item as ProjectId)}
+              selected={
+                effectiveSelected
+                  ? listItemNodeId(PROJECT_LIST_NODE_ID, effectiveSelected)
+                  : undefined
+              }
+              onSelect={(ev) =>
+                input.onSelect(extractListItemKey(PROJECT_LIST_NODE_ID, ev.item) as ProjectId)
+              }
+              onActivate={(ev) =>
+                input.onPick(extractListItemKey(PROJECT_LIST_NODE_ID, ev.item) as ProjectId)
+              }
             >
               {filtered.slice(0, 60).map((p) => (
                 <item
