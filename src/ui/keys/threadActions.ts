@@ -71,6 +71,25 @@ export const THREAD_ACTIONS = {
     group: "Composer",
     chord: "alt+a",
   },
+  editInEditor: {
+    title: "Edit draft in editor",
+    detail: "Open composer draft in Tern Editor (or $EDITOR) with live sync on save",
+    group: "Composer",
+    chord: "alt+e",
+    slash: "edit",
+  },
+  stashDraft: {
+    title: "Stash composer draft",
+    detail: "Save current draft to Prompt Stash and clear the composer",
+    group: "Composer",
+    slash: "stash",
+  },
+  popStash: {
+    title: "Prompt stash…",
+    detail: "Restore or clear stashed prompts",
+    group: "Composer",
+    slash: "stashes",
+  },
   toggleWorktree: {
     title: "Toggle Local / New worktree",
     detail: "Switch between Local checkout and New worktree in Draft mode",

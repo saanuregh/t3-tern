@@ -261,7 +261,7 @@ If `t3-tern` expands user keybinding customization beyond leader-key switching:
 
 ### Tier 2 — Medium-Sized High-Leverage Features
 - [ ] **Implement `t3-tern acp`**: Streaming ACP server over stdio backed by `MuxT3Client` (`src/daemon/client.ts`), supporting true streaming text/tools/thinking, `session/cancel` → `turn.interrupt`, model/project config chips (respecting Tern's `model`/`mode` chip quirks and optimistic-flip rollback), and remote hosts.
-- [ ] **`$EDITOR` composer draft sync + Prompt Stash**: Open long drafts in `$VISUAL`/`$EDITOR` (sibling Tern split with save-back) with editor-aware `file:line` formatting (`-g`, `file:line`, `+line`), plus a prompt stash list.
+- [x] **Tern Editor draft sync + optional `$EDITOR` + Prompt Stash**: Open composer drafts in Tern's native File block (`tern open --split right --wait`, live-synced on save) or optional `$VISUAL`/`$EDITOR` toggle in Thread Prefs (`Alt+E` / `/edit`), plus persistent cross-tab Prompt Stash (`/stash` / `/stashes`, `~/.cache/t3-tern/stashes.json`).
 - [ ] **Automated live Tern window E2E smoke test**: Script using `tern --control` + `tern ctl ready/palette/key/type/tree/shot/quit` against the isolated mock T3 server to verify real sidebar rendering, statusline, toasts, and `t3-thread://` link routing.
 - [ ] **Peer-linked remote subagent opening**: Check peer-link reachability (`viaEnvironmentId`) in `src/ui/overlays/subagentViews.tsx` when opening delegated remote child threads.
 

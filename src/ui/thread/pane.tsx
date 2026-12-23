@@ -15,7 +15,15 @@ import {
 } from "../../t3/reducers.ts";
 import { createOsc5522FilteredInput } from "../composer/clipboardPaste.ts";
 import { clearDraft, createDraft } from "../composer/draft.ts";
+import {
+  loadDraftEditorMode,
+  saveDraftEditorMode,
+  startDraftEditorSession,
+  type DraftEditorMode,
+  type DraftEditorSession,
+} from "../composer/draftEditor.ts";
 import { createThreadDraftStore } from "../composer/draftStore.ts";
+import { createPromptStashStore, formatStashPreview } from "../composer/stashStore.ts";
 import { extractLatestTodoPhases, resolveEffortControl } from "../composer/ompDock.tsx";
 import { sortThreadsForPicker, threadStatusBadge } from "../overlays/modals.tsx";
 import {
@@ -161,6 +169,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     draftModelSelection: null,
     draftRuntimeMode: "auto-accept-edits",
     draftInteractionMode: "default",
+    draftEditorMode: loadDraftEditorMode(),
     draftLaunching: false,
     ui: {
       paletteQuery: "",
@@ -193,6 +202,25 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
   };
 
   const { ui, draft, savedDrafts } = state;
+  const promptStash = createPromptStashStore();
+  let activeDraftEditor: DraftEditorSession | null = null;
+
+  const disposeDraftEditor = (): void => {
+    if (activeDraftEditor) {
+      activeDraftEditor.dispose();
+      activeDraftEditor = null;
+    }
+  };
+
+  const setDraftEditorMode = (mode: DraftEditorMode): void => {
+    state.draftEditorMode = mode;
+    saveDraftEditorMode(mode);
+    notify(
+      mode === "tern"
+        ? "Draft editor: Tern File block"
+        : "Draft editor: External ($VISUAL / $EDITOR)",
+    );
+  };
 
   void client
     .getServerConfig()
@@ -461,6 +489,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
       persistCurrentDraft();
       clearDraft(draft);
     }
+    disposeDraftEditor();
     threadSub = await closeSubscription(threadSub);
     commandOutput.clear();
     promptSuggestionSub = await closeSubscription(promptSuggestionSub);
@@ -702,6 +731,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
       }
     }
 
+    disposeDraftEditor();
     threadSub = await closeSubscription(threadSub);
     promptSuggestionSub = await closeSubscription(promptSuggestionSub);
     worktreeSetupSub = await closeSubscription(worktreeSetupSub);
@@ -937,6 +967,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     isCurrentThreadRunning,
     getCurrentCwd,
     openThreadShell,
+    setDraftEditorMode,
     setModal,
     render: () => render(),
     notify: (msg) => notify(msg),
@@ -994,6 +1025,133 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     runtime: () => openRuntimePicker(),
     toggleFast: () => void actions.toggleFastMode(),
     attachFile: () => void workspaceSheets.openFilePickerForAttach(),
+    editInEditor: () => {
+      if (activeDraftEditor?.isOpen() && activeDraftEditor.mode === state.draftEditorMode) {
+        if (activeDraftEditor.focus()) {
+          notify("Focused draft editor");
+          return;
+        }
+      }
+      disposeDraftEditor();
+      const draftKey = state.activeThreadId ?? "draft";
+      const mode = state.draftEditorMode;
+      activeDraftEditor = startDraftEditorSession({
+        draftKey,
+        initialText: draft.text,
+        mode,
+        onSync: (nextText) => {
+          draft.text = nextText;
+          draft.cursor = nextText.length;
+          draft.undoStack.length = 0;
+          persistCurrentDraft();
+          search.refreshMentions();
+          render();
+        },
+        onClosed: (saved) => {
+          activeDraftEditor = null;
+          if (saved) {
+            notify("Synced draft from editor");
+          } else {
+            notify("Editor closed (unsaved edits discarded)");
+          }
+          focusEditor();
+        },
+        onError: (msg) => {
+          activeDraftEditor = null;
+          state.lastError = `Could not open draft editor: ${msg}`;
+          render();
+        },
+      });
+      notify(
+        mode === "tern"
+          ? "Editing draft in Tern Editor (Cmd+S / Ctrl+S syncs live)"
+          : "Editing draft in $EDITOR (save to sync live)",
+      );
+    },
+    stashDraft: () => {
+      const text = draft.text;
+      if (text.trim().length === 0) {
+        actionHandlers.popStash();
+        return;
+      }
+      const title =
+        state.threadState?.projection?.thread.title ??
+        activeShellThread()?.title ??
+        (isDraftActive(state) ? "Draft thread" : undefined);
+      const saved = promptStash.push(text, {
+        threadId: state.activeThreadId ?? undefined,
+        threadTitle: title,
+      });
+      if (!saved) return;
+      clearDraft(draft);
+      persistCurrentDraft();
+      search.clearMentions();
+      notify("Stashed draft", {
+        action: "undo-stash",
+        label: "Undo",
+        onAction: () => {
+          const popped = promptStash.pop(saved.id);
+          if (!popped) return;
+          draft.text = popped.text;
+          draft.cursor = popped.text.length;
+          persistCurrentDraft();
+          search.refreshMentions();
+          render();
+          focusEditor();
+        },
+      });
+    },
+    popStash: () => {
+      const entries = promptStash.list();
+      if (entries.length === 0) {
+        notify("Prompt stash is empty — use /stash to park a draft");
+        return;
+      }
+      const nowMs = Date.now();
+      const items = entries.map((entry) => {
+        const preview = formatStashPreview(entry, nowMs);
+        return {
+          id: `stash:${entry.id}`,
+          label: preview.label,
+          detail: preview.detail,
+          group: "Prompt stash (Enter pops into composer)",
+          run: () => {
+            const popped = promptStash.pop(entry.id);
+            if (!popped) return;
+            let stashedPrev = false;
+            if (draft.text.trim().length > 0) {
+              const curTitle =
+                state.threadState?.projection?.thread.title ?? activeShellThread()?.title;
+              promptStash.push(draft.text, {
+                threadId: state.activeThreadId ?? undefined,
+                threadTitle: curTitle,
+              });
+              stashedPrev = true;
+            }
+            draft.text = popped.text;
+            draft.cursor = popped.text.length;
+            draft.undoStack.length = 0;
+            persistCurrentDraft();
+            search.refreshMentions();
+            notify(
+              stashedPrev ? "Restored stash (previous draft stashed)" : "Restored stashed prompt",
+            );
+            focusEditor();
+          },
+        };
+      });
+      items.push({
+        id: "stash:clear_all",
+        label: `Clear all ${entries.length} stashed prompt${entries.length === 1 ? "" : "s"}`,
+        detail: "Remove every saved entry from Prompt Stash",
+        group: "Manage",
+        run: () => {
+          const cleared = promptStash.clear();
+          notify(`Cleared ${cleared} stashed prompt${cleared === 1 ? "" : "s"}`);
+        },
+      });
+      askAndPalette.openRowActions(items, "Prompt stash");
+    },
     toggleWorktree: () => toggleDraftWorkspaceMode(),
     pickProject: () => openProjectPicker(),
     branch: () => workspaceSheets.openBranchSheet("branches"),
@@ -1256,6 +1414,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
       openRuntimePicker,
       openAgentsSheet,
       openThreadShell,
+      setDraftEditorMode,
       openDiffFileInEditor,
       askAboutDiffFile,
       openSecretSheet: (turnItemId) => askAndPalette.openSecretSheet(turnItemId),
@@ -1451,6 +1610,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
       });
     }
   } finally {
+    disposeDraftEditor();
     persistCurrentDraft();
     savedDrafts.dispose();
     clearInterval(elapsedTickTimer);

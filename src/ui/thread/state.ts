@@ -14,6 +14,7 @@ import type {
 } from "../../t3/contracts.ts";
 import type { ThreadStreamState } from "../../t3/reducers.ts";
 import type { DraftState } from "../composer/draft.ts";
+import type { DraftEditorMode } from "../composer/draftEditor.ts";
 import type { ThreadDraftStore } from "../composer/draftStore.ts";
 import type { SubagentFilterTab } from "../composer/ompDock.tsx";
 import type { TurnItemRenderCache } from "../turn/cache.ts";
@@ -72,6 +73,7 @@ export interface ThreadPaneState {
   draftModelSelection: ModelSelection | null;
   draftRuntimeMode: RuntimeMode;
   draftInteractionMode: ProviderInteractionMode;
+  draftEditorMode: DraftEditorMode;
   draftLaunching: boolean;
   readonly ui: ThreadPickerUiState;
   readonly draft: DraftState;

@@ -1,12 +1,14 @@
 import type { JSX } from "@stencil-hq/tern";
 import type { ProviderInteractionMode, RuntimeMode } from "../../t3/contracts.ts";
 
+import type { DraftEditorMode } from "../composer/draftEditor.ts";
 import { actionHint } from "../keys/threadActions.ts";
 import { RUNTIME_MODES } from "./modals.tsx";
 
 export interface ThreadPrefsCallbacks {
   readonly onChangeRuntimeMode: (mode: RuntimeMode) => void;
   readonly onTogglePlanMode: (enabled: boolean) => void;
+  readonly onChangeDraftEditorMode?: (mode: DraftEditorMode) => void;
   readonly onOpenModelPicker: () => void;
   readonly onToggleSettle: () => void;
   readonly onTogglePin?: () => void;
@@ -26,6 +28,7 @@ export function renderThreadPrefs(input: {
   readonly modelLabel: string;
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
+  readonly draftEditorMode?: DraftEditorMode;
   readonly isSettled: boolean;
   readonly isPinned?: boolean;
   readonly hasWorktree?: boolean;
@@ -78,6 +81,31 @@ export function renderThreadPrefs(input: {
                     hint: `Current: ${input.modelLabel}`,
                     control: { k: "action", act: "pick-model", label: "Switch model…" },
                   },
+                  ...(input.callbacks.onChangeDraftEditorMode
+                    ? [
+                        {
+                          id: "draft_editor",
+                          label: "Draft editor",
+                          hint: `Used by Edit draft in editor (${actionHint("editInEditor")} / /edit).`,
+                          control: {
+                            k: "choice" as const,
+                            value: input.draftEditorMode ?? "tern",
+                            options: [
+                              {
+                                value: "tern",
+                                label: "Tern Editor",
+                                detail: "Native Tern File block beside this tab (default)",
+                              },
+                              {
+                                value: "external",
+                                label: "External ($EDITOR)",
+                                detail: "Open in $VISUAL / $EDITOR split",
+                              },
+                            ],
+                          },
+                        },
+                      ]
+                    : []),
                 ],
               },
               {
@@ -227,6 +255,8 @@ export function renderThreadPrefs(input: {
           input.callbacks.onChangeRuntimeMode(ev.value as RuntimeMode);
         } else if (ev.item === "plan_mode" && typeof ev.value === "boolean") {
           input.callbacks.onTogglePlanMode(ev.value);
+        } else if (ev.item === "draft_editor" && (ev.value === "tern" || ev.value === "external")) {
+          input.callbacks.onChangeDraftEditorMode?.(ev.value);
         }
       }}
       onAction={{

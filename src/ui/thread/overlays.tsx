@@ -256,6 +256,7 @@ export function renderThreadOverlayLayer(
           modelLabel: d.modelLabel,
           runtimeMode: d.runtimeMode,
           interactionMode: d.interactionMode,
+          draftEditorMode: state.draftEditorMode,
           isSettled: d.isSettled,
           isPinned: d.isPinned,
           hasWorktree: d.currentCwd !== null,
@@ -273,6 +274,7 @@ export function renderThreadOverlayLayer(
                 void actions.togglePlanMode();
               }
             },
+            onChangeDraftEditorMode: ctx.setDraftEditorMode,
             onOpenModelPicker: ctx.openModelPicker,
             onToggleSettle: () => void actions.toggleSettleThread(),
             onTogglePin: () => void actions.togglePinThread(),

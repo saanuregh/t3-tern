@@ -36,6 +36,9 @@ export interface PaneAskAndPaletteDeps {
   readonly isCurrentThreadRunning: () => boolean;
   readonly getCurrentCwd: () => string | null;
   readonly openThreadShell: (cwd: string) => void;
+  readonly setDraftEditorMode?: (
+    mode: import("../composer/draftEditor.ts").DraftEditorMode,
+  ) => void;
   readonly setModal: (next: ThreadModalKind) => void;
   readonly render: () => void;
   readonly notify: (message: string) => void;
@@ -541,6 +544,7 @@ export function createPaneAskAndPalette(deps: PaneAskAndPaletteDeps): PaneAskAnd
       "runtime_mode",
       "plan_mode",
       "model",
+      "draft_editor",
       "settle",
       "pin",
       "fork",
@@ -570,6 +574,11 @@ export function createPaneAskAndPalette(deps: PaneAskAndPaletteDeps): PaneAskAnd
     }
     if (rowId === "plan_mode") return void actions.togglePlanMode();
     if (rowId === "model") return handlers.model();
+    if (rowId === "draft_editor") {
+      const next = state.draftEditorMode === "tern" ? "external" : "tern";
+      deps.setDraftEditorMode?.(next);
+      return;
+    }
     if (rowId === "settle") return handlers.settle();
     if (rowId === "pin") return handlers.pin();
     if (rowId === "fork") return handlers.fork();

@@ -78,6 +78,9 @@ export interface RenderThreadSurfaceInput {
   readonly openRuntimePicker: () => void;
   readonly openAgentsSheet: () => void;
   readonly openThreadShell: (cwd: string) => void;
+  readonly setDraftEditorMode?: (
+    mode: import("../composer/draftEditor.ts").DraftEditorMode,
+  ) => void;
   readonly openDiffFileInEditor: (relPath: string) => void;
   readonly askAboutDiffFile: (relPath: string) => void;
   readonly openSecretSheet: (turnItemId: import("../../t3/contracts.ts").TurnItemId) => void;
