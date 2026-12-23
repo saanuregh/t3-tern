@@ -736,6 +736,7 @@ local function render_footer(ui: any, shell: any, m: PanelModel, selected_id: st
 				else "Open Workflows tab",
 		},
 		{ key = "flim", icon = "chart", event = "open-limits", cls = "t3p-ibtn", title = "Open Limits & Usage tab" },
+		{ key = "fsched", icon = "timer", event = "open-schedules", cls = "t3p-ibtn", title = "Open Scheduled Tasks tab" },
 		{ key = "fgit", icon = "branch", event = "open-git", cls = "t3p-ibtn", title = "Open Tern Git block for active thread" },
 		{ key = "fdiff", icon = "diff", event = "open-review", cls = "t3p-ibtn", title = "Review active thread changes" },
 		{ key = "fsh", icon = "terminal", event = "open-shell", cls = "t3p-ibtn", title = "Open worktree shell" },

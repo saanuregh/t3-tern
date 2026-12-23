@@ -328,6 +328,15 @@
       "category": "Views"
     },
     {
+      "id": "open_schedules",
+      "title": "Open Scheduled Tasks Tab",
+      "description": "Open or focus the T3 Code Scheduled Tasks tab (interval, fixed-time, once, and webhook tasks)",
+      "icon": "timer",
+      "group": "T3 Code",
+      "leader": "shift+s",
+      "category": "Views"
+    },
+    {
       "id": "git_block",
       "title": "Open Git Block for Active Thread",
       "description": "Open Tern's native Git block beside the focused thread",

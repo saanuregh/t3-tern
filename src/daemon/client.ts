@@ -7,6 +7,7 @@ import type {
   OrchestrationV2CommandOutputFrame,
   OrchestrationV2PromptSuggestion,
   OrchestrationV2ShellSnapshot,
+  ScheduledTaskListResult,
   ServerConfig,
   ThreadId,
   TurnItemId,
@@ -46,6 +47,7 @@ type MuxSubKind =
   | "shell"
   | "thread"
   | "workflows"
+  | "scheduledTasks"
   | "status"
   | "nav"
   | "commandOutput"
@@ -494,6 +496,13 @@ class MuxT3ClientImpl {
     readonly onError?: (e: unknown) => void;
   }) {
     return this.#sub("workflows", h.onSnapshot, h.onError);
+  }
+
+  subscribeScheduledTasks(h: {
+    readonly onSnapshot: (s: ScheduledTaskListResult) => void;
+    readonly onError?: (e: unknown) => void;
+  }) {
+    return this.#sub("scheduledTasks", h.onSnapshot, h.onError);
   }
 
   subscribeStatus(h: {

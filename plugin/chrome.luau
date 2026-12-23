@@ -32,6 +32,8 @@ function M.register(api: PluginApi, flows: PluginFlows)
 			return "T3 Code · Workflows"
 		elseif special == "limits" then
 			return "T3 Code · Limits & Usage"
+		elseif special == "schedules" then
+			return "T3 Code · Scheduled Tasks"
 		end
 		return nil
 	end)

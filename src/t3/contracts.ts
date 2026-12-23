@@ -22,6 +22,7 @@ export type ProviderSessionId = string;
 export type ProviderThreadId = string;
 export type ProviderTurnId = string;
 export type ProviderInstanceId = string;
+export type ScheduledTaskId = string;
 export type UsageDay = string;
 
 export const UsageDay = {
@@ -86,6 +87,11 @@ export const WS_METHODS = {
   workflowsAnswer: "workflows.answer",
   workflowsResume: "workflows.resume",
   workflowsCancel: "workflows.cancel",
+  scheduledTasksSubscribe: "scheduledTasks.subscribe",
+  scheduledTasksUpsert: "scheduledTasks.upsert",
+  scheduledTasksSetEnabled: "scheduledTasks.setEnabled",
+  scheduledTasksDelete: "scheduledTasks.delete",
+  scheduledTasksRunNow: "scheduledTasks.runNow",
   secretsAnswerRequest: "secrets.answerRequest",
   agentFeedbackAnswerRequest: "agentFeedback.answerRequest",
   terminalAttach: "terminal.attach",
@@ -1444,3 +1450,94 @@ export type PeerLinkClientPairingResult =
       readonly type: "unsupported";
       readonly reason: string;
     };
+
+export const MIN_SCHEDULED_TASK_INTERVAL_MS = 60_000 as const;
+
+export type ScheduledTaskSchedule =
+  | { readonly type: "interval"; readonly everyMs: number }
+  | {
+      readonly type: "fixed_time";
+      readonly timeOfDay: string;
+      readonly weekdays?: readonly number[];
+    }
+  | { readonly type: "once"; readonly runAt: IsoDateTime }
+  | {
+      readonly type: "webhook";
+      readonly signature?: {
+        readonly header: string;
+        readonly encoding: "hex" | "base64";
+        readonly prefix: string;
+      };
+      readonly maxDeliveryAgeMinutes?: number;
+      readonly [key: string]: unknown;
+    };
+
+export type ScheduledTaskRunStatus = "never" | "running" | "succeeded" | "failed";
+export type ScheduledTaskSendMode = "queue" | "auto";
+export type ScheduledTaskThreadMode = "new_thread" | "continue" | "fresh_session";
+
+export type ScheduledTaskWorkspaceStrategy =
+  | { readonly type: "root"; readonly branch?: string }
+  | { readonly type: "worktree"; readonly branch?: string; readonly startFromOrigin?: boolean };
+
+export interface ScheduledTaskWebhookEndpoint {
+  readonly path: string;
+  readonly url: string | null;
+  readonly hasSecret: boolean;
+}
+
+export interface ScheduledTask {
+  readonly id: ScheduledTaskId;
+  readonly title: string;
+  readonly prompt: string;
+  readonly enabled: boolean;
+  readonly schedule: ScheduledTaskSchedule;
+  readonly projectId: ProjectId;
+  readonly threadId: ThreadId | null;
+  readonly threadMode?: ScheduledTaskThreadMode;
+  readonly sendMode: ScheduledTaskSendMode;
+  readonly workspaceStrategy: ScheduledTaskWorkspaceStrategy;
+  readonly modelSelection: ModelSelection;
+  readonly runtimeMode: RuntimeMode;
+  readonly interactionMode: ProviderInteractionMode;
+  readonly createdAt: IsoDateTime;
+  readonly updatedAt: IsoDateTime;
+  readonly nextRunAt: IsoDateTime | null;
+  readonly lastRunAt: IsoDateTime | null;
+  readonly lastRunStatus: ScheduledTaskRunStatus;
+  readonly lastRunError: string | null;
+  readonly lastRunQueued?: boolean;
+  readonly lastRunInProgress?: boolean;
+  readonly runCount: number;
+  readonly gateScript?: string;
+  readonly webhook?: ScheduledTaskWebhookEndpoint;
+  readonly blockedByPolicy?: string;
+  readonly [key: string]: unknown;
+}
+
+export interface ScheduledTaskListResult {
+  readonly tasks: readonly ScheduledTask[];
+  readonly timeZone?: string;
+}
+
+export interface ScheduledTaskUpsertInput {
+  readonly id?: ScheduledTaskId;
+  readonly requireExisting?: boolean;
+  readonly commandId?: CommandId;
+  readonly title: string;
+  readonly prompt: string;
+  readonly enabled: boolean;
+  readonly schedule: ScheduledTaskSchedule;
+  readonly projectId: ProjectId;
+  readonly threadId?: ThreadId | null;
+  readonly unbindThread?: boolean;
+  readonly threadMode?: ScheduledTaskThreadMode;
+  readonly sendMode?: ScheduledTaskSendMode;
+  readonly workspaceStrategy: ScheduledTaskWorkspaceStrategy;
+  readonly modelSelection: ModelSelection;
+  readonly runtimeMode: RuntimeMode;
+  readonly interactionMode: ProviderInteractionMode;
+  readonly gateScript?: string | null;
+  readonly createdBy?: "user" | "agent" | "system";
+  readonly creationSource?: string;
+}

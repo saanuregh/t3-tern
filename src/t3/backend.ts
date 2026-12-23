@@ -29,6 +29,10 @@ import type {
   RunId,
   RuntimeMode,
   RuntimeRequestId,
+  ScheduledTask,
+  ScheduledTaskId,
+  ScheduledTaskListResult,
+  ScheduledTaskUpsertInput,
   ServerConfig,
   ThreadId,
   TurnItemId,
@@ -167,6 +171,11 @@ export interface T3Backend {
 
   subscribeWorkflows(handlers: {
     readonly onSnapshot: (snapshot: WorkflowRunsSnapshot) => void;
+    readonly onError?: (error: unknown) => void;
+  }): T3SubscriptionHandle;
+
+  subscribeScheduledTasks?(handlers: {
+    readonly onSnapshot: (snapshot: ScheduledTaskListResult) => void;
     readonly onError?: (error: unknown) => void;
   }): T3SubscriptionHandle;
 
@@ -340,6 +349,11 @@ export interface T3Backend {
 
   resumeWorkflow(runId: string): Promise<void>;
   cancelWorkflow(runId: string, reason?: string): Promise<void>;
+
+  upsertScheduledTask?(input: ScheduledTaskUpsertInput): Promise<ScheduledTask>;
+  setScheduledTaskEnabled?(id: ScheduledTaskId, enabled: boolean): Promise<ScheduledTask>;
+  deleteScheduledTask?(id: ScheduledTaskId): Promise<{ readonly id: ScheduledTaskId }>;
+  runScheduledTaskNow?(id: ScheduledTaskId): Promise<ScheduledTask>;
 
   getServerConfig(): Promise<ServerConfig>;
   refreshUsageLimits(fresh?: boolean): Promise<ServerConfig>;

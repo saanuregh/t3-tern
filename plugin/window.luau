@@ -1148,6 +1148,8 @@ local function handle_panel_event(ev: any, cx: any)
 			open_or_focus_special_tab(cx, "workflows", "workflows", "T3 Code · Workflows")
 		elseif action == "open-limits" then
 			open_or_focus_special_tab(cx, "limits", "limits", "T3 Code · Limits & Usage")
+		elseif action == "open-schedules" then
+			open_or_focus_special_tab(cx, "schedules", "schedules", "T3 Code · Scheduled Tasks")
 		elseif action == "open-git" then
 			if cx then cx:action("plugin.t3code.git_block") end
 		elseif action == "open-review" then
@@ -1416,6 +1418,9 @@ tern.on("title", function(ev: any, _cx: any)
 		return
 	elseif ev.title == "T3 Code · Limits & Usage" then
 		special_panes["limits"] = ev.pane
+		return
+	elseif ev.title == "T3 Code · Scheduled Tasks" then
+		special_panes["schedules"] = ev.pane
 		return
 	end
 	local tid = find_thread_id_by_title(ev.title)

@@ -53,6 +53,10 @@ import {
   type RunId,
   type RuntimeMode,
   type RuntimeRequestId,
+  type ScheduledTask,
+  type ScheduledTaskId,
+  type ScheduledTaskListResult,
+  type ScheduledTaskUpsertInput,
   type ServerConfig,
   type ServerConfigStreamEvent,
   type TurnItemId,
@@ -568,6 +572,36 @@ export class T3Client implements T3Backend {
     );
   }
 
+  subscribeScheduledTasks(handlers: {
+    readonly onSnapshot: (snapshot: ScheduledTaskListResult) => void;
+    readonly onError?: (error: unknown) => void;
+  }): T3SubscriptionHandle {
+    return this.#openTrackedStream(
+      (socket, resubscribe, resetBackoff) =>
+        socket.stream<ScheduledTaskListResult>(
+          WS_METHODS.scheduledTasksSubscribe,
+          {},
+          {
+            onChunk: (snapshot) => {
+              resetBackoff();
+              handlers.onSnapshot(snapshot);
+            },
+            onError: (err) => {
+              if (!this.#autoReconnect) {
+                handlers.onError?.(err);
+              } else if (!this.#reconnecting) {
+                resubscribe();
+              }
+            },
+            onEnd: () => {
+              resubscribe();
+            },
+          },
+        ),
+      (notice) => handlers.onError?.(new Error(notice)),
+    );
+  }
+
   async waitForShellSnapshot(timeoutMs = 10_000): Promise<OrchestrationV2ShellSnapshot> {
     return await new Promise<OrchestrationV2ShellSnapshot>((resolve, reject) => {
       let settled = false;
@@ -1037,6 +1071,37 @@ export class T3Client implements T3Backend {
 
   async cancelWorkflow(runId: string, reason?: string): Promise<void> {
     await this.#socket.call(WS_METHODS.workflowsCancel, { runId, ...(reason ? { reason } : {}) });
+  }
+
+  async upsertScheduledTask(input: ScheduledTaskUpsertInput): Promise<ScheduledTask> {
+    const res = await this.#socket.call<{ readonly task: ScheduledTask }>(
+      WS_METHODS.scheduledTasksUpsert,
+      { ...input, commandId: input.commandId ?? makeCommandId() },
+    );
+    return res.task;
+  }
+
+  async setScheduledTaskEnabled(id: ScheduledTaskId, enabled: boolean): Promise<ScheduledTask> {
+    const res = await this.#socket.call<{ readonly task: ScheduledTask }>(
+      WS_METHODS.scheduledTasksSetEnabled,
+      { id, enabled },
+    );
+    return res.task;
+  }
+
+  async deleteScheduledTask(id: ScheduledTaskId): Promise<{ readonly id: ScheduledTaskId }> {
+    return await this.#socket.call<{ readonly id: ScheduledTaskId }>(
+      WS_METHODS.scheduledTasksDelete,
+      { id },
+    );
+  }
+
+  async runScheduledTaskNow(id: ScheduledTaskId): Promise<ScheduledTask> {
+    const res = await this.#socket.call<{ readonly task: ScheduledTask }>(
+      WS_METHODS.scheduledTasksRunNow,
+      { id },
+    );
+    return res.task;
   }
 
   async getServerConfig(): Promise<ServerConfig> {

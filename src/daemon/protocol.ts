@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const MUX_PROTOCOL_VERSION = 7 as const;
+export const MUX_PROTOCOL_VERSION = 8 as const;
 
 export const MUX_CALL_METHODS = [
   "sendMessage",
@@ -44,6 +44,10 @@ export const MUX_CALL_METHODS = [
   "answerWorkflow",
   "resumeWorkflow",
   "cancelWorkflow",
+  "upsertScheduledTask",
+  "setScheduledTaskEnabled",
+  "deleteScheduledTask",
+  "runScheduledTaskNow",
   "getServerConfig",
   "refreshUsageLimits",
   "getUsageSummary",
@@ -146,6 +150,7 @@ export type MuxClientRequest =
         | "shell"
         | "thread"
         | "workflows"
+        | "scheduledTasks"
         | "status"
         | "nav"
         | "commandOutput"
@@ -182,6 +187,7 @@ export type MuxServerMessage =
         | "shell"
         | "thread"
         | "workflows"
+        | "scheduledTasks"
         | "status"
         | "nav"
         | "commandOutput"

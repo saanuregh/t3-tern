@@ -27,6 +27,7 @@ import {
 import { getDefaultSecretStore } from "./t3/secretStore.ts";
 import { createT3DriftTracker } from "./t3/health.ts";
 import { runLimitsTab } from "./ui/tabs/limitsTab.tsx";
+import { runSchedulesTab } from "./ui/tabs/schedulesTab.tsx";
 import { runThreadPane } from "./ui/thread/pane.tsx";
 import { runWorkflowsTab } from "./ui/tabs/workflowsTab.tsx";
 
@@ -37,6 +38,7 @@ type CliCommand =
   | "new"
   | "workflows"
   | "limits"
+  | "schedules"
   | "keys"
   | "env"
   | "ls"
@@ -100,6 +102,9 @@ const COMMAND_ALIASES: Readonly<Record<string, CliCommand>> = {
   wf: "workflows",
   limits: "limits",
   usage: "limits",
+  schedules: "schedules",
+  schedule: "schedules",
+  cron: "schedules",
   keys: "keys",
   keybinds: "keys",
   env: "env",
@@ -189,6 +194,7 @@ Usage:
   t3-tern thread <id|latest>      Open a T3 Code thread in a native Tern tab
   t3-tern workflows               Open the T3 Code Workflows tab (questions, runs, definitions)
   t3-tern limits                  Open the T3 Code Limits & Usage tab (provider quotas, spend)
+  t3-tern schedules               Open the T3 Code Scheduled Tasks tab (cron/interval/webhook)
   t3-tern keys                    Print all global and Thread Tab keyboard shortcuts
   t3-tern env ls                  List local, saved remote, and peer-linked T3 Code hosts
   t3-tern env add <url>           Pair & save a remote host (--pair <code> or --token <tok>)
@@ -730,7 +736,11 @@ async function main(): Promise<void> {
     return;
   }
 
-  if ((args.command === "workflows" || args.command === "limits") && !args.env && !args.url) {
+  if (
+    (args.command === "workflows" || args.command === "limits" || args.command === "schedules") &&
+    !args.env &&
+    !args.url
+  ) {
     const allTargets = await discoverAllEnvironments({ baseDir: args.baseDir });
     const connected: { readonly id: string; readonly label: string; readonly client: T3Backend }[] =
       [];
@@ -757,6 +767,8 @@ async function main(): Promise<void> {
     try {
       if (args.command === "workflows") {
         await runWorkflowsTab({ client: connected[0]!.client, clients: connected });
+      } else if (args.command === "schedules") {
+        await runSchedulesTab({ client: connected[0]!.client, clients: connected });
       } else {
         await runLimitsTab({ client: connected[0]!.client, clients: connected });
       }
@@ -790,6 +802,8 @@ async function main(): Promise<void> {
       await runWorkflowsTab({ client });
     } else if (args.command === "limits") {
       await runLimitsTab({ client });
+    } else if (args.command === "schedules") {
+      await runSchedulesTab({ client });
     } else if (args.command === "new") {
       await runThreadPane({
         client,

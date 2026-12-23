@@ -13,6 +13,7 @@ import type {
   OrchestrationV2CommandOutputFrame,
   OrchestrationV2PromptSuggestion,
   OrchestrationV2ShellSnapshot,
+  ScheduledTaskListResult,
   ThreadId,
   TurnItemId,
   WorkflowRunsSnapshot,
@@ -79,15 +80,19 @@ interface UpstreamEntry {
   client: T3Client;
   shellSnapshot: OrchestrationV2ShellSnapshot | null;
   workflowsSnapshot: WorkflowRunsSnapshot | null;
+  scheduledTasksSnapshot: ScheduledTaskListResult | null;
   activeThreadId: string | null;
   shellSub: T3SubscriptionHandle;
   workflowsSub: T3SubscriptionHandle;
+  scheduledTasksSub: T3SubscriptionHandle | null;
   disconnectUnsub: () => void;
   reconnecting: boolean;
   reconnectAttempt: number;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
   readonly shellListeners: Set<(snap: OrchestrationV2ShellSnapshot) => void>;
   readonly workflowListeners: Set<(snap: WorkflowRunsSnapshot) => void>;
+  readonly scheduledTasksListeners: Set<(snap: ScheduledTaskListResult) => void>;
+  readonly scheduledTasksErrorListeners: Set<(err: string) => void>;
   readonly statusListeners: Set<(summary: InboxSnapshot) => void>;
   readonly statusErrorListeners: Set<(err: string) => void>;
   readonly navListeners: Set<(ev: NavSelectionEvent) => void>;
@@ -335,6 +340,18 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
         broadcastStatus(entry);
       },
     });
+    if (entry.scheduledTasksListeners.size > 0) {
+      entry.scheduledTasksSub = entry.client.subscribeScheduledTasks({
+        onSnapshot: (snap) => {
+          entry.scheduledTasksSnapshot = snap;
+          for (const listener of entry.scheduledTasksListeners) listener(snap);
+        },
+        onError: (err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          for (const listener of entry.scheduledTasksErrorListeners) listener(msg);
+        },
+      });
+    }
     // Replay every active thread, commandOutput, and promptSuggestion subscription on the new socket
     for (const [threadId, shared] of entry.threadStreams.entries()) {
       shared.sub = entry.client.subscribeThread(threadId as ThreadId, {
@@ -461,15 +478,19 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
         client,
         shellSnapshot: null,
         workflowsSnapshot: null,
+        scheduledTasksSnapshot: null,
         activeThreadId: null,
         shellSub: { close: async () => {} },
         workflowsSub: { close: async () => {} },
+        scheduledTasksSub: null,
         disconnectUnsub: () => {},
         reconnecting: false,
         reconnectAttempt: 0,
         reconnectTimer: null,
         shellListeners: new Set(),
         workflowListeners: new Set(),
+        scheduledTasksListeners: new Set(),
+        scheduledTasksErrorListeners: new Set(),
         statusListeners: new Set(),
         statusErrorListeners: new Set(),
         navListeners: new Set(),
@@ -614,6 +635,49 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
           send(socket, { kind: "response", id: req.id, ok: true, result: true });
           if (entry.workflowsSnapshot) {
             listener(entry.workflowsSnapshot);
+          }
+          return;
+        }
+
+        if (req.kind === "scheduledTasks") {
+          const listener = (snap: ScheduledTaskListResult) => {
+            send(socket, {
+              kind: "event",
+              subId: req.subId,
+              eventKind: "scheduledTasks",
+              data: snap,
+            });
+          };
+          const errListener = (msg: string) => {
+            send(socket, { kind: "event", subId: req.subId, eventKind: "error", data: msg });
+          };
+          if (!entry.scheduledTasksSub) {
+            entry.scheduledTasksSub = entry.client.subscribeScheduledTasks({
+              onSnapshot: (snap) => {
+                entry.scheduledTasksSnapshot = snap;
+                for (const fn of entry.scheduledTasksListeners) fn(snap);
+              },
+              onError: (err) => {
+                const msg = err instanceof Error ? err.message : String(err);
+                for (const fn of entry.scheduledTasksErrorListeners) fn(msg);
+              },
+            });
+          }
+          entry.scheduledTasksListeners.add(listener);
+          entry.scheduledTasksErrorListeners.add(errListener);
+          socket.data.cleanups.set(req.subId, () => {
+            entry.scheduledTasksListeners.delete(listener);
+            entry.scheduledTasksErrorListeners.delete(errListener);
+            if (entry.scheduledTasksListeners.size === 0 && entry.scheduledTasksSub) {
+              const sub = entry.scheduledTasksSub;
+              entry.scheduledTasksSub = null;
+              entry.scheduledTasksSnapshot = null;
+              void sub.close().catch(() => {});
+            }
+          });
+          send(socket, { kind: "response", id: req.id, ok: true, result: true });
+          if (entry.scheduledTasksSnapshot) {
+            listener(entry.scheduledTasksSnapshot);
           }
           return;
         }
@@ -1092,6 +1156,10 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
       entry.worktreeSetupSubs.clear();
       await entry.shellSub.close().catch(() => {});
       await entry.workflowsSub.close().catch(() => {});
+      if (entry.scheduledTasksSub) {
+        await entry.scheduledTasksSub.close().catch(() => {});
+        entry.scheduledTasksSub = null;
+      }
       await entry.client.close().catch(() => {});
     }
     upstreams.clear();

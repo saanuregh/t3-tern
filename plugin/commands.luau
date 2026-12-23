@@ -802,6 +802,10 @@ function M.register(api: PluginApi): PluginFlows
 			api.open_or_focus_special_tab(cx, "limits", "limits", "T3 Code · Limits & Usage")
 			return { handled = true }
 		end
+		if link.url == "t3://schedules" or link.url == "t3://schedule" then
+			api.open_or_focus_special_tab(cx, "schedules", "schedules", "T3 Code · Scheduled Tasks")
+			return { handled = true }
+		end
 		local tid, link_env = parse_t3_thread_url(link.url)
 		if tid then
 			local is_cmd = type(link.mods) == "table" and link.mods.cmd == true
@@ -990,6 +994,10 @@ function M.register(api: PluginApi): PluginFlows
 
 	km.register_handler("open_limits", function(cx)
 		api.open_or_focus_special_tab(cx, "limits", "limits", "T3 Code · Limits & Usage")
+	end)
+
+	km.register_handler("open_schedules", function(cx)
+		api.open_or_focus_special_tab(cx, "schedules", "schedules", "T3 Code · Scheduled Tasks")
 	end)
 
 	km.register_handler("send_last_command", function(cx)

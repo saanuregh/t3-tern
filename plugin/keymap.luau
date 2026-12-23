@@ -170,6 +170,7 @@ local WK_SHORT_LABELS: { [string]: string } = {
 	archive_thread = "Archive…",
 	open_workflows = "Workflows",
 	open_limits = "Limits",
+	open_schedules = "Schedules",
 	git_block = "Git block",
 	review_changes = "Review diff",
 	open_worktree_shell = "Worktree shell",
