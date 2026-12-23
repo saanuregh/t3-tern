@@ -329,4 +329,51 @@ describe("inbox snapshot categorization", () => {
     expect(actionSnap.inbox[0]?.statusBadge).toBe("action");
     expect(actionSnap.needsYouThreads).toBe(1);
   });
+
+  test("extracts deduplicated PR and issue URLs for Tern native GitHub block linking", () => {
+    const shell = {
+      snapshotSequence: 5,
+      projects: [{ id: "proj_1", title: "t3-tern", workspaceRoot: "/tmp/t3-tern" }],
+      threads: [
+        makeThread({
+          id: "t_gh",
+          projectId: "proj_1",
+          title: "Fix PR review",
+          pullRequests: [
+            {
+              host: "github.com",
+              repository: "saanuregh/t3-tern",
+              number: 42,
+              url: "https://github.com/saanuregh/t3-tern/pull/42/",
+            },
+          ],
+          linkedPullRequest: {
+            host: "github.com",
+            repository: "saanuregh/t3-tern",
+            number: 42,
+            url: "https://github.com/saanuregh/t3-tern/pull/42",
+          },
+          issues: [
+            {
+              host: "github.com",
+              displayKey: "#17",
+              title: "Link PRs",
+              url: "https://github.com/saanuregh/t3-tern/issues/17/",
+            },
+          ],
+        }),
+      ],
+    } as unknown as OrchestrationV2ShellSnapshot;
+
+    const snap = computeInboxSnapshot({
+      descriptor: DESCRIPTOR,
+      serverUrl: "http://127.0.0.1:3774",
+      shell,
+      workflows: null,
+    });
+
+    expect(snap.inbox[0]?.prCount).toBe(1);
+    expect(snap.inbox[0]?.prUrls).toEqual(["https://github.com/saanuregh/t3-tern/pull/42"]);
+    expect(snap.inbox[0]?.issueUrls).toEqual(["https://github.com/saanuregh/t3-tern/issues/17"]);
+  });
 });

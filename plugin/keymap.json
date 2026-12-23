@@ -516,6 +516,22 @@
       "icon": "canvas",
       "group": "T3 Code",
       "category": "Views"
+    },
+    {
+      "id": "open_github_block",
+      "title": "Open GitHub PR / Issue / Actions in Tern…",
+      "description": "Open the active T3 thread's linked PR or Issue, or Tern's native GitHub PR/Issue/Actions blocks",
+      "icon": "branch",
+      "group": "T3 Code",
+      "category": "Views"
+    },
+    {
+      "id": "open_linked_thread",
+      "title": "Open Linked T3 Thread for GitHub PR / Issue",
+      "description": "Jump from a focused Tern GitHub PR or Issue block straight to the T3 thread working on it",
+      "icon": "sparkle",
+      "group": "T3 Code",
+      "category": "Navigate"
     }
   ]
 }

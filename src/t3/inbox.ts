@@ -63,6 +63,8 @@ export interface InboxThreadItem {
   readonly running: boolean;
   readonly runningSubagentCount: number;
   readonly prCount: number;
+  readonly prUrls?: readonly string[];
+  readonly issueUrls?: readonly string[];
   readonly updatedAtMs: number;
   readonly startedAtMs: number | null;
   readonly snoozedUntilMs: number | null;
@@ -198,6 +200,39 @@ export function resolveProviderTone(providerIcon: string): {
   if (providerIcon === "provider:google") return { tone: "google", glyph: "sparkle" };
   if (providerIcon === "provider:openai") return { tone: "openai", glyph: "cpu" };
   return { tone: "default", glyph: "sparkle" };
+}
+
+function normalizeExternalUrl(url: string | undefined | null): string | null {
+  if (typeof url !== "string") return null;
+  const trimmed = url.trim().replace(/\/+$/, "");
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function collectPullRequestUrls(thread: OrchestrationV2ThreadShell): string[] {
+  const seen = new Set<string>();
+  const add = (url: string | undefined | null) => {
+    const norm = normalizeExternalUrl(url);
+    if (norm) seen.add(norm);
+  };
+  for (const pr of thread.pullRequests ?? []) {
+    add(pr?.url);
+  }
+  add(thread.linkedPullRequest?.url);
+  add(
+    typeof thread.branchPullRequest === "object" && thread.branchPullRequest !== null
+      ? (thread.branchPullRequest as { readonly url?: string }).url
+      : undefined,
+  );
+  return [...seen];
+}
+
+function collectIssueUrls(thread: OrchestrationV2ThreadShell): string[] {
+  const seen = new Set<string>();
+  for (const issue of thread.issues ?? []) {
+    const norm = normalizeExternalUrl(issue?.url);
+    if (norm) seen.add(norm);
+  }
+  return [...seen];
 }
 
 function countPullRequests(thread: OrchestrationV2ThreadShell): number {
@@ -444,6 +479,9 @@ export function computeInboxSnapshot(input: {
       badge.kind !== "limited" &&
       (isWorking || (!unread && badge.kind !== "woke"));
 
+    const prUrls = collectPullRequestUrls(t);
+    const issueUrls = collectIssueUrls(t);
+
     const item: InboxThreadItem = {
       id: t.id,
       title: t.title,
@@ -476,6 +514,8 @@ export function computeInboxSnapshot(input: {
       running: isWorking,
       runningSubagentCount: subagents,
       prCount: countPullRequests(t),
+      ...(prUrls.length > 0 ? { prUrls } : {}),
+      ...(issueUrls.length > 0 ? { issueUrls } : {}),
       updatedAtMs,
       startedAtMs,
       snoozedUntilMs: snoozed ? snoozedUntilMs : null,

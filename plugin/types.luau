@@ -35,6 +35,7 @@ export type PluginApi = {
 	get_last_cmd: (pane_id: number) -> LastCmdInfo?,
 	recent_thread_ids: () -> { string },
 	all_listed_threads: () -> { any },
+	find_threads_for_github_url: (url: string) -> { any },
 	sidebar_jump_list: () -> { any },
 	find_thread_meta: (tid: string) -> any,
 	find_active_thread_id: (cx: any) -> string?,

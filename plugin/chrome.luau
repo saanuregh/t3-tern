@@ -231,7 +231,7 @@ function M.register(api: PluginApi, flows: PluginFlows)
 		return nil
 	end)
 
-	-- Zero-setup status bar segments for focused T3 thread panes
+	-- Zero-setup status bar segments for focused T3 thread panes and Tern native GitHub blocks
 	pcall(tern.chrome.status, function(pane: any): { any }?
 		local pid = if type(pane) == "table" then (pane.pane or pane.id) else nil
 		if type(pid) ~= "number" then
@@ -239,6 +239,50 @@ function M.register(api: PluginApi, flows: PluginFlows)
 		end
 		local tid = api.get_thread_for_pane(pid)
 		if not tid then
+			local url = if type(pane.url) == "string" then pane.url else ""
+			if url == "" or not string.match(url, "^https?://github%.com/[^/]+/[^/]+/") then
+				return nil
+			end
+			local linked = api.find_threads_for_github_url(url)
+			if #linked > 0 then
+				local lead = linked[1]
+				local title = tostring(lead.title or lead.id)
+				if #title > 32 then
+					title = string.sub(title, 1, 31) .. "…"
+				end
+				local suffix = if #linked > 1 then string.format(" (+%d)", #linked - 1) else ""
+				local tone: string? = nil
+				local icon = "sparkle"
+				if lead.needsYou then
+					tone = "warn"
+					icon = "alert"
+				elseif lead.running then
+					tone = "accent"
+					icon = "refresh"
+				end
+				return {
+					{
+						text = "T3 · " .. title .. suffix,
+						icon = icon,
+						tone = tone,
+						command = "plugin.t3code.open_linked_thread",
+					},
+				}
+			end
+			if
+				string.match(url, "/pull/%d+")
+				or string.match(url, "/issues/%d+")
+				or string.match(url, "/actions/runs/%d+")
+			then
+				return {
+					{
+						text = "T3 · Send / Worktree",
+						icon = "sparkle",
+						tone = "muted",
+						command = "plugin.t3code.send_context",
+					},
+				}
+			end
 			return nil
 		end
 		local meta = api.find_thread_meta(tid)
@@ -259,6 +303,15 @@ function M.register(api: PluginApi, flows: PluginFlows)
 				icon = "branch",
 				tone = "muted",
 				command = "plugin.t3code.git_block",
+			})
+		end
+		local pr_count = tonumber(meta.prCount) or 0
+		if pr_count > 0 then
+			table.insert(segs, {
+				text = if pr_count == 1 then "PR" else string.format("%d PRs", pr_count),
+				icon = "branch",
+				tone = "muted",
+				command = "plugin.t3code.open_github_block",
 			})
 		end
 		if meta.needsYou then

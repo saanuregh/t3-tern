@@ -311,6 +311,12 @@ function M.register(api: PluginApi, flows: PluginFlows)
 		local title = tostring(info.title or url)
 		local excerpt = read_pane_text(cx, pane_id, 120)
 		local is_pr = string.match(url, "/pull/%d+") ~= nil
+		local issue_num = string.match(url, "/issues/(%d+)")
+		local is_issue = issue_num ~= nil
+		local actions_run_id = string.match(url, "/actions/runs/(%d+)")
+		local is_actions = actions_run_id ~= nil
+		local linked_threads = api.find_threads_for_github_url(url)
+
 		local function send_gh_context(target_cx: any)
 			local tid = api.find_active_thread_id(target_cx)
 			if not tid then
@@ -326,53 +332,174 @@ function M.register(api: PluginApi, flows: PluginFlows)
 			send_to_thread(api, tid, table.concat(body_parts, "\n\n"), "Sent GitHub context")
 		end
 
-		if not is_pr then
+		local function resolve_target_context(target_cx: any): (string?, string?, string?)
+			local tid = api.find_active_thread_id(target_cx)
+			local meta = if tid then api.find_thread_meta(tid) else nil
+			local cwd = (if type(info.cwd) == "string" and info.cwd ~= "" then info.cwd else nil)
+				or (if meta then api.thread_local_cwd(meta) else nil)
+			local project_id = if type(meta) == "table" and type(meta.projectId) == "string"
+				then meta.projectId
+				else nil
+			local env_id = if meta then api.thread_env_id(meta) else nil
+			return cwd, project_id, env_id
+		end
+
+		if not is_pr and not is_issue and not is_actions then
 			send_gh_context(cx)
 			return true
 		end
 
+		local items: { any } = {}
+		for _, lt in ipairs(linked_threads) do
+			local status_lbl = if lt.needsYou
+				then tostring(lt.statusBadgeLabel or "Needs you")
+				elseif lt.running then tostring(lt.workingLabel or "Working")
+				else tostring(lt.project or "T3 thread")
+			table.insert(items, {
+				label = "Open linked T3 thread: " .. tostring(lt.title or lt.id),
+				detail = status_lbl,
+				icon = "sparkle",
+				mode = "open_linked",
+				thread = lt,
+			})
+		end
+
+		if is_pr then
+			table.insert(items, {
+				label = "Start new T3 worktree thread for this PR",
+				detail = "Checks out PR branch in a new worktree thread",
+				icon = "branch",
+				mode = "pr_thread",
+			})
+			table.insert(items, {
+				label = "Review this PR in a new T3 worktree thread",
+				detail = "Checks out PR branch and asks T3 for a thorough code review",
+				icon = "check",
+				mode = "pr_review",
+			})
+			table.insert(items, {
+				label = "Send PR context to active T3 thread",
+				detail = url,
+				icon = "message",
+				mode = "send",
+			})
+		elseif is_issue then
+			table.insert(items, {
+				label = "Start new T3 worktree thread to solve this issue",
+				detail = "Creates a fresh worktree thread seeded with this issue",
+				icon = "sparkle",
+				mode = "issue_thread",
+			})
+			table.insert(items, {
+				label = "Send issue context to active T3 thread",
+				detail = url,
+				icon = "message",
+				mode = "send",
+			})
+		elseif is_actions then
+			table.insert(items, {
+				label = "Start new T3 worktree thread to diagnose & fix CI run",
+				detail = "Creates a worktree thread seeded with this Actions run",
+				icon = "sparkle",
+				mode = "actions_thread",
+			})
+			table.insert(items, {
+				label = "Send CI run context to active T3 thread",
+				detail = url,
+				icon = "message",
+				mode = "send",
+			})
+		end
+
+		local kind_lbl = if is_pr then "GitHub PR" elseif is_issue then "GitHub Issue" else "GitHub Actions"
 		cx:pick({
-			placeholder = "GitHub PR · " .. title,
-			icon = "branch",
+			placeholder = kind_lbl .. " · " .. title,
+			icon = if is_pr then "branch" else "sparkle",
 			action = "choose",
-			items = {
-				{
-					label = "Send PR context to active T3 thread",
-					detail = url,
-					icon = "message",
-					mode = "send",
-				},
-				{
-					label = "Start new T3 worktree thread for this PR",
-					detail = "Checks out PR branch in a new worktree thread",
-					icon = "sparkle",
-					mode = "pr_thread",
-				},
-			},
+			items = items,
 		}):next(function(choice: any, _err: any, c2: any)
 			if type(choice) ~= "table" or not c2 then
+				return
+			end
+			if choice.mode == "open_linked" and type(choice.thread) == "table" then
+				api.open_thread_from_meta(c2, choice.thread)
 				return
 			end
 			if choice.mode == "send" then
 				send_gh_context(c2)
 				return
 			end
-			if choice.mode == "pr_thread" then
-				local tid = api.find_active_thread_id(c2)
-				local meta = if tid then api.find_thread_meta(tid) else nil
-				local cwd = (if type(info.cwd) == "string" and info.cwd ~= "" then info.cwd else nil)
-					or (if meta then api.thread_local_cwd(meta) else nil)
+			local cwd, project_id, env_id = resolve_target_context(c2)
+			if choice.mode == "pr_thread" or choice.mode == "pr_review" then
+				local review_prompt = if choice.mode == "pr_review"
+					then string.format(
+						"Review pull request %s (%s). Inspect the diff, check for bugs, edge cases, and regressions, and summarize concrete findings.",
+						url,
+						title
+					)
+					else nil
 				local sent = api.send_stream_cmd({
 					cmd = "prepare_pr_thread",
 					url = url,
 					cwd = cwd,
-					projectId = if type(meta) == "table" and type(meta.projectId) == "string"
-						then meta.projectId
-						else nil,
-					environmentId = if meta then api.thread_env_id(meta) else nil,
+					projectId = project_id,
+					environmentId = env_id,
+					prompt = review_prompt,
 				})
 				if sent then
-					c2:toast("info", "T3 Code", "Preparing worktree thread for PR…")
+					c2:toast(
+						"info",
+						"T3 Code",
+						if choice.mode == "pr_review"
+							then "Preparing worktree thread to review PR…"
+							else "Preparing worktree thread for PR…"
+					)
+				else
+					c2:toast("error", "T3 Code", "Status stream offline")
+				end
+				return
+			end
+			if choice.mode == "issue_thread" then
+				local parts = {
+					string.format("Investigate and solve GitHub issue #%s (`%s`):\n%s", tostring(issue_num), title, url),
+				}
+				if excerpt ~= "" then
+					table.insert(parts, "```text\n" .. trim_text(excerpt, 4500) .. "\n```")
+				end
+				local sent = api.send_stream_cmd({
+					cmd = "new_thread",
+					title = string.format("Issue #%s: %s", tostring(issue_num), title),
+					cwd = cwd,
+					projectId = project_id,
+					environmentId = env_id,
+					workspaceMode = "worktree",
+					prompt = table.concat(parts, "\n\n"),
+				})
+				if sent then
+					c2:toast("info", "T3 Code", "Starting worktree thread for issue #" .. tostring(issue_num) .. "…")
+				else
+					c2:toast("error", "T3 Code", "Status stream offline")
+				end
+				return
+			end
+			if choice.mode == "actions_thread" then
+				local parts = {
+					string.format("Diagnose and fix the failing GitHub Actions run (`%s`):\n%s", title, url),
+				}
+				if excerpt ~= "" then
+					table.insert(parts, "```text\n" .. trim_text(excerpt, 4500) .. "\n```")
+				end
+				local sent = api.send_stream_cmd({
+					cmd = "new_thread",
+					title = string.format("Fix CI #%s: %s", tostring(actions_run_id), title),
+					cwd = cwd,
+					projectId = project_id,
+					environmentId = env_id,
+					workspaceMode = "worktree",
+					prompt = table.concat(parts, "\n\n"),
+				})
+				if sent then
+					c2:toast("info", "T3 Code", "Starting worktree thread for CI run…")
 				else
 					c2:toast("error", "T3 Code", "Status stream offline")
 				end
@@ -380,6 +507,131 @@ function M.register(api: PluginApi, flows: PluginFlows)
 		end)
 		return true
 	end
+
+	-- 2a. Open the T3 thread linked to the focused Tern GitHub PR / Issue block
+	km.register_handler("open_linked_thread", function(cx: any)
+		local focused_id = cx.session:focused()
+		if type(focused_id) ~= "number" then
+			cx:toast("info", "T3 Code", "Focus a GitHub PR or Issue block first")
+			return
+		end
+		local ok_info, info = pcall(function()
+			return cx.session:pane(focused_id)
+		end)
+		local url = if ok_info and type(info) == "table" and type(info.url) == "string" then info.url else ""
+		if url == "" then
+			cx:toast("info", "T3 Code", "Focused pane has no GitHub URL")
+			return
+		end
+		local linked = api.find_threads_for_github_url(url)
+		if #linked == 0 then
+			cx:toast("info", "T3 Code", "No T3 thread linked to this GitHub item yet")
+			return
+		end
+		if #linked == 1 then
+			api.open_thread_from_meta(cx, linked[1])
+			return
+		end
+		local items: { any } = {}
+		for _, lt in ipairs(linked) do
+			table.insert(items, {
+				label = tostring(lt.title or lt.id),
+				detail = tostring(lt.project or ""),
+				icon = "sparkle",
+				thread = lt,
+			})
+		end
+		cx:pick({
+			placeholder = "Open linked T3 thread…",
+			icon = "sparkle",
+			action = "open",
+			items = items,
+		}):next(function(choice: any, _err: any, c2: any)
+			if type(choice) == "table" and choice.thread and c2 then
+				api.open_thread_from_meta(c2, choice.thread)
+			end
+		end)
+	end)
+
+	-- 2b. Open active T3 thread's linked PR/Issue or Tern's native GitHub PR/Issue/Actions block
+	km.register_handler("open_github_block", function(cx: any)
+		local tid = api.find_active_thread_id(cx)
+		local meta = if tid then api.find_thread_meta(tid) else nil
+		local items: { any } = {}
+		if type(meta) == "table" then
+			if type(meta.prUrls) == "table" then
+				for _, u in ipairs(meta.prUrls) do
+					if type(u) == "string" and u ~= "" then
+						local pr_num = string.match(u, "/pull/(%d+)")
+						table.insert(items, {
+							label = if pr_num then ("Open linked PR #" .. pr_num) else "Open linked PR",
+							detail = u,
+							group = "Linked to active thread",
+							icon = "branch",
+							open_url = u,
+						})
+					end
+				end
+			end
+			if type(meta.issueUrls) == "table" then
+				for _, u in ipairs(meta.issueUrls) do
+					if type(u) == "string" and u ~= "" then
+						local iss_num = string.match(u, "/issues/(%d+)")
+						table.insert(items, {
+							label = if iss_num then ("Open linked Issue #" .. iss_num) else "Open linked Issue",
+							detail = u,
+							group = "Linked to active thread",
+							icon = "list",
+							open_url = u,
+						})
+					end
+				end
+			end
+		end
+		table.insert(items, {
+			label = "List pull requests (Tern GitHub block)",
+			detail = "Open Tern's native Pull Requests block for this repo",
+			group = "Tern GitHub blocks",
+			icon = "branch",
+			tern_cmd = "list_pull_requests",
+		})
+		table.insert(items, {
+			label = "List issues (Tern GitHub block)",
+			detail = "Open Tern's native Issues block for this repo",
+			group = "Tern GitHub blocks",
+			icon = "list",
+			tern_cmd = "list_issues",
+		})
+		table.insert(items, {
+			label = "List Actions runs (Tern GitHub block)",
+			detail = "Open Tern's native GitHub Actions block for this repo",
+			group = "Tern GitHub blocks",
+			icon = "refresh",
+			tern_cmd = "list_actions_runs",
+		})
+		cx:pick({
+			placeholder = "Open GitHub in Tern…",
+			icon = "branch",
+			action = "open",
+			items = items,
+		}):next(function(choice: any, _err: any, c2: any)
+			if type(choice) ~= "table" or not c2 then
+				return
+			end
+			if type(choice.open_url) == "string" then
+				c2:open(choice.open_url, "beside")
+				return
+			end
+			if type(choice.tern_cmd) == "string" then
+				local ok = pcall(function()
+					c2:command(choice.tern_cmd)
+				end)
+				if not ok then
+					c2:toast("warning", "T3 Code", "Could not run Tern GitHub command: " .. choice.tern_cmd)
+				end
+			end
+		end)
+	end)
 
 	local function run_send_file_block(cx: any, pane_id: number, info: any): boolean
 		local fpath = tostring(info.path or "")

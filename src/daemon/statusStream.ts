@@ -157,7 +157,17 @@ async function handleStatusStreamCommand(
   if (cmd.cmd === "new_thread") {
     const snap = await backend.waitForShellSnapshot(5_000).catch(() => null);
     const projects = snap?.projects ?? [];
-    const project = projects.find((p) => p.id === cmd.projectId) ?? projects[0];
+    const normCwd = cmd.cwd?.replace(/\/+$/, "");
+    const project =
+      (cmd.projectId ? projects.find((p) => p.id === cmd.projectId) : undefined) ??
+      (normCwd
+        ? (projects.find((p) => p.workspaceRoot.replace(/\/+$/, "") === normCwd) ??
+          projects.find((p) => {
+            const root = p.workspaceRoot.replace(/\/+$/, "");
+            return normCwd.startsWith(`${root}/`);
+          }))
+        : undefined) ??
+      projects[0];
     if (!project) {
       emitJson({
         event: "thread_create_error",
@@ -180,9 +190,10 @@ async function handleStatusStreamCommand(
       return;
     }
     const prompt = (cmd.prompt ?? "").trim();
+    const explicitTitle = (cmd.title ?? "").trim();
     const createdId = await backend.launchThread({
       projectId: project.id as ProjectId,
-      title: prompt.slice(0, 60) || "New thread",
+      title: (explicitTitle || prompt.slice(0, 60) || "New thread").slice(0, 72),
       modelSelection: defaultModel,
       runtimeMode: "auto-accept-edits",
       interactionMode: "default",
@@ -309,6 +320,7 @@ async function handleStatusStreamCommand(
       if (!modelSelection) throw new Error("No enabled provider model available.");
       const prepared = await backend.preparePullRequestThread(cwd, ref, "worktree");
       const pr = prepared.pullRequest;
+      const prompt = (cmd.prompt ?? "").trim();
       const createdId = await backend.launchThread({
         projectId: proj.id,
         title: `PR #${pr.number}: ${pr.title}`.slice(0, 72),
@@ -318,6 +330,7 @@ async function handleStatusStreamCommand(
         workspaceMode: "worktree",
         branch: prepared.branch,
         worktreePath: prepared.worktreePath ?? null,
+        ...(prompt ? { initialPrompt: prompt } : {}),
       });
       emitJson({
         event: "thread_created",

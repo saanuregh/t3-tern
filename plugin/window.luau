@@ -246,6 +246,48 @@ local function all_listed_threads(): { any }
 	return collect_threads({ latest_status.inbox, latest_status.working, latest_status.snoozed, latest_status.settled })
 end
 
+local function normalize_github_item_url(url: string): string?
+	local owner, repo, kind, num = string.match(
+		url,
+		"^https?://github%.com/([^/%s]+)/([^/%s]+)/(pull|issues)/(%d+)"
+	)
+	if owner and repo and kind and num then
+		return string.lower("https://github.com/" .. owner .. "/" .. repo .. "/" .. kind .. "/" .. num)
+	end
+	return nil
+end
+
+local function find_threads_for_github_url(url: string): { any }
+	local target = normalize_github_item_url(url)
+	if not target then
+		return {}
+	end
+	local matched: { any } = {}
+	for _, t in ipairs(all_listed_threads()) do
+		local found = false
+		if type(t.prUrls) == "table" then
+			for _, u in ipairs(t.prUrls) do
+				if type(u) == "string" and normalize_github_item_url(u) == target then
+					found = true
+					break
+				end
+			end
+		end
+		if not found and type(t.issueUrls) == "table" then
+			for _, u in ipairs(t.issueUrls) do
+				if type(u) == "string" and normalize_github_item_url(u) == target then
+					found = true
+					break
+				end
+			end
+		end
+		if found then
+			table.insert(matched, t)
+		end
+	end
+	return matched
+end
+
 local function matches_sidebar_filters(t: any): boolean
 	if sidebar_needs_only and t.needsYou ~= true then
 		return false
@@ -1442,6 +1484,7 @@ local api: PluginApi = {
 	end,
 	recent_thread_ids = recent_thread_ids,
 	all_listed_threads = all_listed_threads,
+	find_threads_for_github_url = find_threads_for_github_url,
 	sidebar_jump_list = sidebar_jump_list,
 	find_thread_meta = find_thread_meta,
 	find_active_thread_id = find_active_thread_id,
