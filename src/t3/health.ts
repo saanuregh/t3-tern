@@ -45,6 +45,7 @@ export const KNOWN_T3_RUN_STATUSES: ReadonlySet<string> = new Set([
   "starting",
   "running",
   "waiting",
+  "compacting",
   "completed",
   "interrupted",
   "failed",

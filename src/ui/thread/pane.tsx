@@ -21,7 +21,7 @@ import {
   type ThreadStreamState,
 } from "../../t3/reducers.ts";
 import { createOsc5522FilteredInput } from "../composer/clipboardPaste.ts";
-import { clearDraft, createDraft } from "../composer/draft.ts";
+import { clearDraft, createDraft, insertDraftText } from "../composer/draft.ts";
 import {
   loadDraftEditorMode,
   saveDraftEditorMode,
@@ -31,7 +31,11 @@ import {
 } from "../composer/draftEditor.ts";
 import { createThreadDraftStore } from "../composer/draftStore.ts";
 import { createPromptStashStore, formatStashPreview } from "../composer/stashStore.ts";
-import { extractLatestTodoPhases, resolveEffortControl } from "../composer/ompDock.tsx";
+import {
+  extractLatestTodoPhases,
+  resolveEffortControl,
+  resolveProviderCapabilities,
+} from "../composer/ompDock.tsx";
 import { sortThreadsForPicker, threadStatusBadge } from "../overlays/modals.tsx";
 import {
   openPathInTern,
@@ -114,6 +118,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     features: ["edit", "undo", "send"],
     input: filteredPaste.input,
     output: process.stdout,
+    exitHooks: true,
   });
 
   if (!session) {
@@ -239,6 +244,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
   let threadSub: T3SubscriptionHandle | null = null;
   let promptSuggestionSub: T3SubscriptionHandle | null = null;
   let worktreeSetupSub: T3SubscriptionHandle | null = null;
+  let threadSwitchSeq = 0;
   let toastSeq = 0;
   let planCommentSeq = 0;
   let lastOscState: "idle" | "working" | "blocked" | "done" | "error" | null = null;
@@ -393,6 +399,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
   const assets = createThreadAssetManager({
     client,
     session,
+    isRemoteEnv,
     onUpdate: () => {
       state.assetsVersion += 1;
       scheduleRender();
@@ -463,10 +470,18 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
   };
 
   const openRuntimePicker = (): void => {
-    ui.runtimePickerSelected =
-      state.threadState?.projection?.thread.runtimeMode ??
-      activeShellThread()?.runtimeMode ??
-      "auto-accept-edits";
+    const supported = resolveProviderCapabilities(
+      state.liveServerConfig,
+      getCurrentModelSelection(),
+    ).supportedRuntimeModes;
+    const currentMode = isDraftActive(state)
+      ? state.draftRuntimeMode
+      : (state.threadState?.projection?.thread.runtimeMode ??
+        activeShellThread()?.runtimeMode ??
+        "auto-accept-edits");
+    ui.runtimePickerSelected = supported.includes(currentMode)
+      ? currentMode
+      : (supported[0] ?? "auto-accept-edits");
     setModal("runtime");
   };
 
@@ -522,16 +537,36 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     readonly workspaceMode?: "root" | "worktree";
     readonly branch?: string | null;
   }): Promise<void> => {
-    if (state.activeThreadId) {
+    const switchSeq = ++threadSwitchSeq;
+    const wasDraft = isDraftActive(state);
+    if (state.activeThreadId || wasDraft) {
       persistCurrentDraft();
-      clearDraft(draft);
     }
-    search.clearMentions();
     disposeDraftEditor();
-    threadSub = await closeSubscription(threadSub);
+    const prevThreadSub = threadSub;
+    const prevPromptSub = promptSuggestionSub;
+    const prevWorktreeSub = worktreeSetupSub;
+    threadSub = null;
+    promptSuggestionSub = null;
+    worktreeSetupSub = null;
+    await closeSubscription(prevThreadSub);
+    await closeSubscription(prevPromptSub);
+    await closeSubscription(prevWorktreeSub);
+    if (switchSeq !== threadSwitchSeq) return;
+
+    if (!wasDraft) {
+      const restored = savedDrafts.get("__draft__");
+      if (restored) {
+        draft.text = restored.text;
+        draft.cursor = restored.cursor;
+        draft.undoStack.length = 0;
+      } else {
+        clearDraft(draft);
+      }
+    }
+    assets.pendingAttachments.length = 0;
+    search.clearMentions();
     commandOutput.clear();
-    promptSuggestionSub = await closeSubscription(promptSuggestionSub);
-    worktreeSetupSub = await closeSubscription(worktreeSetupSub);
     state.activeThreadId = null;
     state.threadState = null;
     state.promptSuggestion = null;
@@ -743,8 +778,26 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
       return;
     }
 
-    if (state.activeThreadId && state.activeThreadId !== threadId) {
+    const switchSeq = ++threadSwitchSeq;
+    const switchingFromDifferent =
+      (state.activeThreadId !== null && state.activeThreadId !== threadId) || isDraftActive(state);
+    if (switchingFromDifferent) {
       persistCurrentDraft();
+    }
+
+    disposeDraftEditor();
+    const prevThreadSub = threadSub;
+    const prevPromptSub = promptSuggestionSub;
+    const prevWorktreeSub = worktreeSetupSub;
+    threadSub = null;
+    promptSuggestionSub = null;
+    worktreeSetupSub = null;
+    await closeSubscription(prevThreadSub);
+    await closeSubscription(prevPromptSub);
+    await closeSubscription(prevWorktreeSub);
+    if (switchSeq !== threadSwitchSeq) return;
+
+    if (switchingFromDifferent) {
       const restored = savedDrafts.get(threadId);
       if (restored) {
         draft.text = restored.text;
@@ -754,7 +807,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
         clearDraft(draft);
       }
       search.clearMentions();
-    } else if (!state.activeThreadId && draft.text.length === 0) {
+    } else if (draft.text.length === 0) {
       const restored = savedDrafts.get(threadId);
       if (restored) {
         draft.text = restored.text;
@@ -762,11 +815,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
         draft.undoStack.length = 0;
       }
     }
-
-    disposeDraftEditor();
-    threadSub = await closeSubscription(threadSub);
-    promptSuggestionSub = await closeSubscription(promptSuggestionSub);
-    worktreeSetupSub = await closeSubscription(worktreeSetupSub);
+    assets.pendingAttachments.length = 0;
 
     state.activeThreadId = threadId;
     state.draftMode = false;
@@ -818,6 +867,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
 
     threadSub = client.subscribeThread(threadId, {
       onState: (next) => {
+        if (state.activeThreadId !== threadId) return;
         state.reconnectingNotice = null;
         state.threadState =
           state.loadedHistoryPages.length > 0 || state.loadedDeferredPages.length > 0
@@ -833,7 +883,10 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
         if (!isCurrentThreadRunning()) recordVisitIfNeeded(false);
         scheduleRender();
       },
-      onError: handleStreamError,
+      onError: (err) => {
+        if (state.activeThreadId !== threadId) return;
+        handleStreamError(err);
+      },
     });
     if (client.subscribePromptSuggestion) {
       promptSuggestionSub = client.subscribePromptSuggestion(threadId, {
@@ -878,10 +931,13 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
       state.threadState = mergeDeferredHistoryPage(state.threadState, cursor, page);
       preloadImageAttachments();
     } catch (err) {
+      if (state.activeThreadId !== tid) return;
       state.lastError = err instanceof Error ? err.message : String(err);
     } finally {
-      state.expandingDeferredCursors.delete(cursor);
-      render();
+      if (state.activeThreadId === tid) {
+        state.expandingDeferredCursors.delete(cursor);
+        render();
+      }
     }
   };
 
@@ -893,10 +949,13 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     try {
       await client.cancelWorktreeSetup(tid);
     } catch (err) {
+      if (state.activeThreadId !== tid) return;
       state.lastError = err instanceof Error ? err.message : String(err);
     } finally {
-      state.cancellingWorktreeSetup = false;
-      render();
+      if (state.activeThreadId === tid) {
+        state.cancellingWorktreeSetup = false;
+        render();
+      }
     }
   };
 
@@ -917,16 +976,20 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
       );
       preloadImageAttachments();
     } catch (err) {
+      if (state.activeThreadId !== tid) return;
       state.lastError = err instanceof Error ? err.message : String(err);
     } finally {
-      state.loadingEarlierHistory = false;
-      render();
+      if (state.activeThreadId === tid) {
+        state.loadingEarlierHistory = false;
+        render();
+      }
     }
   };
 
   const workspaceSheets = createWorkspaceSheetsController({
     client,
     state,
+    isRemoteEnv,
     getCurrentCwd,
     getCurrentModelSelection,
     attachLocalFilePaths: (paths) => assets.attachLocalFilePaths(paths),
@@ -996,6 +1059,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     state,
     actions,
     getActiveShellThread: () => activeShellThread(),
+    getCurrentModelSelection,
     isCurrentThreadRunning,
     getCurrentCwd,
     openThreadShell,
@@ -1101,6 +1165,8 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
         threadTitle: title,
       });
       if (!saved) return;
+      const originThreadId = state.activeThreadId;
+      const originDraftMode = isDraftActive(state);
       clearDraft(draft);
       persistCurrentDraft();
       search.clearMentions();
@@ -1108,6 +1174,13 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
         action: "undo-stash",
         label: "Undo",
         onAction: () => {
+          const sameTarget = originDraftMode
+            ? isDraftActive(state)
+            : state.activeThreadId === originThreadId;
+          if (!sameTarget) {
+            notify("Switched threads — restore from /stash instead");
+            return;
+          }
           const popped = promptStash.pop(saved.id);
           if (!popped) return;
           draft.text = popped.text;
@@ -1354,6 +1427,9 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     getPrefsRowIds: () => askAndPalette.getPrefsRowIds(),
     activatePrefsRow: (rowId, dir) => askAndPalette.activatePrefsRow(rowId, dir),
     getCurrentEffortControl,
+    getSupportedRuntimeModes: () =>
+      resolveProviderCapabilities(state.liveServerConfig, getCurrentModelSelection())
+        .supportedRuntimeModes,
     getCurrentCwd,
     pickDraftProject,
     openNewThreadDialog,
@@ -1373,10 +1449,10 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
       dispatchSheetPaste(text, buildModalCtx());
       return;
     }
-    const before = draft.text.slice(0, draft.cursor);
-    const after = draft.text.slice(draft.cursor);
-    draft.text = `${before}${text}${after}`;
-    draft.cursor = before.length + text.length;
+    insertDraftText(draft, text);
+    actions.resetPromptHistoryNav();
+    const draftKey = state.activeThreadId ?? (isDraftActive(state) ? "__draft__" : null);
+    if (draftKey) savedDrafts.set(draftKey, draft.text, draft.cursor);
     search.refreshMentions();
     render();
   };
@@ -1420,6 +1496,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
       openModelPicker,
       openRuntimePicker,
       openAgentsSheet,
+      openSnoozePicker: () => actionHandlers.snooze(),
       openThreadShell,
       setDraftEditorMode,
       openDiffFileInEditor,
@@ -1551,6 +1628,12 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
   if (state.activeThreadId) {
     await selectThread(state.activeThreadId);
   } else if (state.draftMode) {
+    const restored = savedDrafts.get("__draft__");
+    if (restored && draft.text.length === 0) {
+      draft.text = restored.text;
+      draft.cursor = restored.cursor;
+      draft.undoStack.length = 0;
+    }
     ensureDraftDefaults();
     syncPaneCwd();
     render();

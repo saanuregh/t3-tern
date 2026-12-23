@@ -28,6 +28,7 @@ export type PluginFlows = {
 
 export type PluginApi = {
 	keymap: KeymapRuntime,
+	truncate_utf8: (text: string, max_chars: number, suffix: string?) -> string,
 	build_cli_argv: (subargs: { string }) -> { string },
 	get_status: () -> { [string]: any },
 	get_thread_for_pane: (pane_id: number) -> string?,

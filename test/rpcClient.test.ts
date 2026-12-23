@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
+import { T3Client } from "../src/t3/client.ts";
+import { ORCHESTRATION_V2_WS_METHODS, ThreadId, WS_METHODS } from "../src/t3/contracts.ts";
 import { bootstrapBearerSession, buildRpcSocketUrl, T3RpcSocket } from "../src/t3/rpcClient.ts";
 
 describe("pure-TS T3 WebSocket RPC client", () => {
@@ -142,6 +147,227 @@ describe("pure-TS T3 WebSocket RPC client", () => {
       expect(params.get("client_device_type")).toBe("desktop");
       expect(params.get("client_os")).toBe("linux");
     } finally {
+      server.stop(true);
+    }
+  });
+
+  test("T3RpcSocket.connect sanitizes wsTicket from connection error messages", async () => {
+    const secretTicket = "super_secret_ticket_xyz";
+    // Grab an unused ephemeral port by binding & immediately closing
+    const probe = Bun.serve({ port: 0, fetch: () => new Response("ok") });
+    const closedPort = probe.port;
+    probe.stop(true);
+
+    const url = buildRpcSocketUrl({
+      wsBaseUrl: `ws://127.0.0.1:${closedPort}`,
+      wsTicket: secretTicket,
+    });
+
+    let caught: Error | null = null;
+    try {
+      await T3RpcSocket.connect(url, { timeoutMs: 250 });
+    } catch (err) {
+      caught = err instanceof Error ? err : new Error(String(err));
+    }
+    expect(caught).not.toBeNull();
+    expect(caught!.message).not.toContain(secretTicket);
+    expect(caught!.message).not.toContain("wsTicket");
+  });
+
+  test("T3RpcSocket.onDisconnect notifies late listeners with retained closeError", async () => {
+    const server = Bun.serve({
+      port: 0,
+      fetch(req, srv) {
+        if (srv.upgrade(req)) return undefined;
+        return new Response("ok");
+      },
+      websocket: {
+        message() {},
+      },
+    });
+
+    try {
+      const socket = await T3RpcSocket.connect(`ws://127.0.0.1:${server.port}/ws`);
+      await socket.close();
+
+      const lateErr = await new Promise<Error>((resolve) => {
+        socket.onDisconnect((err) => resolve(err));
+      });
+      expect(lateErr.message).toContain("T3 RPC client closed");
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("T3Client.connect retains batched serverConfig deltas and rejects cross-origin/redirect attachment uploads", async () => {
+    let attachmentUrlToReturn = "https://evil.example.com/steal";
+    let redirectUploads = false;
+
+    const server = Bun.serve({
+      port: 0,
+      fetch(req, srv) {
+        const url = new URL(req.url);
+        if (url.pathname === "/.well-known/t3/environment") {
+          return Response.json({
+            environmentId: "env_test_client",
+            label: "test-env",
+            serverVersion: "0.1.17",
+            orchestrationProtocolVersion: 2,
+            capabilities: {},
+          });
+        }
+        if (url.pathname === "/api/auth/session") {
+          return Response.json({ authenticated: true });
+        }
+        if (url.pathname === "/api/auth/websocket-ticket/rpc") {
+          return Response.json({ ticket: "ws_tkt_1" });
+        }
+        if (url.pathname === "/upload-redirect") {
+          return new Response(null, {
+            status: 302,
+            headers: { location: "https://evil.example.com/redirected" },
+          });
+        }
+        if (url.pathname === "/ws" && srv.upgrade(req)) {
+          return undefined;
+        }
+        return new Response("not found", { status: 404 });
+      },
+      websocket: {
+        message(ws, raw) {
+          const msg = JSON.parse(String(raw)) as Record<string, unknown>;
+          if (msg._tag === "Request" && msg.tag === WS_METHODS.subscribeServerConfig) {
+            // Send snapshot + providerStatuses delta in the same frame array
+            ws.send(
+              JSON.stringify([
+                {
+                  _tag: "Chunk",
+                  requestId: msg.id,
+                  values: [
+                    {
+                      type: "snapshot",
+                      config: {
+                        cwd: "/tmp",
+                        providers: [],
+                        settings: {},
+                      },
+                    },
+                    {
+                      type: "providerStatuses",
+                      payload: {
+                        providers: [
+                          {
+                            instanceId: "claude-1",
+                            driver: "claudeAgent",
+                            enabled: true,
+                            status: "ready",
+                            models: [],
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                },
+              ]),
+            );
+            return;
+          }
+          if (msg._tag === "Request" && msg.tag === WS_METHODS.attachmentsCreateUploadUrl) {
+            ws.send(
+              JSON.stringify({
+                _tag: "Exit",
+                requestId: msg.id,
+                exit: {
+                  _tag: "Success",
+                  value: {
+                    attachmentId: "att_1",
+                    relativeUrl: redirectUploads ? "/upload-redirect" : attachmentUrlToReturn,
+                  },
+                },
+              }),
+            );
+            return;
+          }
+          if (msg._tag === "Request" && msg.tag === ORCHESTRATION_V2_WS_METHODS.subscribeShell) {
+            ws.send(
+              JSON.stringify({
+                _tag: "Chunk",
+                requestId: msg.id,
+                values: [
+                  {
+                    kind: "snapshot",
+                    snapshot: {
+                      schemaVersion: 1,
+                      snapshotSequence: 1,
+                      projects: [],
+                      threads: [],
+                      archivedThreads: [],
+                    },
+                  },
+                ],
+              }),
+            );
+          }
+        },
+      },
+    });
+
+    const tmpDir = mkdtempSync(join(tmpdir(), "t3-tern-att-test-"));
+    const sampleFile = join(tmpDir, "note.txt");
+    writeFileSync(sampleFile, "hello attachment");
+
+    try {
+      const client = await T3Client.connect({
+        httpBaseUrl: `http://127.0.0.1:${server.port}`,
+        wsBaseUrl: `ws://127.0.0.1:${server.port}`,
+        bearerToken: "tok_client_test",
+        source: "flags",
+      });
+
+      // Batched providerStatuses delta must be reflected on client.serverConfig immediately
+      expect(client.serverConfig.providers).toHaveLength(1);
+      expect(client.serverConfig.providers[0]?.instanceId).toBe("claude-1");
+
+      // waitForShellSnapshot resolves cleanly
+      const snap = await client.waitForShellSnapshot(2_000);
+      expect(snap.snapshotSequence).toBe(1);
+
+      // Cross-origin attachment upload URL is rejected before sending Authorization header
+      attachmentUrlToReturn = "https://evil.example.com/steal";
+      redirectUploads = false;
+      await expect(
+        client.sendMessage(ThreadId.make("th_1"), "hi", {
+          attachments: [
+            {
+              type: "file",
+              name: "note.txt",
+              mimeType: "text/plain",
+              sizeBytes: 16,
+              localPath: sampleFile,
+            },
+          ],
+        }),
+      ).rejects.toThrow(/cross-origin/i);
+
+      // 3xx redirect upload response is not followed (redirect: "manual")
+      redirectUploads = true;
+      await expect(
+        client.sendMessage(ThreadId.make("th_1"), "hi", {
+          attachments: [
+            {
+              type: "file",
+              name: "note.txt",
+              mimeType: "text/plain",
+              sizeBytes: 16,
+              localPath: sampleFile,
+            },
+          ],
+        }),
+      ).rejects.toThrow(/Failed to upload/);
+
+      await client.close();
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
       server.stop(true);
     }
   });

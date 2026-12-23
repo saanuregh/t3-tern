@@ -382,17 +382,22 @@ export async function runLimitsTab(options: LimitsTabOptions): Promise<void> {
   let showUsed = false;
   let loadingLimits = false;
   let loadingUsage = true;
-  let lastError: string | null = null;
+  let usageReqSeq = 0;
+  let limitsError: string | null = null;
+  let usageError: string | null = null;
+  let sessionError: string | null = null;
 
   const getActiveEnvs = (): readonly LimitsEnvClient[] =>
     selectedEnvId === "all" ? envClients : envClients.filter((e) => e.id === selectedEnvId);
 
   const loadUsage = async (forceRefresh = false): Promise<void> => {
+    const reqId = ++usageReqSeq;
     loadingUsage = true;
     render();
     try {
       const { sinceDay, untilDay } = rangeDays(range);
       const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+      const nextUsage = new Map<string, UsageSummary>();
       const results = await Promise.allSettled(
         envClients.map(async (env) => {
           const summary = await env.client.getUsageSummary({
@@ -401,18 +406,24 @@ export async function runLimitsTab(options: LimitsTabOptions): Promise<void> {
             timeZone,
             ...(forceRefresh ? { awaitRefresh: true } : { maxStaleMs: 60_000 }),
           });
-          usageByEnv.set(env.id, summary);
+          nextUsage.set(env.id, summary);
         }),
       );
+      if (reqId !== usageReqSeq) return;
+      for (const [envId, summary] of nextUsage) {
+        usageByEnv.set(envId, summary);
+      }
       const failed = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
-      lastError = failed
+      usageError = failed
         ? failed.reason instanceof Error
           ? failed.reason.message
           : String(failed.reason)
         : null;
     } finally {
-      loadingUsage = false;
-      render();
+      if (reqId === usageReqSeq) {
+        loadingUsage = false;
+        render();
+      }
     }
   };
 
@@ -427,7 +438,7 @@ export async function runLimitsTab(options: LimitsTabOptions): Promise<void> {
         }),
       );
       const failed = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
-      lastError = failed
+      limitsError = failed
         ? failed.reason instanceof Error
           ? failed.reason.message
           : String(failed.reason)
@@ -475,6 +486,10 @@ export async function runLimitsTab(options: LimitsTabOptions): Promise<void> {
           })
         : [];
     const headerEnvLabel = formatTabHostLabel(envClients, selectedEnvId);
+    const errorMessages = [sessionError, limitsError, usageError].filter((msg): msg is string =>
+      Boolean(msg),
+    );
+    const errorBannerText = errorMessages.length > 0 ? errorMessages.join(" · ") : null;
 
     surface.render({
       main: (
@@ -539,9 +554,9 @@ export async function runLimitsTab(options: LimitsTabOptions): Promise<void> {
             </buttons>
           </row>
 
-          {lastError ? (
+          {errorBannerText ? (
             <card key="lim_err" head="Error" tone="error">
-              <text key="em">{lastError}</text>
+              <text key="em">{errorBannerText}</text>
             </card>
           ) : null}
 
@@ -768,7 +783,7 @@ export async function runLimitsTab(options: LimitsTabOptions): Promise<void> {
   try {
     await runTabEventLoop(session, {
       onError: (msg) => {
-        lastError = msg;
+        sessionError = msg;
         render();
       },
       onKey: (key) => {

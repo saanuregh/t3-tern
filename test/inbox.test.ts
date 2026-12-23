@@ -8,6 +8,7 @@ import type {
 import {
   computeInboxSnapshot,
   computeProjectInitials,
+  mergeMultiEnvInboxSnapshots,
   resolveProviderTone,
   resolveProviderVisual,
   SNOOZE_FOREVER_ISO,
@@ -375,5 +376,99 @@ describe("inbox snapshot categorization", () => {
     expect(snap.inbox[0]?.prCount).toBe(1);
     expect(snap.inbox[0]?.prUrls).toEqual(["https://github.com/saanuregh/t3-tern/pull/42"]);
     expect(snap.inbox[0]?.issueUrls).toEqual(["https://github.com/saanuregh/t3-tern/issues/17"]);
+  });
+
+  test("does not recede approval-pending threads and counts pinned running threads in runningThreads", () => {
+    const nowMs = Date.parse("2026-12-23T12:00:00.000Z");
+    const shell = {
+      snapshotSequence: 6,
+      projects: [{ id: "proj_t3", title: "t3-tern", workspaceRoot: "/tmp/t3-tern" }],
+      threads: [
+        makeThread({
+          id: "t_approval",
+          title: "Needs shell approval",
+          status: "waiting",
+          lastVisitedAt: "2026-12-23T11:59:00.000Z",
+          latestRunCompletedAt: "2026-12-23T11:50:00.000Z",
+          pendingRuntimeRequest: {
+            id: "req_1",
+            kind: "approval",
+            detail: "rm -rf build",
+          },
+        }),
+        makeThread({
+          id: "t_pinned_running",
+          title: "Pinned active build",
+          status: "running",
+          pinnedAt: "2026-12-23T10:00:00.000Z",
+          activityRunStartedAt: "2026-12-23T11:55:00.000Z",
+        }),
+        makeThread({
+          id: "t_unpinned_running",
+          title: "Background active build",
+          status: "running",
+          activityRunStartedAt: "2026-12-23T11:56:00.000Z",
+        }),
+      ],
+    } as unknown as OrchestrationV2ShellSnapshot;
+
+    const snap = computeInboxSnapshot({
+      descriptor: DESCRIPTOR,
+      serverUrl: "http://127.0.0.1:3774",
+      shell,
+      workflows: null,
+      nowMs,
+    });
+
+    const approvalItem = snap.inbox.find((t) => t.id === "t_approval");
+    expect(approvalItem?.statusBadge).toBe("approval");
+    expect(approvalItem?.receded).toBe(false);
+
+    // Pinned running thread stays in inbox, unpinned goes to working; both count toward runningThreads
+    expect(snap.inbox.some((t) => t.id === "t_pinned_running")).toBe(true);
+    expect(snap.working.map((t) => t.id)).toEqual(["t_unpinned_running"]);
+    expect(snap.workingCount).toBe(1);
+    expect(snap.runningThreads).toBe(2);
+    expect(snap.environments?.[0]?.runningThreads).toBe(2);
+
+    // Multi-env merge sums snap.activeThreads and snap.runningThreads (not capped array lengths)
+    const bigThreads = Array.from({ length: 70 }, (_, idx) =>
+      makeThread({ id: `t_big_${idx}`, title: `Thread ${idx}` }),
+    );
+    const bigSnap = computeInboxSnapshot({
+      descriptor: { ...DESCRIPTOR, environmentId: "env-2", label: "remote" } as never,
+      serverUrl: "https://remote.ts.net:3774",
+      shell: {
+        snapshotSequence: 7,
+        projects: [{ id: "proj_t3", title: "t3-tern", workspaceRoot: "/tmp/t3-tern" }],
+        threads: bigThreads,
+      } as unknown as OrchestrationV2ShellSnapshot,
+      workflows: null,
+      nowMs,
+    });
+    expect(bigSnap.inbox).toHaveLength(60); // capped
+    expect(bigSnap.activeThreads).toBe(70);
+
+    const merged = mergeMultiEnvInboxSnapshots(
+      [
+        {
+          id: "env-1",
+          label: "rk-sr-p16v",
+          url: "http://127.0.0.1:3774",
+          isLocal: true,
+          snapshot: snap,
+        },
+        {
+          id: "env-2",
+          label: "remote",
+          url: "https://remote.ts.net:3774",
+          isLocal: false,
+          snapshot: bigSnap,
+        },
+      ],
+      { nowMs },
+    );
+    expect(merged.activeThreads).toBe(73);
+    expect(merged.runningThreads).toBe(2);
   });
 });

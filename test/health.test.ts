@@ -31,13 +31,14 @@ describe("T3 protocol drift tracker", () => {
     expect(tracker.checkDescriptor(makeDescriptor())).toBeNull();
     expect(KNOWN_T3_ITEM_TYPES.has("assistant_message")).toBe(true);
     expect(KNOWN_T3_RUN_STATUSES.has("completed")).toBe(true);
+    expect(KNOWN_T3_RUN_STATUSES.has("compacting")).toBe(true);
 
     const projection = {
       visibleTurnItems: [
         { item: { type: "user_message" } },
         { item: { type: "assistant_message" } },
       ],
-      runs: [{ status: "running" }, { status: "completed" }],
+      runs: [{ status: "running" }, { status: "compacting" }, { status: "completed" }],
     } as unknown as OrchestrationV2ThreadProjection;
 
     expect(tracker.inspectProjection(projection)).toEqual([]);

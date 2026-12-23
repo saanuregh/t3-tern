@@ -157,7 +157,7 @@ export class AcpJsonRpcConnection {
     const hasMethod = typeof msg.method === "string" && msg.method.length > 0;
 
     // Inbound response to one of our server->client calls (e.g. session/request_permission)
-    if (hasId && !hasMethod) {
+    if (hasId && !hasMethod && ("result" in msg || "error" in msg)) {
       const key = String(msg.id);
       const pending = this.#pending.get(key);
       if (!pending) return;

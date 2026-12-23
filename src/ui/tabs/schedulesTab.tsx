@@ -108,8 +108,15 @@ export function formatScheduledTaskSchedule(
       }
       return `${dayLabel} ${schedule.timeOfDay}${timeZone ? ` (${timeZone})` : ""}`;
     }
-    case "once":
-      return `Once ${schedule.runAt.replace("T", " ").slice(0, 16)}`;
+    case "once": {
+      const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})?$/.exec(
+        schedule.runAt.trim(),
+      );
+      if (m) {
+        return `Once ${m[1]} ${m[2]}${m[3] ?? ""}`;
+      }
+      return `Once ${schedule.runAt.replace("T", " ")}`;
+    }
     case "webhook":
       return "Webhook";
   }
@@ -152,9 +159,22 @@ export function parseScheduleExpression(raw: string): ParsedScheduleResult {
   }
 
   // 1. ISO timestamp with explicit offset -> once
-  if (
-    /^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(input)
-  ) {
+  const isoMatch =
+    /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d+)?)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$/.exec(
+      input,
+    );
+  if (isoMatch) {
+    const year = Number(isoMatch[1]);
+    const month = Number(isoMatch[2]);
+    const day = Number(isoMatch[3]);
+    const check = new Date(Date.UTC(year, month - 1, day));
+    if (
+      check.getUTCFullYear() !== year ||
+      check.getUTCMonth() !== month - 1 ||
+      check.getUTCDate() !== day
+    ) {
+      return { ok: false, error: "Invalid calendar date in ISO timestamp." };
+    }
     const ms = Date.parse(input);
     if (!Number.isFinite(ms)) {
       return { ok: false, error: "Invalid ISO timestamp." };
@@ -190,6 +210,9 @@ export function parseScheduleExpression(raw: string): ParsedScheduleResult {
       }
       if (!days.includes(idx)) days.push(idx);
     }
+    if (days.length === 0) {
+      return { ok: false, error: "Specify at least one weekday (mon..sun, weekdays, or daily)." };
+    }
     days.sort((a, b) => a - b);
     return { ok: true, schedule: { type: "fixed_time", timeOfDay, weekdays: days } };
   }
@@ -208,7 +231,10 @@ export function parseScheduleExpression(raw: string): ParsedScheduleResult {
     else if (unit === "m") totalMs += val * 60_000;
     else if (unit === "s") totalMs += val * 1000;
   }
-  if (matchedLen === cleaned.length && totalMs > 0) {
+  if (matchedLen === cleaned.length && Number.isFinite(totalMs) && totalMs > 0) {
+    if (!Number.isSafeInteger(totalMs)) {
+      return { ok: false, error: "Interval is too large." };
+    }
     if (totalMs < MIN_SCHEDULED_TASK_INTERVAL_MS) {
       return { ok: false, error: "Minimum interval is 1m (60s)." };
     }
@@ -260,9 +286,50 @@ interface TaggedSchedule {
 
 type EditorField = "title" | "schedule" | "prompt";
 
+const EDITOR_FIELD_NODE_IDS: Readonly<Record<EditorField, string>> = {
+  title: "main.sc_split.sc_right.sc_editor.ed_col.ed_title",
+  schedule: "main.sc_split.sc_right.sc_editor.ed_col.ed_schedule",
+  prompt: "main.sc_split.sc_right.sc_editor.ed_col.ed_prompt",
+};
+
+export function buildScheduledTaskUpsertPayload(input: {
+  readonly existing?: ScheduledTask;
+  readonly title: string;
+  readonly prompt: string;
+  readonly enabled: boolean;
+  readonly schedule: ScheduledTaskSchedule;
+  readonly projectId: ProjectId;
+  readonly workspaceMode: "root" | "worktree";
+  readonly modelSelection: ModelSelection;
+}): ScheduledTaskUpsertInput {
+  const { existing } = input;
+  const workspaceStrategy =
+    existing && existing.workspaceStrategy.type === input.workspaceMode
+      ? existing.workspaceStrategy
+      : ({ type: input.workspaceMode } as const);
+  return {
+    ...(existing ? { id: existing.id, requireExisting: true } : {}),
+    title: input.title,
+    prompt: input.prompt,
+    enabled: input.enabled,
+    schedule: input.schedule,
+    projectId: input.projectId,
+    workspaceStrategy,
+    modelSelection: input.modelSelection,
+    runtimeMode: existing?.runtimeMode ?? "auto-accept-edits",
+    interactionMode: existing?.interactionMode ?? "default",
+    ...(existing?.gateScript !== undefined ? { gateScript: existing.gateScript } : {}),
+    ...(existing?.threadMode !== undefined ? { threadMode: existing.threadMode } : {}),
+    ...(existing?.sendMode !== undefined ? { sendMode: existing.sendMode } : {}),
+    createdBy: "user",
+    creationSource: "cli",
+  };
+}
+
 interface TaskEditorState {
   readonly env: ScheduleEnvClient;
   readonly editingId?: string;
+  readonly existingTask?: ScheduledTask;
   readonly preservedSchedule?: ScheduledTaskSchedule;
   readonly title: DraftState;
   readonly schedule: DraftState;
@@ -347,6 +414,13 @@ export async function runSchedulesTab(options: SchedulesTabOptions): Promise<voi
   const modelsForEnv = (env: ScheduleEnvClient): readonly ModelChoice[] =>
     extractAvailableModels(env.client.serverConfig);
 
+  const focusEditorField = (field: EditorField): void => {
+    if (!editor) return;
+    editor.focusedField = field;
+    render();
+    surface.focus(EDITOR_FIELD_NODE_IDS[field]);
+  };
+
   const openEditor = (targetEnv: ScheduleEnvClient, existing?: ScheduledTask): void => {
     const projects = projectsForEnv(targetEnv.id);
     const models = modelsForEnv(targetEnv);
@@ -366,6 +440,7 @@ export async function runSchedulesTab(options: SchedulesTabOptions): Promise<voi
     editor = {
       env: targetEnv,
       editingId: existing?.id,
+      existingTask: existing,
       preservedSchedule: existing?.schedule.type === "webhook" ? existing.schedule : undefined,
       title: createDraft(existing?.title ?? ""),
       schedule: createDraft(existing ? formatScheduleForInput(existing.schedule) : "1h"),
@@ -381,6 +456,7 @@ export async function runSchedulesTab(options: SchedulesTabOptions): Promise<voi
     confirmDeleteKey = null;
     lastError = null;
     render();
+    surface.focus(EDITOR_FIELD_NODE_IDS.title);
   };
 
   const saveEditor = (): void => {
@@ -390,14 +466,12 @@ export async function runSchedulesTab(options: SchedulesTabOptions): Promise<voi
     const prompt = cur.prompt.text.trim();
     if (!title) {
       cur.validationError = "Title is required.";
-      cur.focusedField = "title";
-      render();
+      focusEditorField("title");
       return;
     }
     if (!prompt) {
       cur.validationError = "Prompt is required.";
-      cur.focusedField = "prompt";
-      render();
+      focusEditorField("prompt");
       return;
     }
 
@@ -408,8 +482,7 @@ export async function runSchedulesTab(options: SchedulesTabOptions): Promise<voi
       const parsed = parseScheduleExpression(cur.schedule.text);
       if (!parsed.ok) {
         cur.validationError = parsed.error;
-        cur.focusedField = "schedule";
-        render();
+        focusEditorField("schedule");
         return;
       }
       schedule = parsed.schedule;
@@ -426,20 +499,16 @@ export async function runSchedulesTab(options: SchedulesTabOptions): Promise<voi
     cur.validationError = null;
     render();
 
-    const payload: ScheduledTaskUpsertInput = {
-      ...(cur.editingId ? { id: cur.editingId, requireExisting: true } : {}),
+    const payload = buildScheduledTaskUpsertPayload({
+      existing: cur.existingTask,
       title,
       prompt,
       enabled: cur.enabled,
       schedule,
       projectId: cur.projectId,
-      workspaceStrategy: { type: cur.workspaceMode },
+      workspaceMode: cur.workspaceMode,
       modelSelection: cur.modelSelection,
-      runtimeMode: "auto-accept-edits",
-      interactionMode: "default",
-      createdBy: "user",
-      creationSource: "cli",
-    };
+    });
 
     void upsertFn
       .call(cur.env.client, payload)
@@ -723,7 +792,7 @@ export async function runSchedulesTab(options: SchedulesTabOptions): Promise<voi
                               ed.validationError = null;
                               render();
                             }}
-                            onSend={() => saveEditor()}
+                            onSend={() => focusEditorField("schedule")}
                           />
 
                           <row key="ed_s_row" gap="sm" align="center">
@@ -745,7 +814,7 @@ export async function runSchedulesTab(options: SchedulesTabOptions): Promise<voi
                               ed.validationError = null;
                               render();
                             }}
-                            onSend={() => saveEditor()}
+                            onSend={() => focusEditorField("prompt")}
                           />
 
                           <text key="ed_p_lbl" tone="muted">
@@ -1106,17 +1175,14 @@ export async function runSchedulesTab(options: SchedulesTabOptions): Promise<voi
           if (key.name === "tab") {
             const fields: readonly EditorField[] = ["title", "schedule", "prompt"];
             const idx = fields.indexOf(ed.focusedField);
-            ed.focusedField = fields[(idx + (key.shift ? fields.length - 1 : 1)) % fields.length]!;
-            render();
+            focusEditorField(fields[(idx + (key.shift ? fields.length - 1 : 1)) % fields.length]!);
             return;
           }
           if (key.name === "enter" && !key.shift && !key.ctrl && !key.alt) {
             if (ed.focusedField === "title") {
-              ed.focusedField = "schedule";
-              render();
+              focusEditorField("schedule");
             } else if (ed.focusedField === "schedule") {
-              ed.focusedField = "prompt";
-              render();
+              focusEditorField("prompt");
             } else {
               saveEditor();
             }

@@ -250,6 +250,15 @@ export interface RpcStreamHandle {
   readonly close: () => Promise<void>;
 }
 
+function sanitizeSocketUrl(socketUrl: string): string {
+  try {
+    const parsed = new URL(socketUrl);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return socketUrl.split("?")[0] ?? socketUrl;
+  }
+}
+
 /**
  * Pure-TS WebSocket client speaking T3 Code's `@effect/rpc` JSON protocol.
  */
@@ -260,6 +269,7 @@ export class T3RpcSocket {
   #nextId = 1;
   #pendingFramePart = "";
   #closed = false;
+  #closeError: Error | null = null;
   #lastInboundAt = Date.now();
   #pingTimer: ReturnType<typeof setInterval> | null = null;
   #pongDeadlineTimer: ReturnType<typeof setTimeout> | null = null;
@@ -292,6 +302,7 @@ export class T3RpcSocket {
       Math.min(DEFAULT_SOCKET_ACK_WINDOW, options?.ackWindow ?? DEFAULT_SOCKET_ACK_WINDOW),
     );
     const timeoutMs = options?.timeoutMs ?? SOCKET_OPEN_TIMEOUT_MS;
+    const safeUrl = sanitizeSocketUrl(socketUrl);
 
     return await new Promise<T3RpcSocket>((resolve, reject) => {
       let settled = false;
@@ -304,7 +315,7 @@ export class T3RpcSocket {
         } catch {
           // ignore
         }
-        reject(new Error(`Timed out after ${timeoutMs}ms connecting to ${socketUrl}`));
+        reject(new Error(`Timed out after ${timeoutMs}ms connecting to ${safeUrl}`));
       }, timeoutMs);
 
       ws.addEventListener(
@@ -324,7 +335,7 @@ export class T3RpcSocket {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
-          reject(new Error(`Failed to open T3 WebSocket connection to ${socketUrl}`));
+          reject(new Error(`Failed to open T3 WebSocket connection to ${safeUrl}`));
         },
         { once: true },
       );
@@ -347,6 +358,21 @@ export class T3RpcSocket {
   }
 
   onDisconnect(cb: (error: Error) => void): () => void {
+    if (this.#closed) {
+      let cancelled = false;
+      const err = this.#closeError ?? new Error("T3 WebSocket closed");
+      queueMicrotask(() => {
+        if (cancelled) return;
+        try {
+          cb(err);
+        } catch {
+          // ignore
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
     this.#onCloseCallbacks.add(cb);
     return () => {
       this.#onCloseCallbacks.delete(cb);
@@ -361,6 +387,7 @@ export class T3RpcSocket {
         if (idleMs < PING_INTERVAL_MS - 500) return;
         if (this.#pongDeadlineTimer !== null) return;
         this.#sendJson({ _tag: "Ping" });
+        if (this.#closed) return;
         this.#pongDeadlineTimer = setTimeout(() => {
           this.#pongDeadlineTimer = null;
           if (this.#closed) return;
@@ -371,6 +398,9 @@ export class T3RpcSocket {
           }
           this.#handleDisconnect(new Error("T3 WebSocket ping timeout"));
         }, PING_TIMEOUT_MS);
+        if (typeof (this.#pongDeadlineTimer as { unref?: () => void }).unref === "function") {
+          (this.#pongDeadlineTimer as { unref: () => void }).unref();
+        }
       },
       Math.floor(PING_INTERVAL_MS / 2),
     );
@@ -504,6 +534,7 @@ export class T3RpcSocket {
   #handleDisconnect(error: Error): void {
     if (this.#closed) return;
     this.#closed = true;
+    this.#closeError = error;
     if (this.#pingTimer !== null) {
       clearInterval(this.#pingTimer);
       this.#pingTimer = null;

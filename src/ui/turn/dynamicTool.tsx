@@ -390,7 +390,7 @@ export function renderDynamicToolItem(
             }),
           )}
         </col>
-      ) : display.targetKind === "path" && filePath && isMediaFilePath(filePath) ? (
+      ) : !cb.isRemote && display.targetKind === "path" && filePath && isMediaFilePath(filePath) ? (
         <media key="media" path={filePath} />
       ) : (
         <>

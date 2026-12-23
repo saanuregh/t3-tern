@@ -12,7 +12,7 @@ import {
 } from "../../t3/contracts.ts";
 import { toFileHref } from "../tern/ternBlocks.ts";
 import { withTspProps } from "../tern/tspProps.ts";
-import { isMediaFilePath } from "./media.tsx";
+import { compactSingleLineTarget, isMediaFilePath } from "./media.tsx";
 import type { TurnItemRenderCallbacks } from "./renderTurnItem.tsx";
 
 export type ProjectedFileReadRow = OrchestrationV2ProjectedTurnItem & {
@@ -52,8 +52,11 @@ export function summarizeReadFileNames(paths: readonly string[]): string {
     return base;
   });
 
-  if (labels.length <= 4) return labels.join(", ");
-  return `${labels.slice(0, 3).join(", ")}, ${labels.length - 3} more files`;
+  const raw =
+    labels.length <= 4
+      ? labels.join(", ")
+      : `${labels.slice(0, 3).join(", ")}, ${labels.length - 3} more files`;
+  return compactSingleLineTarget(raw, 72) ?? "";
 }
 
 function mapGroupStatus(rows: readonly ProjectedFileReadRow[]): Status {

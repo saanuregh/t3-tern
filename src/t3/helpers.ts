@@ -1037,11 +1037,13 @@ export function toolOutputImages(value: unknown): ReadonlyArray<ToolOutputImage>
 export interface TerminalOutputState {
   readonly text: string;
   readonly lines: readonly string[];
+  readonly pendingCarriageReturn?: boolean;
 }
 
 export const EMPTY_TERMINAL_OUTPUT: TerminalOutputState = {
   text: "",
   lines: [],
+  pendingCarriageReturn: false,
 };
 
 // Strips ANSI CSI/OSC escape sequences while preserving clean human-readable output,
@@ -1057,20 +1059,29 @@ export function appendTerminalOutput(
   chunk: string,
 ): TerminalOutputState {
   if (!chunk) return state;
-  const cleaned = chunk.replace(ANSI_ESCAPE_RE, "").replace(/\r\n/g, "\n");
+  const cleaned = chunk.replace(ANSI_ESCAPE_RE, "");
+  if (!cleaned) return state;
   const lines = state.lines.length > 0 ? state.lines.slice() : [""];
+  let pendingCR = state.pendingCarriageReturn === true;
 
   for (let i = 0; i < cleaned.length; i += 1) {
     const ch = cleaned[i]!;
-    if (ch === "\n") {
+    if (ch === "\r") {
+      pendingCR = true;
+    } else if (ch === "\n") {
+      pendingCR = false;
       lines.push("");
-    } else if (ch === "\r") {
-      lines[lines.length - 1] = "";
-    } else if (ch === "\b") {
-      const cur = lines[lines.length - 1]!;
-      if (cur.length > 0) lines[lines.length - 1] = cur.slice(0, -1);
     } else {
-      lines[lines.length - 1] += ch;
+      if (pendingCR) {
+        pendingCR = false;
+        lines[lines.length - 1] = "";
+      }
+      if (ch === "\b") {
+        const cur = lines[lines.length - 1]!;
+        if (cur.length > 0) lines[lines.length - 1] = cur.slice(0, -1);
+      } else {
+        lines[lines.length - 1] += ch;
+      }
     }
   }
 
@@ -1078,5 +1089,6 @@ export function appendTerminalOutput(
   return {
     lines: trimmed,
     text: trimmed.join("\n"),
+    pendingCarriageReturn: pendingCR,
   };
 }

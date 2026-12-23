@@ -59,4 +59,38 @@ describe("diffSheet", () => {
     const text = plain(el as unknown as Node);
     expect(text).toContain("foo.ts");
   });
+
+  test("keeps active tab aligned for working-tree/branch-range and handles git-quoted or ' b/' paths", () => {
+    const raw = [
+      'diff --git "a/src/caf\\303\\251 \\"quote\\".ts" "b/src/caf\\303\\251 \\"quote\\".ts"',
+      '--- "a/src/caf\\303\\251 \\"quote\\".ts"',
+      '+++ "b/src/caf\\303\\251 \\"quote\\".ts"',
+      "@@ -1 +1 @@",
+      "-a",
+      "+b",
+      "diff --git a/dir b/file.ts b/dir b/file.ts",
+      "old mode 100644",
+      "new mode 100755",
+    ].join("\n");
+
+    const files = splitUnifiedDiff(raw);
+    expect(files.map((f) => f.path)).toEqual(['src/café "quote".ts', "dir b/file.ts"]);
+
+    for (const tab of ["working-tree", "branch-range", "thread"] as const) {
+      const state = createDiffPanelState();
+      state.tab = tab;
+      const el = renderDiffPanelBody({
+        state,
+        projection: null,
+        callbacks: {
+          onSelectTab: () => {},
+          onRefresh: () => {},
+          onSelectFile: () => {},
+          onRequestRevert: () => {},
+          onConfirmRevert: () => {},
+        },
+      }) as unknown as Node;
+      expect(JSON.stringify(el.toJSON())).toContain('"active":"thread"');
+    }
+  });
 });

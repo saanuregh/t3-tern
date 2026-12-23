@@ -1,5 +1,5 @@
-import { readFileSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -127,9 +127,33 @@ export function defaultMuxSocketPath(): string {
   if (process.env.T3_TERN_SOCKET && process.env.T3_TERN_SOCKET.length > 0) {
     return process.env.T3_TERN_SOCKET;
   }
-  const baseDir = process.env.XDG_RUNTIME_DIR || tmpdir();
   const uid = typeof process.getuid === "function" ? process.getuid() : "user";
-  return join(baseDir, `t3-tern-${uid}.sock`);
+  const runtimeDir = process.env.XDG_RUNTIME_DIR;
+  if (runtimeDir && runtimeDir.length > 0) {
+    return join(runtimeDir, `t3-tern-${uid}.sock`);
+  }
+  if (process.platform === "win32") {
+    return join(tmpdir(), `t3-tern-${uid}.sock`);
+  }
+  const xdgCache = process.env.XDG_CACHE_HOME;
+  const home = homedir();
+  const preferredDir =
+    xdgCache && xdgCache.length > 0
+      ? join(xdgCache, "t3-tern")
+      : home && home.length > 0
+        ? join(home, ".cache", "t3-tern")
+        : join(tmpdir(), `t3-tern-${uid}`);
+  const preferredSock = join(preferredDir, `t3-tern-${uid}.sock`);
+  // Keep Unix socket path well within the 104-108 byte sun_path limit.
+  const dir = preferredSock.length <= 96 ? preferredDir : join(tmpdir(), `t3-tern-${uid}`);
+  try {
+    if (!existsSync(dir)) {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+    }
+  } catch {
+    // startMuxDaemon enforces parent directory creation and permissions strictly.
+  }
+  return join(dir, `t3-tern-${uid}.sock`);
 }
 
 export type MuxClientRequest =
@@ -219,17 +243,36 @@ export function decodeNdjson<T>(line: string): T {
   }) as T;
 }
 
+export const DEFAULT_MAX_QUEUED_BYTES = 16 * 1024 * 1024;
+
+export interface BufferedWriterOptions {
+  readonly maxQueuedBytes?: number;
+  readonly onOverflow?: () => void;
+}
+
 export interface BufferedWriter {
   readonly write: (data: string) => void;
   readonly flush: () => void;
 }
 
-export function createBufferedSocketWriter(socket: {
-  write(data: Uint8Array | string): number;
-}): BufferedWriter {
+export function createBufferedSocketWriter(
+  socket: {
+    write(data: Uint8Array | string): number;
+  },
+  options?: BufferedWriterOptions,
+): BufferedWriter {
   const encoder = new TextEncoder();
+  const maxQueuedBytes = options?.maxQueuedBytes ?? DEFAULT_MAX_QUEUED_BYTES;
+  const onOverflow = options?.onOverflow;
   const queue: Uint8Array[] = [];
   let offset = 0;
+  let queuedBytes = 0;
+
+  const clearQueue = (): void => {
+    queue.length = 0;
+    offset = 0;
+    queuedBytes = 0;
+  };
 
   const flush = (): void => {
     while (queue.length > 0) {
@@ -239,17 +282,18 @@ export function createBufferedSocketWriter(socket: {
       try {
         written = socket.write(slice);
       } catch {
-        queue.length = 0;
-        offset = 0;
+        clearQueue();
         return;
       }
       if (written <= 0) {
         return;
       }
       if (written >= slice.byteLength) {
+        queuedBytes -= slice.byteLength;
         queue.shift();
         offset = 0;
       } else {
+        queuedBytes -= written;
         offset += written;
         return;
       }
@@ -258,7 +302,14 @@ export function createBufferedSocketWriter(socket: {
 
   return {
     write(data: string) {
-      queue.push(encoder.encode(data));
+      const bytes = encoder.encode(data);
+      if (maxQueuedBytes > 0 && queuedBytes + bytes.byteLength > maxQueuedBytes) {
+        clearQueue();
+        onOverflow?.();
+        return;
+      }
+      queue.push(bytes);
+      queuedBytes += bytes.byteLength;
       if (queue.length === 1) {
         flush();
       }

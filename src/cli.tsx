@@ -15,7 +15,7 @@ import {
 import { startMuxDaemon } from "./daemon/mux.ts";
 import { defaultMuxSocketPath } from "./daemon/protocol.ts";
 import { computeReconnectDelayMs, runStatusStream } from "./daemon/statusStream.ts";
-import { type T3Backend } from "./t3/backend.ts";
+import { type T3Backend, type T3SubscriptionHandle } from "./t3/backend.ts";
 import {
   discoverAllEnvironments,
   loadSavedEnvironments,
@@ -128,7 +128,7 @@ const COMMAND_ALIASES: Readonly<Record<string, CliCommand>> = {
   thread: "chat",
 };
 
-function parseArgs(argv: readonly string[]): CliArgs {
+export function parseArgs(argv: readonly string[]): CliArgs {
   const out: Record<string, unknown> = {
     command: "chat" as CliCommand,
     includeSettled: false,
@@ -150,7 +150,20 @@ function parseArgs(argv: readonly string[]): CliArgs {
       };
     }
     const valKey = VALUE_FLAGS[arg];
-    if (valKey && argv[i + 1]) {
+    if (valKey) {
+      const next = argv[i + 1];
+      if (
+        next === undefined ||
+        next in VALUE_FLAGS ||
+        next in BOOL_FLAGS ||
+        next === "--help" ||
+        next === "-h" ||
+        next === "--worktree" ||
+        next === "--local" ||
+        next === "--root"
+      ) {
+        throw new Error(`Flag "${arg}" requires a value.`);
+      }
       out[valKey] = argv[++i];
       continue;
     }
@@ -183,14 +196,19 @@ function parseArgs(argv: readonly string[]): CliArgs {
       out.subarg = positional[2];
     } else if (mapped === "daemon") {
       out.subcommand = positional[1];
+      out.subarg = positional[2];
     } else if (mapped === "send") {
-      if (positional[1]) out.threadId = positional[1];
-      if (positional.length > 2) out.messageText = positional.slice(2).join(" ");
+      if (!out.threadId && positional[1]) {
+        out.threadId = positional[1];
+        if (positional.length > 2) out.messageText = positional.slice(2).join(" ");
+      } else if (out.threadId && positional.length > 1) {
+        out.messageText = positional.slice(1).join(" ");
+      }
     } else if ((mapped === "check" || head === "thread") && !out.threadId && positional[1]) {
       out.threadId = positional[1];
     }
   } else if (head && !head.startsWith("-")) {
-    out.threadId = head;
+    if (!out.threadId) out.threadId = head;
   }
 
   return out as unknown as CliArgs;
@@ -307,7 +325,7 @@ async function runList(client: T3Backend, includeSettled: boolean): Promise<void
               ? "settled"
               : thread.status;
           const statusTone = isBlocked
-            ? "warn"
+            ? "warning"
             : thread.status === "running" || thread.status === "waiting"
               ? "accent"
               : thread.lastError
@@ -360,23 +378,36 @@ async function runCheck(client: T3Backend, explicitThreadId?: ThreadId): Promise
   if (targetId) {
     const state = await new Promise<{ readonly items: number; readonly title: string }>(
       (resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error("Thread stream timed out")), 5000);
-        const sub = client.subscribeThread(targetId, {
+        let settled = false;
+        let sub: T3SubscriptionHandle | null = null;
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          void sub?.close();
+          reject(new Error("Thread stream timed out"));
+        }, 5000);
+        sub = client.subscribeThread(targetId, {
           onState: (s) => {
-            if (!s.projection) return;
+            if (settled || !s.projection) return;
+            settled = true;
             clearTimeout(timer);
-            void sub.close();
+            void sub?.close();
             resolve({
               items: s.projection.visibleTurnItems.length,
               title: s.projection.thread.title,
             });
           },
           onError: (err) => {
+            if (settled) return;
+            settled = true;
             clearTimeout(timer);
-            void sub.close();
+            void sub?.close();
             reject(err);
           },
         });
+        if (settled) {
+          void sub.close();
+        }
       },
     );
     console.log(`Thread OK:   ${targetId} "${state.title}" (${state.items} visible turn items)`);
@@ -527,7 +558,7 @@ async function runEnvCommand(args: CliArgs): Promise<void> {
         <badge key="ec" tone="muted">
           {`${rows.length} configured`}
         </badge>
-        <badge key="es" tone={store.backend === "none" ? "warn" : "ok"}>
+        <badge key="es" tone={store.backend === "none" ? "warning" : "success"}>
           {`secrets: ${store.backend === "none" ? "file (0600)" : store.backend}`}
         </badge>
       </row>
@@ -546,10 +577,11 @@ async function runEnvCommand(args: CliArgs): Promise<void> {
           id: r.url,
           cells: {
             label: r.label,
-            kind: { text: r.kind, dot: r.kind === "local" ? "ok" : "accent" },
+            kind: { text: r.kind, dot: r.kind === "local" ? "success" : "accent" },
             storage: {
               text: r.storage,
-              tone: r.storage === "file" ? "warn" : r.storage === "local-auth" ? "muted" : "ok",
+              tone:
+                r.storage === "file" ? "warning" : r.storage === "local-auth" ? "muted" : "success",
             },
             url: r.url,
             ssh: r.ssh,
@@ -694,6 +726,11 @@ async function main(): Promise<void> {
   if (args.command === "daemon") {
     const sub = (args.subcommand ?? "start").toLowerCase();
     const sock = args.socketPath ?? defaultMuxSocketPath();
+    if (args.subarg) {
+      throw new Error(
+        `Unexpected argument "${args.subarg}" for daemon command. Use: start, status, stop, restart.`,
+      );
+    }
     if (sub === "status") {
       const status = await getMuxDaemonStatus(sock);
       if (!status.running) {
@@ -724,6 +761,11 @@ async function main(): Promise<void> {
       const status = await getMuxDaemonStatus(sock);
       console.log(`Restarted mux daemon (pid=${status.pid ?? "?"}, socket=${sock})`);
       return;
+    }
+    if (sub !== "start") {
+      throw new Error(
+        `Unknown daemon subcommand or flag "${args.subcommand}". Use: start, status, stop, restart.`,
+      );
     }
     const handle = await startMuxDaemon({
       socketPath: args.socketPath,
@@ -785,7 +827,8 @@ async function main(): Promise<void> {
   if (
     (args.command === "workflows" || args.command === "limits" || args.command === "schedules") &&
     !args.env &&
-    !args.url
+    !args.url &&
+    !process.env.T3_URL?.trim()
   ) {
     const allTargets = await discoverAllEnvironments({ baseDir: args.baseDir });
     const connected: { readonly id: string; readonly label: string; readonly client: T3Backend }[] =

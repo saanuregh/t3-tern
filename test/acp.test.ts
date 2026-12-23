@@ -7,6 +7,7 @@ import {
   installTernAcpConfig,
   uninstallTernAcpConfig,
 } from "../src/acp/install.ts";
+import { AcpJsonRpcConnection, JSONRPC_ERRORS } from "../src/acp/jsonrpc.ts";
 import { T3AcpServer } from "../src/acp/server.ts";
 import {
   buildAuthStatus,
@@ -1272,6 +1273,363 @@ describe("T3AcpServer end-to-end JSON-RPC stdio round-trips", () => {
       expect(h.calls).toContainEqual({ op: "archiveThread", args: ["thr_forked_1"] });
     } finally {
       await h.server.close();
+    }
+  });
+
+  test("AcpJsonRpcConnection returns INVALID_REQUEST for id-only messages missing method and result/error", () => {
+    const sent: Record<string, unknown>[] = [];
+    const conn = new AcpJsonRpcConnection(
+      {
+        write(chunk) {
+          for (const line of chunk.split("\n")) {
+            if (line.trim()) sent.push(JSON.parse(line) as Record<string, unknown>);
+          }
+        },
+      },
+      { onRequest: async () => ({}) },
+    );
+    conn.feed(`${JSON.stringify({ jsonrpc: "2.0", id: 77 })}\n`);
+    expect(sent).toEqual([
+      {
+        jsonrpc: "2.0",
+        id: 77,
+        error: { code: JSONRPC_ERRORS.INVALID_REQUEST, message: "Missing method" },
+      },
+    ]);
+    conn.close();
+  });
+
+  test("buildSecretElicitationParams respects required: false and subagent handles promptOmitted", () => {
+    const secParams = buildSecretElicitationParams("sess_1", {
+      id: "sec_fields",
+      type: "secret_request",
+      secretStatus: "pending",
+      label: "Creds",
+      fields: [
+        { name: "apiKey", label: "API Key", required: true },
+        { name: "note", label: "Note", required: false, secret: false },
+        { name: "optField", label: "Optional", optional: true },
+      ],
+    } as never);
+    const schema = secParams.requestedSchema as { required?: string[] };
+    expect(schema.required).toEqual(["apiKey"]);
+
+    const tracker = new Map<string, TurnItemTrackingState>();
+    const updates = translateTurnItemToAcpUpdates(
+      {
+        id: "sub_omitted",
+        type: "subagent",
+        status: "running",
+        promptOmitted: true,
+        prompt: undefined,
+        title: undefined,
+      } as never,
+      tracker,
+    );
+    expect(updates).toHaveLength(1);
+    expect(updates[0]?.title).toBe("Subagent");
+  });
+
+  test("handles initialize version sync, bare /rename, pre-thread fork/delete, idle cancel, and launch close", async () => {
+    const h = createHarness();
+    try {
+      const init = (await h.rpc("initialize", { protocolVersion: 1 })).result as {
+        agentInfo: { version: string };
+      };
+      expect(init.agentInfo.version).toBe("0.2.1");
+
+      const created = (await h.rpc("session/new", { cwd: "/home/dev/t3-tern" })).result as {
+        sessionId: string;
+      };
+
+      // Bare /rename emits warning notice without launching a thread
+      const renameRes = (
+        await h.rpc("session/prompt", {
+          sessionId: created.sessionId,
+          prompt: [{ type: "text", text: "/rename" }],
+        })
+      ).result as { stopReason: string };
+      expect(renameRes.stopReason).toBe("end_turn");
+      expect(h.calls.some((c) => c.op === "launchThread")).toBe(false);
+      expect(
+        h.outbound.some(
+          (m) =>
+            m.method === "session/update" &&
+            ((m.params as Record<string, unknown>).update as Record<string, unknown>)
+              .sessionUpdate === "notice",
+        ),
+      ).toBe(true);
+
+      // Pre-thread session/fork rejects with INVALID_REQUEST without calling forkThread
+      const forkErr = await h.rpc("session/fork", { sessionId: created.sessionId });
+      expect((forkErr.error as { code: number }).code).toBe(JSONRPC_ERRORS.INVALID_REQUEST);
+      expect(h.calls.some((c) => c.op === "forkThread")).toBe(false);
+
+      // Pre-thread session/delete removes session locally without calling archiveThread("t3-new-...")
+      await h.rpc("session/delete", { sessionId: created.sessionId });
+      expect(h.calls.some((c) => c.op === "archiveThread")).toBe(false);
+
+      // session/load seeds terminal subagents so they are not re-spawned, and child user_message doesn't suppress result fallback
+      const loadPromise = h.rpc("session/load", { sessionId: "thr_existing" });
+      await Bun.sleep(5);
+      h.emitProjection("thr_existing", {
+        runs: [{ id: "run_old", status: "completed" } as never],
+        visibleTurnItems: [
+          {
+            position: 0,
+            visibility: "local",
+            sourceThreadId: "thr_existing",
+            sourceItemId: "sub_old",
+            item: {
+              id: "sub_old",
+              type: "subagent",
+              status: "completed",
+              prompt: "old task",
+              childThreadId: "thr_child_old",
+              result: "old done",
+            } as never,
+          },
+        ],
+      });
+      await loadPromise;
+
+      // Subsequent projection update must NOT re-emit subagent_spawned for thr_child_old
+      const beforeSpawnCount = h.outbound.filter(
+        (m) =>
+          m.method === "session/update" &&
+          ((m.params as Record<string, unknown>).update as Record<string, unknown>)
+            .sessionUpdate === "subagent_spawned",
+      ).length;
+      h.emitProjection("thr_existing", {
+        runs: [{ id: "run_old", status: "completed" } as never],
+        visibleTurnItems: [
+          {
+            position: 0,
+            visibility: "local",
+            sourceThreadId: "thr_existing",
+            sourceItemId: "sub_old",
+            item: {
+              id: "sub_old",
+              type: "subagent",
+              status: "completed",
+              prompt: "old task",
+              childThreadId: "thr_child_old",
+              result: "old done",
+            } as never,
+          },
+          {
+            position: 1,
+            visibility: "local",
+            sourceThreadId: "thr_existing",
+            sourceItemId: "sub_new",
+            item: {
+              id: "sub_new",
+              type: "subagent",
+              status: "running",
+              prompt: undefined,
+              promptOmitted: true,
+              title: "Worker",
+              childThreadId: "thr_child_new",
+            } as never,
+          },
+        ],
+      });
+      await Bun.sleep(5);
+      const spawnedIds = h.outbound
+        .filter(
+          (m) =>
+            m.method === "session/update" &&
+            ((m.params as Record<string, unknown>).update as Record<string, unknown>)
+              .sessionUpdate === "subagent_spawned",
+        )
+        .map(
+          (m) =>
+            ((m.params as Record<string, unknown>).update as Record<string, unknown>)
+              .subagentSessionId,
+        );
+      expect(spawnedIds.length).toBe(beforeSpawnCount + 1);
+      expect(spawnedIds).not.toContain("thr_child_old");
+      expect(spawnedIds).toContain("thr_child_new");
+
+      // Emit only a user_message on the child thread (populates itemTracker, emits nothing), then complete with item.result
+      h.emitProjection("thr_child_new", {
+        visibleTurnItems: [
+          {
+            position: 0,
+            visibility: "local",
+            sourceThreadId: "thr_child_new",
+            sourceItemId: "u1",
+            item: { id: "u1", type: "user_message", text: "prompt" } as never,
+          },
+        ],
+      });
+      h.emitProjection("thr_existing", {
+        runs: [{ id: "run_old", status: "completed" } as never],
+        visibleTurnItems: [
+          {
+            position: 1,
+            visibility: "local",
+            sourceThreadId: "thr_existing",
+            sourceItemId: "sub_new",
+            item: {
+              id: "sub_new",
+              type: "subagent",
+              status: "completed",
+              prompt: undefined,
+              promptOmitted: true,
+              title: "Worker",
+              childThreadId: "thr_child_new",
+              result: "Fallback summary result",
+            } as never,
+          },
+        ],
+      });
+      await Bun.sleep(5);
+      expect(
+        h.outbound.some(
+          (m) =>
+            m.method === "session/update" &&
+            (m.params as Record<string, unknown>).sessionId === "thr_child_new" &&
+            ((m.params as Record<string, unknown>).update as Record<string, unknown>)
+              .sessionUpdate === "agent_message_chunk" &&
+            (
+              ((m.params as Record<string, unknown>).update as Record<string, unknown>)
+                .content as Record<string, unknown>
+            ).text === "Fallback summary result",
+        ),
+      ).toBe(true);
+
+      // session/cancel resolves with cancelled even if no new run ever appears after stopThread
+      const cancelNoRun = h.rpc("session/prompt", {
+        sessionId: "thr_existing",
+        prompt: [{ type: "text", text: "Cancel before run starts" }],
+      });
+      await Bun.sleep(10);
+      h.notify("session/cancel", { sessionId: "thr_existing" });
+      const cancelRes = (await cancelNoRun).result as { stopReason: string };
+      expect(cancelRes.stopReason).toBe("cancelled");
+
+      // session/prompt when thread already has an active run tracks that active run and resolves when it completes
+      h.emitProjection("thr_existing", {
+        runs: [
+          { id: "run_old", status: "completed" } as never,
+          { id: "run_active_existing", status: "running" } as never,
+        ],
+      });
+      const steerPrompt = h.rpc("session/prompt", {
+        sessionId: "thr_existing",
+        prompt: [{ type: "text", text: "Steer existing active run" }],
+      });
+      await Bun.sleep(10);
+      h.emitProjection("thr_existing", {
+        runs: [
+          { id: "run_old", status: "completed" } as never,
+          { id: "run_active_existing", status: "completed" } as never,
+        ],
+      });
+      expect(((await steerPrompt).result as { stopReason: string }).stopReason).toBe("end_turn");
+    } finally {
+      await h.server.close();
+    }
+  });
+
+  test("closing a session while launchThread is in flight stops the created thread without leaking a subscription", async () => {
+    const outbound: Record<string, unknown>[] = [];
+    const stoppedIds: string[] = [];
+    let subscribedCount = 0;
+    let resolveLaunch!: (id: ThreadId) => void;
+
+    const backend = {
+      descriptor: {
+        environmentId: "env_local",
+        label: "local",
+        serverVersion: "0.1.17",
+        capabilities: {},
+      },
+      serverConfig: mockServerConfig,
+      endpoint: {
+        httpBaseUrl: "http://127.0.0.1:3774",
+        wsBaseUrl: "ws://127.0.0.1:3774",
+        bearerToken: "tok",
+        source: "flags",
+      },
+      viaMux: true,
+      subscribeShell: ({
+        onSnapshot,
+      }: {
+        onSnapshot: (s: OrchestrationV2ShellSnapshot) => void;
+      }): T3SubscriptionHandle => {
+        queueMicrotask(() => onSnapshot(mockShellSnapshot));
+        return { close: async () => {} };
+      },
+      waitForShellSnapshot: async () => mockShellSnapshot,
+      getServerConfig: async () => mockServerConfig,
+      subscribeThread: (): T3SubscriptionHandle => {
+        subscribedCount += 1;
+        return { close: async () => {} };
+      },
+      launchThread: () =>
+        new Promise<ThreadId>((resolve) => {
+          resolveLaunch = resolve;
+        }),
+      stopThread: async (tid: ThreadId) => {
+        stoppedIds.push(tid);
+        return { sequence: 1 };
+      },
+      close: async () => {},
+    } as unknown as T3Backend;
+
+    const waiters = new Map<string, (msg: Record<string, unknown>) => void>();
+    const server = new T3AcpServer({
+      backend,
+      writer: {
+        write(chunk: string) {
+          for (const line of chunk.split("\n")) {
+            if (!line.trim()) continue;
+            const parsed = JSON.parse(line) as Record<string, unknown>;
+            outbound.push(parsed);
+            if ("id" in parsed && !("method" in parsed)) {
+              const w = waiters.get(String(parsed.id));
+              if (w) {
+                waiters.delete(String(parsed.id));
+                w(parsed);
+              }
+            }
+          }
+        },
+      },
+    });
+
+    let nextId = 1;
+    const rpc = (method: string, params?: unknown) => {
+      const id = nextId++;
+      return new Promise<Record<string, unknown>>((resolve) => {
+        waiters.set(String(id), resolve);
+        server.feed(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+      });
+    };
+
+    try {
+      const created = (await rpc("session/new", { cwd: "/home/dev/t3-tern" })).result as {
+        sessionId: string;
+      };
+      const promptP = rpc("session/prompt", {
+        sessionId: created.sessionId,
+        prompt: [{ type: "text", text: "Start thread" }],
+      });
+      await Bun.sleep(10);
+
+      // Close session while launchThread is still pending
+      await rpc("session/close", { sessionId: created.sessionId });
+      resolveLaunch("thr_orphaned_1" as ThreadId);
+      const res = (await promptP).result as { stopReason: string };
+      await Bun.sleep(10);
+
+      expect(res.stopReason).toBe("cancelled");
+      expect(stoppedIds).toEqual(["thr_orphaned_1"]);
+      expect(subscribedCount).toBe(0);
+    } finally {
+      await server.close();
     }
   });
 });

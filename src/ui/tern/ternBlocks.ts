@@ -14,6 +14,10 @@ export function resolvePathAgainstCwd(filePath: string, cwd?: string | null): st
   return join(cwd, trimmed);
 }
 
+function encodeFileUriPath(filePath: string): string {
+  return encodeURI(filePath).replace(/#/g, "%23").replace(/\?/g, "%3F");
+}
+
 /**
  * Formats a local file path as a `file://` URI suitable for Tern TSP `href` props.
  * Supports optional 1-based `line` (`#L<line>`).
@@ -25,7 +29,7 @@ export function toFileHref(
 ): string | undefined {
   const resolved = resolvePathAgainstCwd(filePath, cwd);
   if (!resolved || !isAbsolute(resolved)) return undefined;
-  const base = `file://${encodeURI(resolved)}`;
+  const base = `file://${encodeFileUriPath(resolved)}`;
   return typeof line === "number" && Number.isFinite(line) && line > 0
     ? `${base}#L${Math.floor(line)}`
     : base;
@@ -202,17 +206,28 @@ export async function runTernPluginAction(actionId: string): Promise<boolean> {
  * branch widget, Review changes overlay, Git block, Files pane, and split shells
  * all track the active thread automatically.
  */
-export function writeOsc7(cwd: string): void {
-  if (!process.stdout.isTTY || cwd.length === 0) return;
-  const host = hostname();
-  process.stdout.write(`\x1b]7;file://${host}${encodeURI(cwd)}\x1b\\`);
+export function formatOsc7(cwd: string, host = hostname()): string | null {
+  if (cwd.length === 0) return null;
+  return `\x1b]7;file://${host}${encodeFileUriPath(cwd)}\x1b\\`;
 }
 
-function sanitizeOscText(text: string, maxLen: number): string {
+export function writeOsc7(cwd: string): void {
+  if (!process.stdout.isTTY || cwd.length === 0) return;
+  const seq = formatOsc7(cwd);
+  if (seq) process.stdout.write(seq);
+}
+
+export function sanitizeOscText(text: string, maxLen: number): string {
   let out = "";
   for (let i = 0; i < text.length; i += 1) {
     const code = text.charCodeAt(i);
-    out += code < 0x20 || code === 0x7f ? " " : text[i]!;
+    if (code === 0x09 || code === 0x0a || code === 0x0d) {
+      out += " ";
+    } else if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
+      continue;
+    } else {
+      out += text[i]!;
+    }
   }
   return out.trim().slice(0, maxLen);
 }
@@ -283,12 +298,7 @@ function spawnDetached(argv: readonly string[]): boolean {
   }
 }
 
-/**
- * Opens a file in the most appropriate native Tern block:
- * - `.db` / `.sqlite` / `.sqlite3` / `.sqbpro` -> SQLite block (`tern db`)
- * - Code, Markdown, `.ipynb` (Notebook), `.canvas` (Canvas), images/SVG/PDF/audio/video -> File/Media block (`tern open`)
- */
-export function openPathInTern(
+export function buildTernOpenPathArgs(
   filePath: string,
   options: {
     readonly cwd?: string | null;
@@ -296,9 +306,9 @@ export function openPathInTern(
     readonly col?: number;
     readonly placement?: TernBlockPlacement;
   } = {},
-): boolean {
+): string[] | null {
   const resolved = resolvePathAgainstCwd(filePath, options.cwd);
-  if (!resolved) return false;
+  if (!resolved) return null;
 
   const placement = options.placement ?? "default";
   const ext = extname(resolved).toLowerCase();
@@ -310,8 +320,8 @@ export function openPathInTern(
     if (placement === "beside") args.push("--split", "right");
     else if (placement === "down") args.push("--split", "down");
     else if (placement === "tab") args.push("--tab");
-    args.push(resolved);
-    return spawnDetached(args);
+    args.push("--", resolved);
+    return args;
   }
 
   const args = [ternBin, "open"];
@@ -327,8 +337,26 @@ export function openPathInTern(
       target += `:${Math.floor(options.col)}`;
     }
   }
-  args.push(target);
-  return spawnDetached(args);
+  args.push("--", target);
+  return args;
+}
+
+/**
+ * Opens a file in the most appropriate native Tern block:
+ * - `.db` / `.sqlite` / `.sqlite3` / `.sqbpro` -> SQLite block (`tern db`)
+ * - Code, Markdown, `.ipynb` (Notebook), `.canvas` (Canvas), images/SVG/PDF/audio/video -> File/Media block (`tern open`)
+ */
+export function openPathInTern(
+  filePath: string,
+  options: {
+    readonly cwd?: string | null;
+    readonly line?: number;
+    readonly col?: number;
+    readonly placement?: TernBlockPlacement;
+  } = {},
+): boolean {
+  const args = buildTernOpenPathArgs(filePath, options);
+  return args ? spawnDetached(args) : false;
 }
 
 function shellQuoteSingle(value: string): string {
@@ -354,13 +382,13 @@ export function buildTernRemoteFileArgs(
 ): string[] | null {
   const host = sshHost.trim();
   const resolved = resolvePathAgainstCwd(filePath, options.cwd);
-  if (!host || !resolved) return null;
+  if (!host || host.startsWith("-") || !resolved) return null;
 
   const lineArg =
     typeof options.line === "number" && Number.isFinite(options.line) && options.line > 0
       ? `+${Math.floor(options.line)} `
       : "";
-  const remoteCmd = `"\${EDITOR:-vi}" ${lineArg}${shellQuoteSingle(resolved)}`;
+  const remoteCmd = `"\${EDITOR:-vi}" ${lineArg}-- ${shellQuoteSingle(resolved)}`;
   const placement = options.placement ?? "beside";
   const block = resolveTernBlockTarget(rawPaneId);
   const ternBin = resolveTernBin();
@@ -411,11 +439,20 @@ export function buildTernBrowserOpenPayload(
   };
 }
 
+export function buildSystemBrowserArgs(
+  url: string,
+  platform: NodeJS.Platform = process.platform,
+): string[] | null {
+  const trimmed = url.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+  if (platform === "darwin") return ["open", trimmed];
+  if (platform === "win32") return ["rundll32", "url.dll,FileProtocolHandler", trimmed];
+  return ["xdg-open", trimmed];
+}
+
 function openUrlInSystemBrowser(url: string): boolean {
-  if (!/^https?:\/\//i.test(url)) return false;
-  if (process.platform === "darwin") return spawnDetached(["open", url]);
-  if (process.platform === "win32") return spawnDetached(["cmd", "/c", "start", "", url]);
-  return spawnDetached(["xdg-open", url]);
+  const args = buildSystemBrowserArgs(url);
+  return args ? spawnDetached(args) : false;
 }
 
 /**
@@ -430,7 +467,7 @@ export function openUrlInTern(
   how: "beside" | "below" | "over" | "pip" = "beside",
 ): boolean {
   const trimmed = url.trim();
-  if (!trimmed) return false;
+  if (!trimmed || !/^https?:\/\//i.test(trimmed)) return false;
   const payload = buildTernBrowserOpenPayload(trimmed, how);
   try {
     const proc = Bun.spawn([resolveTernBin(), "browser", JSON.stringify(payload)], {
@@ -470,7 +507,7 @@ export function buildTernRemoteShellArgs(
   rawPaneId: string | undefined = process.env.TERN_PANE,
 ): string[] | null {
   const host = sshHost.trim();
-  if (!host || !cwd) return null;
+  if (!host || host.startsWith("-") || !cwd) return null;
   const escaped = cwd.replace(/'/g, "'\\''");
   return [
     resolveTernBin(),
@@ -481,7 +518,7 @@ export function buildTernRemoteShellArgs(
     "ssh",
     "-t",
     host,
-    `cd '${escaped}' && exec $SHELL -l`,
+    `cd -- '${escaped}' && exec $SHELL -l`,
   ];
 }
 

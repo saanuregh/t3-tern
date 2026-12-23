@@ -283,16 +283,36 @@ async function pickViaXdgPortal(options: PickLocalFilesOptions): Promise<NativeF
   }
 }
 
-async function pickViaCliTool(cmd: string[], separator = "\n"): Promise<NativeFilePickerResult> {
+export async function pickViaCliTool(
+  cmd: string[],
+  separator = "\n",
+  timeoutMs?: number,
+): Promise<NativeFilePickerResult> {
   try {
     const proc = Bun.spawn(cmd, { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
-    const out = await new Response(proc.stdout).text();
-    if ((await proc.exited) !== 0) return { kind: "cancelled" };
-    const paths = out
-      .split(separator)
-      .map((line) => line.trim())
-      .filter((line) => line.length > 0);
-    return paths.length > 0 ? { kind: "picked", paths } : { kind: "cancelled" };
+    let timedOut = false;
+    const timer =
+      timeoutMs && timeoutMs > 0
+        ? setTimeout(() => {
+            timedOut = true;
+            try {
+              proc.kill();
+            } catch {
+              // ignore if process already exited
+            }
+          }, timeoutMs)
+        : null;
+    try {
+      const [out, exitCode] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+      if (timedOut || exitCode !== 0) return { kind: "cancelled" };
+      const paths = out
+        .split(separator)
+        .map((line) => line.replace(/[\r\n]+/g, ""))
+        .filter((line) => line.length > 0);
+      return paths.length > 0 ? { kind: "picked", paths } : { kind: "cancelled" };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   } catch (err) {
     return { kind: "unavailable", reason: err instanceof Error ? err.message : String(err) };
   }
@@ -317,7 +337,7 @@ export async function pickLocalFiles(
       `end repeat`,
       `return out`,
     ].join("\n");
-    return await pickViaCliTool(["osascript", "-e", script]);
+    return await pickViaCliTool(["osascript", "-e", script], "\n", options.timeoutMs);
   }
 
   if (process.platform === "linux") {
@@ -331,13 +351,13 @@ export async function pickLocalFiles(
       const args = ["zenity", "--file-selection", `--title=${title}`];
       if (multiple) args.push("--multiple", "--separator=\n");
       if (options.startDir) args.push(`--filename=${options.startDir.replace(/\/?$/, "/")}`);
-      return await pickViaCliTool(args);
+      return await pickViaCliTool(args, "\n", options.timeoutMs);
     }
 
     if (Bun.which("kdialog")) {
       const args = ["kdialog", "--getopenfilename", options.startDir ?? process.env.HOME ?? "/"];
       if (multiple) args.push("--multiple", "--separate-output");
-      return await pickViaCliTool(args);
+      return await pickViaCliTool(args, "\n", options.timeoutMs);
     }
 
     return portalResult;

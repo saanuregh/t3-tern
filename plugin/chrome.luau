@@ -200,12 +200,11 @@ function M.register(api: PluginApi, flows: PluginFlows)
 		end
 		if ev.widget == "t3" then
 			if ev.row == "_actions" then
+				if not cx then
+					return true
+				end
 				if ev.act == "new_tab" then
-					if cx then
-						flows.run_quick_new_thread(cx)
-					else
-						api.open_in_tab(cx, { "--pinned" }, nil)
-					end
+					flows.run_quick_new_thread(cx)
 				elseif ev.act == "latest_tab" then
 					api.open_in_tab(cx, { "thread", "latest", "--pinned" }, nil)
 				end
@@ -245,10 +244,7 @@ function M.register(api: PluginApi, flows: PluginFlows)
 			local linked = api.find_threads_for_github_url(url)
 			if #linked > 0 then
 				local lead = linked[1]
-				local title = tostring(lead.title or lead.id)
-				if #title > 32 then
-					title = string.sub(title, 1, 31) .. "…"
-				end
+				local title = api.truncate_utf8(tostring(lead.title or lead.id), 31, "…")
 				local suffix = if #linked > 1 then string.format(" (+%d)", #linked - 1) else ""
 				local tone: string? = nil
 				local icon = "sparkle"

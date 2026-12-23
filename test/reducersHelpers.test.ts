@@ -355,13 +355,174 @@ describe("pure-TS reducers", () => {
     ]);
     expect(st.projection?.visibleTurnItems[1]?.item.deferredWork).toBeUndefined();
   });
+
+  test("mergeDeferredHistoryPage clears deferredWork in turnItems and keeps inherited rows before local rows", () => {
+    const anchorItem = {
+      id: "dw1",
+      threadId: "th_1",
+      runId: "r1",
+      nodeId: "n1",
+      type: "command_execution",
+      ordinal: 2,
+      status: "completed",
+      deferredWork: { cursor: "cur_2", itemCount: 2 },
+    } as unknown as OrchestrationV2TurnItem;
+
+    let st = applyThreadStreamItem(initialThreadStreamState, {
+      kind: "snapshot",
+      snapshotSequence: 20,
+      projection: {
+        thread: { id: "th_1" } as never,
+        updatedAt: "2026-12-23T04:00:00Z",
+        runs: [],
+        attempts: [],
+        nodes: [],
+        subagents: [],
+        providerSessions: [],
+        providerThreads: [],
+        providerTurns: [],
+        runtimeRequests: [],
+        messages: [],
+        plans: [],
+        turnItems: [anchorItem],
+        visibleTurnItems: [
+          {
+            position: 0,
+            visibility: "inherited",
+            sourceThreadId: "th_parent",
+            sourceItemId: "inh_1",
+            item: { id: "inh_1", type: "user_message", ordinal: 50, status: "completed" } as never,
+          },
+          {
+            position: 1,
+            visibility: "local",
+            sourceThreadId: "th_1",
+            sourceItemId: "dw1",
+            item: anchorItem,
+          },
+        ],
+        checkpointScopes: [],
+        checkpoints: [],
+        contextHandoffs: [],
+        contextTransfers: [],
+      },
+    });
+
+    st = mergeDeferredHistoryPage(st, "cur_2", {
+      snapshotSequence: 20,
+      hasMoreHistory: false,
+      nextCursor: null,
+      items: [
+        {
+          position: 0,
+          visibility: "local",
+          sourceThreadId: "th_1",
+          sourceItemId: "dw2",
+          item: {
+            id: "dw2",
+            threadId: "th_1",
+            runId: "r1",
+            nodeId: "n1",
+            type: "file_change",
+            ordinal: 3,
+            status: "completed",
+          } as never,
+        },
+      ],
+    });
+
+    // Inherited row stays ahead of local rows even though its ordinal (50) > local ordinals (2, 3)
+    expect(st.projection?.visibleTurnItems.map((r) => r.sourceItemId)).toEqual([
+      "inh_1",
+      "dw1",
+      "dw2",
+    ]);
+    // Anchor item in turnItems also had deferredWork cleared
+    const anchorInTurnItems = st.projection?.turnItems.find((i) => i.id === "dw1");
+    expect(anchorInTurnItems?.deferredWork).toBeUndefined();
+
+    // Subsequent turn-item.updated does NOT resurrect stale deferredWork
+    st = applyThreadStreamItem(st, {
+      kind: "event",
+      sequence: 21,
+      event: {
+        type: "turn-item.updated",
+        threadId: "th_1",
+        occurredAt: "2026-12-23T04:01:00Z",
+        payload: {
+          id: "dw1",
+          threadId: "th_1",
+          runId: "r1",
+          nodeId: "n1",
+          type: "command_execution",
+          ordinal: 2,
+          status: "completed",
+        },
+      } as never,
+    });
+    const refreshed = st.projection?.visibleTurnItems.find((r) => r.sourceItemId === "dw1");
+    expect(refreshed?.item.deferredWork).toBeUndefined();
+  });
+
+  test("partial timeline retains turn items for compacting runs", () => {
+    const base = makeBaseProjection();
+    const compactingProj: OrchestrationV2ThreadProjection = {
+      ...base,
+      runs: [{ id: "run_compact", ordinal: 2, status: "compacting" }],
+    };
+    let st = applyThreadStreamItem(initialThreadStreamState, {
+      kind: "snapshot",
+      projection: compactingProj,
+      snapshotSequence: 50,
+      hasMoreHistory: true,
+      historyCursor: "cur_c",
+      latestLocalTurnOrdinal: 20,
+      turnItemsOmitLocalVisible: true,
+    });
+    st = applyThreadStreamItem(st, {
+      kind: "event",
+      sequence: 51,
+      event: {
+        type: "turn-item.updated",
+        threadId: "t1",
+        occurredAt: "2026-12-23T05:00:00Z",
+        payload: {
+          id: "cmp_1",
+          threadId: "t1",
+          runId: "run_compact",
+          nodeId: "node_c",
+          ordinal: 5,
+          type: "compaction",
+          status: "running",
+          updatedAt: "2026-12-23T05:00:00Z",
+        },
+      } as never,
+    });
+    expect(st.projection?.visibleTurnItems.some((r) => r.sourceItemId === "cmp_1")).toBe(true);
+  });
 });
 
 describe("pure-TS helpers", () => {
-  test("folds ANSI escapes, carriage returns, backspaces, and bounded tails cleanly", () => {
+  test("folds ANSI escapes, carriage returns, backspaces, split CRLF, and bounded tails cleanly", () => {
     let term = EMPTY_TERMINAL_OUTPUT;
     term = appendTerminalOutput(term, "\x1b[32mBuilding...\x1b[0m\rDone!  \b\b\nLine 2\r\n");
     expect(term.text).toBe("Done!\nLine 2\n");
+
+    // CRLF split across chunks preserves the line instead of erasing it
+    let split = EMPTY_TERMINAL_OUTPUT;
+    split = appendTerminalOutput(split, "First line\r");
+    expect(split.pendingCarriageReturn).toBe(true);
+    split = appendTerminalOutput(split, "\x1b[0m"); // ANSI-only chunk preserves pending CR
+    expect(split.pendingCarriageReturn).toBe(true);
+    split = appendTerminalOutput(split, "\nSecond line");
+    expect(split.pendingCarriageReturn).toBe(false);
+    expect(split.text).toBe("First line\nSecond line");
+
+    // Standalone CR across chunks still overwrites current line
+    let progress = EMPTY_TERMINAL_OUTPUT;
+    progress = appendTerminalOutput(progress, "50%\r");
+    progress = appendTerminalOutput(progress, "100%");
+    expect(progress.text).toBe("100%");
 
     const big = Array.from({ length: 750 }, (_, i) => `row-${i}`).join("\n");
     const bounded = appendTerminalOutput(EMPTY_TERMINAL_OUTPUT, big);

@@ -64,10 +64,10 @@ import {
   type TurnItemTrackingState,
 } from "./translate.ts";
 
-const AGENT_VERSION = "0.2.2";
+const AGENT_VERSION = "0.2.1";
 
 interface ActiveTurnState {
-  readonly priorRunIds: ReadonlySet<string>;
+  readonly priorRunIds: Set<string>;
   observedRunId: string | null;
   cancelled: boolean;
   settled: boolean;
@@ -79,6 +79,7 @@ interface SubagentStreamState {
   readonly childThreadId: ThreadId;
   sub: T3SubscriptionHandle | null;
   readonly itemTracker: Map<string, TurnItemTrackingState>;
+  emittedOutput: boolean;
   settled: boolean;
 }
 
@@ -329,6 +330,10 @@ export class T3AcpServer {
           this.#emitAuthStatus(session.modelSelection);
           if (options?.skipInitialItems) {
             for (const row of proj.visibleTurnItems) {
+              if (row.item.type === "subagent" && row.item.childThreadId) {
+                this.#seedInitialSubagent(session, row.item);
+                continue;
+              }
               translateTurnItemToAcpUpdates(row.item, session.itemTracker, {
                 skipSubagentWithChildThread: true,
               });
@@ -339,6 +344,9 @@ export class T3AcpServer {
           }
           if (options?.replayHistory) {
             for (const row of proj.visibleTurnItems) {
+              if (row.item.type === "subagent" && row.item.childThreadId) {
+                this.#seedInitialSubagent(session, row.item);
+              }
               const updates = translateTurnItemToAcpUpdates(row.item, session.itemTracker, {
                 includeUserMessages: true,
                 skipSubagentWithChildThread: false,
@@ -461,6 +469,50 @@ export class T3AcpServer {
     }
   }
 
+  #attachChildSubagentStream(childState: SubagentStreamState): void {
+    if (childState.settled || childState.sub) return;
+    const childId = childState.childThreadId;
+    childState.sub = this.#backend.subscribeThread(childId, {
+      onState: (streamState) => {
+        const cproj = streamState.projection;
+        if (!cproj || childState.settled) return;
+        for (const crow of cproj.visibleTurnItems) {
+          const updates = translateTurnItemToAcpUpdates(crow.item, childState.itemTracker, {
+            includeUserMessages: false,
+            skipSubagentWithChildThread: false,
+          });
+          for (const u of updates) {
+            childState.emittedOutput = true;
+            this.#sendSessionUpdate(childId, u);
+          }
+        }
+      },
+      onError: () => {
+        // Child thread stream errors should not fail the parent turn
+      },
+    });
+  }
+
+  #seedInitialSubagent(
+    session: AcpSessionState,
+    item: Extract<OrchestrationV2TurnItem, { readonly type: "subagent" }>,
+  ): void {
+    const childId = item.childThreadId;
+    if (!childId || session.subagents.has(childId)) return;
+    const terminal = mapSubagentTerminalState(item.status);
+    const tracked: SubagentStreamState = {
+      childThreadId: childId,
+      sub: null,
+      itemTracker: new Map(),
+      emittedOutput: false,
+      settled: terminal !== null,
+    };
+    session.subagents.set(childId, tracked);
+    if (!tracked.settled) {
+      this.#attachChildSubagentStream(tracked);
+    }
+  }
+
   #syncSubagentItem(
     session: AcpSessionState,
     item: Extract<OrchestrationV2TurnItem, { readonly type: "subagent" }>,
@@ -472,7 +524,7 @@ export class T3AcpServer {
     if (!tracked) {
       const name =
         item.title?.trim() || item.remoteChild?.title?.trim() || item.driver || "Subagent";
-      const task = item.prompt.split("\n")[0]?.slice(0, 140) || name;
+      const task = (item.prompt ?? "").split("\n")[0]?.slice(0, 140) || name;
       this.#sendSessionUpdate(session.sessionId, {
         sessionUpdate: "subagent_spawned",
         subagentSessionId: childId,
@@ -484,31 +536,14 @@ export class T3AcpServer {
         childThreadId: childId,
         sub: null,
         itemTracker: new Map(),
+        emittedOutput: false,
         settled: false,
       };
       session.subagents.set(childId, tracked);
 
-      const childState = tracked;
       const terminalNow = mapSubagentTerminalState(item.status);
       if (!terminalNow) {
-        childState.sub = this.#backend.subscribeThread(childId, {
-          onState: (streamState) => {
-            const cproj = streamState.projection;
-            if (!cproj || childState.settled) return;
-            for (const crow of cproj.visibleTurnItems) {
-              const updates = translateTurnItemToAcpUpdates(crow.item, childState.itemTracker, {
-                includeUserMessages: false,
-                skipSubagentWithChildThread: false,
-              });
-              for (const u of updates) {
-                this.#sendSessionUpdate(childId, u);
-              }
-            }
-          },
-          onError: () => {
-            // Child thread stream errors should not fail the parent turn
-          },
-        });
+        this.#attachChildSubagentStream(tracked);
       }
     }
 
@@ -519,7 +554,8 @@ export class T3AcpServer {
         void tracked.sub.close().catch(() => {});
         tracked.sub = null;
       }
-      if (item.result && tracked.itemTracker.size === 0) {
+      if (item.result && !tracked.emittedOutput) {
+        tracked.emittedOutput = true;
         this.#sendSessionUpdate(childId, {
           sessionUpdate: "agent_message_chunk",
           content: { type: "text", text: item.result },
@@ -879,6 +915,15 @@ export class T3AcpServer {
           throw new JsonRpcError(JSONRPC_ERRORS.INVALID_PARAMS, "sessionId is required");
         }
         const sourceSession = this.#sessions.get(p.sessionId);
+        if (
+          (sourceSession && sourceSession.threadId === null) ||
+          (!sourceSession && p.sessionId.startsWith("t3-new-"))
+        ) {
+          throw new JsonRpcError(
+            JSONRPC_ERRORS.INVALID_REQUEST,
+            "Cannot fork a session before a T3 thread has been created.",
+          );
+        }
         const sourceThreadId = (sourceSession?.threadId ?? p.sessionId) as ThreadId;
         const forkRunId = resolveForkRunId(sourceSession?.latestProjection, p._meta);
         const forked = await this.#backend.forkThread(
@@ -915,12 +960,19 @@ export class T3AcpServer {
           throw new JsonRpcError(JSONRPC_ERRORS.INVALID_PARAMS, "sessionId is required");
         }
         const session = this.#sessions.get(p.sessionId);
-        const tid = (session?.threadId ?? p.sessionId) as ThreadId;
         if (session) {
+          const tid = session.threadId;
           await this.#detachSession(session);
           this.#sessions.delete(p.sessionId);
+          if (tid) {
+            await this.#backend.archiveThread(tid);
+          }
+          return {};
         }
-        await this.#backend.archiveThread(tid);
+        if (p.sessionId.startsWith("t3-new-")) {
+          return {};
+        }
+        await this.#backend.archiveThread(p.sessionId as ThreadId);
         return {};
       }
 
@@ -1103,8 +1155,8 @@ export class T3AcpServer {
       return { stopReason: "end_turn" };
     }
 
-    if (text.startsWith("/rename ")) {
-      const nextTitle = text.slice("/rename ".length).trim();
+    if (text === "/rename" || text.startsWith("/rename ")) {
+      const nextTitle = text.slice("/rename".length).trim();
       if (!session.threadId || nextTitle.length === 0) {
         this.#sendSessionUpdate(session.sessionId, {
           sessionUpdate: "notice",
@@ -1186,7 +1238,7 @@ export class T3AcpServer {
       );
     }
 
-    const priorRunIds = new Set<string>(session.latestProjection?.runs.map((r) => r.id) ?? []);
+    const priorRunIds = new Set<string>();
 
     let resolveTurn!: (result: Record<string, unknown>) => void;
     let rejectTurn!: (err: Error) => void;
@@ -1204,6 +1256,21 @@ export class T3AcpServer {
       reject: rejectTurn,
     };
     session.activeTurn = turn;
+
+    const settleCancelledIfIdle = () => {
+      if (!turn.cancelled || turn.settled) return;
+      const runs = session.latestProjection?.runs ?? [];
+      const trackedRun =
+        (turn.observedRunId ? runs.find((r) => r.id === turn.observedRunId) : undefined) ??
+        runs.filter((r) => !turn.priorRunIds.has(r.id)).at(-1);
+      if (!trackedRun || !isActiveRunStatus(trackedRun.status)) {
+        turn.settled = true;
+        if (session.activeTurn === turn) {
+          session.activeTurn = null;
+        }
+        turn.resolve({ stopReason: "cancelled" });
+      }
+    };
 
     try {
       if (session.threadId === null) {
@@ -1235,29 +1302,58 @@ export class T3AcpServer {
           initialPrompt: text,
           ...(attachments.length > 0 ? { attachments } : {}),
         });
+        session.launching = false;
+
+        if (turn.settled || this.#closed || !this.#sessions.has(session.sessionId)) {
+          void this.#backend.stopThread(createdId).catch(() => {});
+          return await turnPromise;
+        }
+
         session.threadId = createdId;
         session.projectId = project.id;
         session.modelSelection = modelSel;
-        session.launching = false;
 
         if (turn.cancelled) {
-          void this.#backend.stopThread(createdId).catch(() => {});
+          await this.#backend.stopThread(createdId).catch(() => {});
         }
         await this.#attachThreadStream(session, createdId, {
           replayHistory: false,
           skipInitialItems: false,
         });
+        if (this.#closed || !this.#sessions.has(session.sessionId)) {
+          if (session.threadSub) {
+            await session.threadSub.close().catch(() => {});
+            session.threadSub = null;
+          }
+          return await turnPromise;
+        }
         if (session.latestProjection) {
           this.#processProjectionUpdate(session, session.latestProjection);
         }
+        settleCancelledIfIdle();
       } else {
         if (!session.threadSub) {
           await this.#attachThreadStream(session, session.threadId, { skipInitialItems: true });
+        }
+        if (turn.settled || this.#closed || !this.#sessions.has(session.sessionId)) {
+          return await turnPromise;
+        }
+        const existingRuns = session.latestProjection?.runs ?? [];
+        const activeExistingRun = [...existingRuns]
+          .reverse()
+          .find((r) => isActiveRunStatus(r.status));
+        for (const r of existingRuns) {
+          if (activeExistingRun && r.id === activeExistingRun.id) continue;
+          turn.priorRunIds.add(r.id);
+        }
+        if (activeExistingRun) {
+          turn.observedRunId = activeExistingRun.id;
         }
         await this.#backend.sendMessage(session.threadId, text, {
           dispatchMode: "auto",
           ...(attachments.length > 0 ? { attachments } : {}),
         });
+        settleCancelledIfIdle();
       }
     } catch (err) {
       session.launching = false;
@@ -1302,11 +1398,25 @@ export class T3AcpServer {
 
       const session = this.#sessions.get(sid);
       if (session) {
-        if (session.activeTurn) {
-          session.activeTurn.cancelled = true;
+        const turn = session.activeTurn;
+        if (turn) {
+          turn.cancelled = true;
         }
         if (session.threadId) {
           await this.#backend.stopThread(session.threadId).catch(() => {});
+        }
+        if (turn && !turn.settled && !session.launching) {
+          const runs = session.latestProjection?.runs ?? [];
+          const trackedRun =
+            (turn.observedRunId ? runs.find((r) => r.id === turn.observedRunId) : undefined) ??
+            runs.filter((r) => !turn.priorRunIds.has(r.id)).at(-1);
+          if (!trackedRun || !isActiveRunStatus(trackedRun.status)) {
+            turn.settled = true;
+            if (session.activeTurn === turn) {
+              session.activeTurn = null;
+            }
+            turn.resolve({ stopReason: "cancelled" });
+          }
         }
         return;
       }

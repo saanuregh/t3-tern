@@ -4,6 +4,7 @@ import {
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2TurnItem,
   type ProviderApprovalDecision,
+  type ProviderInteractionMode,
   type ProviderUserInputAnswers,
   type RunId,
   type RuntimeRequestId,
@@ -131,6 +132,10 @@ export interface TurnItemRenderCallbacks {
     answers: ProviderUserInputAnswers,
   ) => void;
   readonly onQuestionDismiss?: (requestId: RuntimeRequestId) => void;
+  /** Current thread interaction mode (tracked for cache invalidation of `proposed_plan` closures). */
+  readonly interactionMode?: ProviderInteractionMode;
+  /** Whether the current thread has an active run (tracked for cache invalidation of `proposed_plan` closures). */
+  readonly running?: boolean;
   /** Active primary waiting-card ID so only the first waiting card displays Ctrl+1..9 keycaps. */
   readonly primaryPendingAskId?: string | null;
   /** ID of the very last live streaming item so earlier items never re-flow with `stream={true}`. */
@@ -235,7 +240,7 @@ function mapToolStatus(status: string): Status {
 function mapAgentStatus(status: string): AgentStatus {
   switch (status) {
     case "pending":
-      return "queued";
+      return "pending";
     case "running":
     case "in_progress":
     case "waiting":
@@ -244,10 +249,10 @@ function mapAgentStatus(status: string): AgentStatus {
       return "done";
     case "failed":
     case "error":
-      return "error";
+      return "failed";
     case "cancelled":
     case "interrupted":
-      return "cancelled";
+      return "aborted";
     default:
       return "done";
   }
@@ -747,7 +752,7 @@ export function renderProjectedTurnItem(
             ? rawCmd
             : desc.length > 0
               ? undefined
-              : truncateText(rawCmd.replace(/\s+/g, " "), 72);
+              : compactSingleLineTarget(rawCmd, 72);
       const showCmdInBody = rawCmd.length > 0 && !showCmdInline;
       const liveOut = cb.liveCommandOutputs?.get(row.sourceItemId);
       const rawOutput = liveOut && liveOut.length > 0 ? liveOut : (item.output ?? "");
@@ -955,7 +960,7 @@ export function renderProjectedTurnItem(
           }
           onToggle={(ev) => cb.onToggleCollapse(key, ev.collapsed ?? !collapsed)}
         >
-          {isMediaFilePath(item.fileName) ? (
+          {!cb.isRemote && item.operation !== "delete" && isMediaFilePath(item.fileName) ? (
             <media key="media" path={item.fileName} />
           ) : item.diffStr ? (
             <diff key="diff" path={item.fileName} text={truncateText(item.diffStr, 8000)} />
@@ -1111,7 +1116,7 @@ export function renderProjectedTurnItem(
 
     case "web_search": {
       const rawQuery = item.query ?? item.queries?.join(", ") ?? item.patterns?.join(", ") ?? "";
-      const query = compactSingleLineTarget(rawQuery, 76);
+      const query = compactSingleLineTarget(rawQuery, 72);
       const results = item.results ?? [];
       const count = results.length;
       const collapsed = cb.collapsedOverrides.get(key) ?? true;
@@ -1135,25 +1140,27 @@ export function renderProjectedTurnItem(
         >
           {count > 0 ? (
             <col key="ws_res" role="omp.tool.sources" gap="none">
-              {results.slice(0, 12).map((res, idx) => (
-                <row
-                  key={`wr_${idx}`}
-                  role="omp.tool.source"
-                  gap="xs"
-                  align="center"
-                  href={res.url}
-                  onClick={() => {
-                    if (res.url) cb.onOpenUrl?.(res.url);
-                  }}
-                >
-                  <badge key="n" tone="muted">
-                    {String(idx + 1)}
-                  </badge>
-                  <text key="t" truncate="end" grow={1}>
-                    {compactSingleLineTarget(res.title ?? res.url ?? "Result", 84) ?? "Result"}
-                  </text>
-                </row>
-              ))}
+              {results.slice(0, 12).map((res, idx) => {
+                const safeHref =
+                  res.url && /^https?:\/\//i.test(res.url.trim()) ? res.url.trim() : undefined;
+                return (
+                  <row
+                    key={`wr_${idx}`}
+                    role="omp.tool.source"
+                    gap="xs"
+                    align="center"
+                    href={safeHref}
+                    actions={safeHref ? { click: "open", menu: ["open", "copy"] } : undefined}
+                  >
+                    <badge key="n" tone="muted">
+                      {String(idx + 1)}
+                    </badge>
+                    <text key="t" truncate="end" grow={1}>
+                      {compactSingleLineTarget(res.title ?? res.url ?? "Result", 84) ?? "Result"}
+                    </text>
+                  </row>
+                );
+              })}
             </col>
           ) : null}
         </tool>,

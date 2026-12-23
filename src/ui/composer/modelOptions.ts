@@ -111,17 +111,51 @@ export function mapEffortToGlyphLevel(raw: string | null | undefined): EffortGly
   return "auto";
 }
 
+function normalizeModelOptions(options: unknown): ProviderOptionSelection[] {
+  if (Array.isArray(options)) {
+    return options.filter(
+      (entry): entry is ProviderOptionSelection =>
+        entry !== null &&
+        typeof entry === "object" &&
+        typeof (entry as { id?: unknown }).id === "string" &&
+        (typeof (entry as { value?: unknown }).value === "string" ||
+          typeof (entry as { value?: unknown }).value === "boolean"),
+    );
+  }
+  if (options && typeof options === "object") {
+    const out: ProviderOptionSelection[] = [];
+    for (const [id, value] of Object.entries(options as Record<string, unknown>)) {
+      if (typeof value === "string" || typeof value === "boolean") {
+        out.push({ id, value });
+      }
+    }
+    return out;
+  }
+  return [];
+}
+
+function normalizeModelSelection(modelSelection: ModelSelection): ModelSelection {
+  if (modelSelection.options === undefined) return modelSelection;
+  return {
+    ...modelSelection,
+    options: normalizeModelOptions(modelSelection.options),
+  };
+}
+
 export function resolveEffortControl(
   serverConfig: ServerConfig,
   modelSelection: ModelSelection | null | undefined,
 ): ResolvedEffortControl | null {
   if (!modelSelection) return null;
-  const provider = serverConfig.providers.find((p) => p.instanceId === modelSelection.instanceId);
+  const normalizedSelection = normalizeModelSelection(modelSelection);
+  const provider = serverConfig.providers.find(
+    (p) => p.instanceId === normalizedSelection.instanceId,
+  );
   if (!provider) return null;
 
   const model =
-    provider.models.find((m) => m.slug === modelSelection.model) ??
-    provider.models.find((m) => m.aliases?.includes(modelSelection.model));
+    provider.models.find((m) => m.slug === normalizedSelection.model) ??
+    provider.models.find((m) => m.aliases?.includes(normalizedSelection.model));
   const caps = model?.capabilities;
   const profiles = (
     serverConfig as unknown as {
@@ -141,19 +175,10 @@ export function resolveEffortControl(
   const choices = selectableProviderOptionChoices(descriptor);
   if (choices.length === 0) return null;
 
-  const explicitOptionValue = (() => {
-    const opts = modelSelection.options;
-    if (Array.isArray(opts)) {
-      const hit = opts.find((o) => o.id === descriptor.id);
-      return typeof hit?.value === "string" ? hit.value : null;
-    }
-    if (opts && typeof opts === "object") {
-      const raw = (opts as unknown as Record<string, unknown>)[descriptor.id];
-      return typeof raw === "string" ? raw : null;
-    }
-    return null;
-  })();
-  const rawCurrent = explicitOptionValue ?? getDescriptorStringValue(descriptor, modelSelection);
+  const hit = normalizedSelection.options?.find((o) => o.id === descriptor.id);
+  const explicitOptionValue = typeof hit?.value === "string" ? hit.value : null;
+  const rawCurrent =
+    explicitOptionValue ?? getDescriptorStringValue(descriptor, normalizedSelection);
   const matched =
     choices.find((c) => c.id === rawCurrent) ?? choices.find((c) => c.isDefault) ?? choices[0]!;
 
@@ -171,9 +196,7 @@ export function applyEffortChoice(
   descriptor: SelectProviderOptionDescriptor,
   choiceId: string,
 ): ModelSelection {
-  const existing: readonly ProviderOptionSelection[] = Array.isArray(modelSelection.options)
-    ? modelSelection.options
-    : [];
+  const existing = normalizeModelOptions(modelSelection.options);
   const nextOptions: ProviderOptionSelection[] = [
     ...existing.filter((entry) => entry.id !== descriptor.id),
     { id: descriptor.id, value: choiceId },
@@ -220,10 +243,13 @@ export function resolveFastModeControl(
   modelSelection: ModelSelection | null | undefined,
 ): ResolvedFastModeControl | null {
   if (!modelSelection) return null;
-  const provider = serverConfig.providers.find((p) => p.instanceId === modelSelection.instanceId);
+  const normalizedSelection = normalizeModelSelection(modelSelection);
+  const provider = serverConfig.providers.find(
+    (p) => p.instanceId === normalizedSelection.instanceId,
+  );
   const model =
-    provider?.models.find((m) => m.slug === modelSelection.model) ??
-    provider?.models.find((m) => m.aliases?.includes(modelSelection.model));
+    provider?.models.find((m) => m.slug === normalizedSelection.model) ??
+    provider?.models.find((m) => m.aliases?.includes(normalizedSelection.model));
   const caps = model?.capabilities;
   const profiles = (
     serverConfig as unknown as {
@@ -235,17 +261,8 @@ export function resolveFastModeControl(
     (caps?.optionProfileId && profiles ? profiles[caps.optionProfileId] : undefined) ??
     [];
 
-  const readExplicit = (id: string): string | boolean | undefined => {
-    const opts = modelSelection.options;
-    if (Array.isArray(opts)) {
-      return opts.find((o) => o.id === id)?.value;
-    }
-    if (opts && typeof opts === "object") {
-      const raw = (opts as unknown as Record<string, unknown>)[id];
-      if (typeof raw === "string" || typeof raw === "boolean") return raw;
-    }
-    return undefined;
-  };
+  const readExplicit = (id: string): string | boolean | undefined =>
+    normalizedSelection.options?.find((o) => o.id === id)?.value;
 
   const fastBool = descriptors.find((d) => d.type === "boolean" && d.id === "fastMode");
   if (fastBool && fastBool.type === "boolean") {
@@ -290,9 +307,7 @@ export function applyFastModeToggle(
   modelSelection: ModelSelection,
   control: ResolvedFastModeControl,
 ): ModelSelection {
-  const existing: readonly ProviderOptionSelection[] = Array.isArray(modelSelection.options)
-    ? modelSelection.options
-    : [];
+  const existing = normalizeModelOptions(modelSelection.options);
   const nextValue = control.active ? control.inactiveValue : control.activeValue;
   const nextOptions: ProviderOptionSelection[] = [
     ...existing.filter((entry) => entry.id !== control.descriptorId),
@@ -328,10 +343,13 @@ export function resolveExtraModelOptions(
   modelSelection: ModelSelection | null | undefined,
 ): ResolvedExtraModelOption[] {
   if (!modelSelection) return [];
-  const provider = serverConfig.providers.find((p) => p.instanceId === modelSelection.instanceId);
+  const normalizedSelection = normalizeModelSelection(modelSelection);
+  const provider = serverConfig.providers.find(
+    (p) => p.instanceId === normalizedSelection.instanceId,
+  );
   const model =
-    provider?.models.find((m) => m.slug === modelSelection.model) ??
-    provider?.models.find((m) => m.aliases?.includes(modelSelection.model));
+    provider?.models.find((m) => m.slug === normalizedSelection.model) ??
+    provider?.models.find((m) => m.aliases?.includes(normalizedSelection.model));
   const caps = model?.capabilities;
   const profiles = (
     serverConfig as unknown as {
@@ -344,19 +362,11 @@ export function resolveExtraModelOptions(
     [];
   if (descriptors.length === 0) return [];
 
-  const effortId = resolveEffortControl(serverConfig, modelSelection)?.descriptor.id;
-  const fastId = resolveFastModeControl(serverConfig, modelSelection)?.descriptorId;
+  const effortId = resolveEffortControl(serverConfig, normalizedSelection)?.descriptor.id;
+  const fastId = resolveFastModeControl(serverConfig, normalizedSelection)?.descriptorId;
 
-  const readExplicit = (id: string): unknown => {
-    const opts = modelSelection.options;
-    if (Array.isArray(opts)) {
-      return opts.find((e) => e.id === id)?.value;
-    }
-    if (opts && typeof opts === "object") {
-      return (opts as unknown as Record<string, unknown>)[id];
-    }
-    return undefined;
-  };
+  const readExplicit = (id: string): string | boolean | undefined =>
+    normalizedSelection.options?.find((e) => e.id === id)?.value;
 
   const results: ResolvedExtraModelOption[] = [];
   for (const desc of descriptors) {
@@ -376,7 +386,9 @@ export function resolveExtraModelOptions(
       if (choices.length <= 1) continue;
       const explicit = readExplicit(desc.id);
       const rawCurrent =
-        typeof explicit === "string" ? explicit : getDescriptorStringValue(desc, modelSelection);
+        typeof explicit === "string"
+          ? explicit
+          : getDescriptorStringValue(desc, normalizedSelection);
       const matched =
         choices.find((c) => c.id === rawCurrent) ?? choices.find((c) => c.isDefault) ?? choices[0]!;
       results.push({
@@ -398,9 +410,7 @@ export function applyModelOptionValue(
   optionId: string,
   value: string | boolean,
 ): ModelSelection {
-  const existing: readonly ProviderOptionSelection[] = Array.isArray(modelSelection.options)
-    ? modelSelection.options
-    : [];
+  const existing = normalizeModelOptions(modelSelection.options);
   const nextOptions: ProviderOptionSelection[] = [
     ...existing.filter((entry) => entry.id !== optionId),
     { id: optionId, value },

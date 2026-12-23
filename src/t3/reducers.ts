@@ -523,7 +523,14 @@ function removeVisibleItem(
   return renumberVisibleItems([...rows.slice(0, index), ...rows.slice(index + 1)]);
 }
 
-const UNFINISHED_RUN_STATUSES = new Set(["preparing", "queued", "starting", "running", "waiting"]);
+const UNFINISHED_RUN_STATUSES = new Set([
+  "preparing",
+  "queued",
+  "starting",
+  "running",
+  "waiting",
+  "compacting",
+]);
 
 function oldestLocalTurnOrdinal(
   rows: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
@@ -1191,6 +1198,7 @@ export function mergeDeferredHistoryPage(
   const incomingById = new Map(page.items.map((r) => [r.sourceItemId, r]));
   const kept: OrchestrationV2ProjectedTurnItem[] = [];
   const seenIds = new Set<string>();
+  const updatedTurnItemsById = new Map<TurnItemId, OrchestrationV2TurnItem>();
 
   for (const row of proj.visibleTurnItems) {
     if (row.item.deferredWork?.cursor === cursor) {
@@ -1198,12 +1206,15 @@ export function mergeDeferredHistoryPage(
       if (replacement) {
         kept.push(replacement);
         seenIds.add(replacement.sourceItemId);
+        updatedTurnItemsById.set(replacement.item.id, replacement.item);
         incomingById.delete(row.sourceItemId);
       } else {
         // Clear deferredWork marker on the anchor row if the server returned sibling items instead
         const { deferredWork: _dw, ...restItem } = row.item;
-        kept.push({ ...row, item: restItem as OrchestrationV2TurnItem });
+        const cleared = restItem as OrchestrationV2TurnItem;
+        kept.push({ ...row, item: cleared });
         seenIds.add(row.sourceItemId);
+        updatedTurnItemsById.set(cleared.id, cleared);
       }
       continue;
     }
@@ -1218,14 +1229,30 @@ export function mergeDeferredHistoryPage(
     }
   }
 
-  kept.sort((a, b) => a.item.ordinal - b.item.ordinal || a.position - b.position);
+  kept.sort((a, b) => {
+    const aInherited = a.visibility === "inherited" ? 0 : 1;
+    const bInherited = b.visibility === "inherited" ? 0 : 1;
+    if (aInherited !== bInherited) return aInherited - bInherited;
+    return a.item.ordinal - b.item.ordinal || a.position - b.position;
+  });
+
+  const incomingItemsById = new Map(page.items.map((r) => [r.item.id, r.item]));
+  const existingTurnItems = proj.turnItems.map((item) => {
+    const replaced = updatedTurnItemsById.get(item.id) ?? incomingItemsById.get(item.id);
+    if (replaced) return replaced;
+    if (item.deferredWork?.cursor === cursor) {
+      const { deferredWork: _dw, ...restItem } = item;
+      return restItem as OrchestrationV2TurnItem;
+    }
+    return item;
+  });
   const newItems = page.items.map((r) => r.item);
   return {
     ...state,
     projection: {
       ...proj,
       visibleTurnItems: renumberVisibleItems(kept),
-      turnItems: prependUnique(proj.turnItems, newItems),
+      turnItems: prependUnique(existingTurnItems, newItems),
       subagents: prependUnique(proj.subagents, page.subagents),
       messages: prependUnique(proj.messages, page.messages),
     },

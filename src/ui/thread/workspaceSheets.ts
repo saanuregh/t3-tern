@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { resolveDefaultModelSelection, type T3Backend } from "../../t3/backend.ts";
 import type {
   CheckpointId,
@@ -21,6 +22,7 @@ import { isDraftActive, type ThreadPaneState } from "./state.ts";
 export interface WorkspaceSheetsDeps {
   readonly client: T3Backend;
   readonly state: ThreadPaneState;
+  readonly isRemoteEnv?: boolean;
   readonly getCurrentCwd: () => string | null;
   readonly getCurrentModelSelection: () => ModelSelection | undefined;
   readonly attachLocalFilePaths: (paths: readonly string[]) => Promise<void>;
@@ -70,6 +72,7 @@ export interface WorkspaceSheetsController {
   readonly isAttachPickerLoading: () => boolean;
   refreshAttachFilePicker(): void;
   openFallbackAttachPicker(): void;
+  attachPickedPath(relPath: string): Promise<void>;
   openFilePickerForAttach(): Promise<void>;
 }
 
@@ -77,6 +80,7 @@ export function createWorkspaceSheetsController(
   deps: WorkspaceSheetsDeps,
 ): WorkspaceSheetsController {
   const diffState = createDiffPanelState();
+  let diffSeq = 0;
 
   // Remote file viewer state
   let fileViewPath = "";
@@ -91,6 +95,8 @@ export function createWorkspaceSheetsController(
   let branchLoading = false;
   let branchSwitching = false;
   let branchError: string | null = null;
+  let branchRefsSeq = 0;
+  let branchSwitchSeq = 0;
   let prPreparing = false;
 
   // Attach file picker state
@@ -104,6 +110,14 @@ export function createWorkspaceSheetsController(
     diffSelectedCheckpointId: undefined,
 
     async loadDiffs(tab: DiffSourceTab = diffState.tab) {
+      const seq = ++diffSeq;
+      const originThreadId = deps.state.activeThreadId;
+      const originDraft = isDraftActive(deps.state);
+      const isStillCurrent = () =>
+        seq === diffSeq &&
+        deps.state.activeThreadId === originThreadId &&
+        isDraftActive(deps.state) === originDraft;
+
       diffState.tab = tab;
       diffState.error = null;
       diffState.confirmRevertId = null;
@@ -134,6 +148,7 @@ export function createWorkspaceSheetsController(
               diffState.files = [];
             } else {
               const result = await deps.client.getFullThreadDiff(activeThreadId, maxTurn);
+              if (!isStillCurrent()) return;
               diffState.rawDiff = result.diff;
               diffState.files = splitUnifiedDiff(result.diff);
             }
@@ -145,19 +160,22 @@ export function createWorkspaceSheetsController(
             diffState.files = [];
           } else {
             const sources = await deps.client.getReviewDiffPreview(cwd, tab);
+            if (!isStillCurrent()) return;
             const raw = extractDiffFromPreviewSources(sources, tab);
             diffState.rawDiff = raw;
             diffState.files = splitUnifiedDiff(raw);
           }
         }
+        if (!isStillCurrent()) return;
         if (!diffState.files.some((f) => f.path === diffState.selectedFile)) {
           diffState.selectedFile = diffState.files[0]?.path ?? null;
         }
       } catch (err) {
+        if (!isStillCurrent()) return;
         diffState.error = err instanceof Error ? err.message : String(err);
       } finally {
-        diffState.loading = false;
-        deps.render();
+        if (seq === diffSeq) diffState.loading = false;
+        if (isStillCurrent()) deps.render();
       }
     },
 
@@ -187,16 +205,17 @@ export function createWorkspaceSheetsController(
       fileViewLoading = true;
       deps.setModal("file-view");
       const seq = ++fileViewSeq;
+      const originThreadId = deps.state.activeThreadId;
       void deps.client
         .readProjectFile(cwd, filePath)
         .then((res) => {
-          if (seq !== fileViewSeq) return;
+          if (seq !== fileViewSeq || deps.state.activeThreadId !== originThreadId) return;
           fileViewResult = res;
           fileViewLoading = false;
           deps.render();
         })
         .catch((err) => {
-          if (seq !== fileViewSeq) return;
+          if (seq !== fileViewSeq || deps.state.activeThreadId !== originThreadId) return;
           fileViewError = err instanceof Error ? err.message : String(err);
           fileViewLoading = false;
           deps.render();
@@ -220,12 +239,24 @@ export function createWorkspaceSheetsController(
     refreshBranchRefs(query = ctrl.branchQuery) {
       const cwd = deps.getCurrentCwd();
       if (!cwd || !deps.client.listVcsRefs) return;
+      const seq = ++branchRefsSeq;
+      const originThreadId = deps.state.activeThreadId;
+      const originDraft = isDraftActive(deps.state);
+      const isStillCurrent = () =>
+        seq === branchRefsSeq &&
+        deps.state.activeThreadId === originThreadId &&
+        isDraftActive(deps.state) === originDraft &&
+        deps.getCurrentCwd() === cwd;
       branchLoading = true;
       branchError = null;
       deps.render();
       void deps.client
         .listVcsRefs(cwd, query, 60)
         .then((res) => {
+          if (!isStillCurrent()) {
+            if (seq === branchRefsSeq) branchLoading = false;
+            return;
+          }
           branchRefs = Array.isArray(res?.refs) ? res.refs : [];
           if (!branchRefs.some((r) => r.name === ctrl.branchSelectedRef)) {
             ctrl.branchSelectedRef = branchRefs.find((r) => r.current)?.name ?? branchRefs[0]?.name;
@@ -234,6 +265,10 @@ export function createWorkspaceSheetsController(
           deps.render();
         })
         .catch((err) => {
+          if (!isStillCurrent()) {
+            if (seq === branchRefsSeq) branchLoading = false;
+            return;
+          }
           branchError = err instanceof Error ? err.message : String(err);
           branchLoading = false;
           deps.render();
@@ -262,19 +297,30 @@ export function createWorkspaceSheetsController(
       }
       const cwd = deps.getCurrentCwd();
       if (!cwd || !deps.client.switchVcsRef || branchSwitching) return;
+      const seq = ++branchSwitchSeq;
+      const originThreadId = deps.state.activeThreadId;
+      const isStillCurrent = () =>
+        seq === branchSwitchSeq &&
+        deps.state.activeThreadId === originThreadId &&
+        !isDraftActive(deps.state) &&
+        deps.getCurrentCwd() === cwd;
       branchSwitching = true;
       branchError = null;
       deps.render();
       try {
         const res = await deps.client.switchVcsRef(cwd, refName);
+        if (!isStillCurrent()) return;
         deps.state.resolvedGitBranch = res.refName ?? refName;
         deps.state.resolvedGitBranchCwd = cwd;
-        deps.setModal("none");
+        if (deps.state.activeModal === "branch") {
+          deps.setModal("none");
+        }
       } catch (err) {
+        if (!isStillCurrent()) return;
         branchError = err instanceof Error ? err.message : String(err);
       } finally {
-        branchSwitching = false;
-        deps.render();
+        if (seq === branchSwitchSeq) branchSwitching = false;
+        if (isStillCurrent()) deps.render();
       }
     },
 
@@ -375,13 +421,21 @@ export function createWorkspaceSheetsController(
       ctrl.refreshAttachFilePicker();
     },
 
+    async attachPickedPath(relPath: string) {
+      if (deps.isRemoteEnv) {
+        deps.notify("Attaching remote server paths requires @mention or local clipboard paste");
+        return;
+      }
+      await deps.attachLocalFilePaths([join(deps.getCurrentCwd() ?? process.cwd(), relPath)]);
+    },
+
     async openFilePickerForAttach() {
       if (filePickerOpen) return;
       filePickerOpen = true;
       try {
         const result = await pickLocalFiles({
           title: "Attach files to T3 Code",
-          startDir: deps.getCurrentCwd() ?? undefined,
+          startDir: deps.isRemoteEnv ? undefined : (deps.getCurrentCwd() ?? undefined),
           multiple: true,
         });
         if (result.kind === "picked") {

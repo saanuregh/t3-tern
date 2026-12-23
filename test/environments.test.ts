@@ -1,17 +1,34 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { computeReconnectDelayMs } from "../src/cli.tsx";
 import {
+  DbusReader,
+  DbusWriter,
+  parseDbusUnixSocketPath,
+  tryDecodeDbusMessage,
+} from "../src/t3/dbus.ts";
+import {
+  defaultLocalTokenCachePath,
   invalidateCachedLocalToken,
   readCachedLocalToken,
   writeCachedLocalToken,
 } from "../src/t3/discover.ts";
 import {
+  discoverAllEnvironments,
   findSavedEnvironment,
   loadSavedEnvironments,
+  pairAndSaveRemoteEnvironment,
   removeSavedEnvironment,
   removeSavedEnvironmentAsync,
   resolveEnvironmentEndpoint,
@@ -31,6 +48,7 @@ import {
 } from "../src/t3/inbox.ts";
 import {
   buildDbusSecretCall,
+  createDbusSecretStore,
   decodeGetSecretsResponse,
   NOOP_SECRET_STORE,
   type SecretStore,
@@ -572,5 +590,315 @@ describe("multi-environment registry and unified inbox merging", () => {
         now,
       ),
     ).toBe(100);
+  });
+
+  test("defaultLocalTokenCachePath falls back to private XDG_CACHE_HOME dir and rejects symlinks", () => {
+    const dir = mkdtempSync(join(tmpdir(), "t3-tern-cache-sec-"));
+    const prevRuntime = process.env.XDG_RUNTIME_DIR;
+    const prevCache = process.env.XDG_CACHE_HOME;
+    try {
+      delete process.env.XDG_RUNTIME_DIR;
+      process.env.XDG_CACHE_HOME = dir;
+      const cachePath = defaultLocalTokenCachePath();
+      expect(cachePath).toBe(join(dir, "t3-tern", "local-auth.json"));
+
+      const now = Date.parse("2026-12-23T00:00:00.000Z");
+      writeCachedLocalToken("http://127.0.0.1:3774", "tok_priv", 101, cachePath, now);
+      expect(statSync(dirname(cachePath)).mode & 0o777).toBe(0o700);
+      expect(statSync(cachePath).mode & 0o777).toBe(0o600);
+      expect(readCachedLocalToken("http://127.0.0.1:3774", 101, cachePath, now + 1_000)).toBe(
+        "tok_priv",
+      );
+
+      // Symlink must neither be read nor overwritten
+      const victim = join(dir, "victim.txt");
+      writeFileSync(victim, "ORIGINAL");
+      const linkPath = join(dir, "symlink-auth.json");
+      symlinkSync(victim, linkPath);
+      expect(readCachedLocalToken("http://127.0.0.1:3774", 101, linkPath, now + 1_000)).toBeNull();
+      writeCachedLocalToken("http://127.0.0.1:3774", "tok_evil", 101, linkPath, now);
+      expect(readFileSync(victim, "utf8")).toBe("ORIGINAL");
+    } finally {
+      if (prevRuntime === undefined) delete process.env.XDG_RUNTIME_DIR;
+      else process.env.XDG_RUNTIME_DIR = prevRuntime;
+      if (prevCache === undefined) delete process.env.XDG_CACHE_HOME;
+      else process.env.XDG_CACHE_HOME = prevCache;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("loadSavedEnvironments validates label and rejects leading '-' in sshHost; pairAndSaveRemoteEnvironment rejects leading '-'", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "t3-tern-env-val-"));
+    const cfg = join(dir, "environments.json");
+    try {
+      writeFileSync(
+        cfg,
+        JSON.stringify({
+          version: 1,
+          environments: [
+            {
+              id: "ok-1",
+              label: "good-host",
+              httpBaseUrl: "https://good.ts.net:3774",
+              wsBaseUrl: "wss://good.ts.net:3774",
+              bearerToken: "tok_good",
+              sshHost: "good.ts.net",
+              source: "manual",
+              enabled: true,
+              addedAt: "2026-12-23T00:00:00.000Z",
+            },
+            {
+              id: "bad-label",
+              label: 12345,
+              httpBaseUrl: "https://nolabel.ts.net:3774",
+              wsBaseUrl: "wss://nolabel.ts.net:3774",
+              bearerToken: "tok_nolabel",
+              source: "manual",
+              enabled: true,
+              addedAt: "2026-12-23T00:00:00.000Z",
+            },
+            {
+              id: "bad-ssh",
+              label: "injected-ssh",
+              httpBaseUrl: "https://bad.ts.net:3774",
+              wsBaseUrl: "wss://bad.ts.net:3774",
+              bearerToken: "tok_bad",
+              sshHost: "-oProxyCommand=id",
+              source: "manual",
+              enabled: true,
+              addedAt: "2026-12-23T00:00:00.000Z",
+            },
+          ],
+        }),
+      );
+      const loaded = loadSavedEnvironments(cfg);
+      expect(loaded.map((e) => e.id)).toEqual(["ok-1"]);
+
+      await expect(
+        pairAndSaveRemoteEnvironment({
+          url: "https://example.ts.net:3774",
+          bearerToken: "tok_x",
+          sshHost: "-oProxyCommand=evil",
+          configPath: cfg,
+          secretStore: NOOP_SECRET_STORE,
+        }),
+      ).rejects.toThrow(/Invalid SSH host/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("syncPeerLinkedEnvironments scopes pruning by syncedFromEnvironmentId", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "t3-tern-peer-scope-"));
+    const cfg = join(dir, "environments.json");
+    const store = createMemorySecretStore("keychain");
+    try {
+      await saveEnvironmentWithSecret(
+        {
+          id: "peer-from-a",
+          label: "box-a",
+          httpBaseUrl: "https://a.ts.net:3774",
+          wsBaseUrl: "wss://a.ts.net:3774",
+          enabled: true,
+          source: "peer-link",
+          syncedFromEnvironmentId: "env-host-a",
+          addedAt: "2026-12-23T00:00:00.000Z",
+        },
+        "tok_a",
+        { configPath: cfg, secretStore: store },
+      );
+      await saveEnvironmentWithSecret(
+        {
+          id: "peer-from-b",
+          label: "box-b",
+          httpBaseUrl: "https://b.ts.net:3774",
+          wsBaseUrl: "wss://b.ts.net:3774",
+          enabled: true,
+          source: "peer-link",
+          syncedFromEnvironmentId: "env-host-b",
+          addedAt: "2026-12-23T00:00:00.000Z",
+        },
+        "tok_b",
+        { configPath: cfg, secretStore: store },
+      );
+
+      const backendA = {
+        descriptor: { environmentId: "env-host-a", label: "host-a" },
+        listPeerLinks: async () => [],
+        pairClientWithPeer: async () => ({ type: "unsupported", reason: "unused" }),
+      } as never;
+
+      const res = await syncPeerLinkedEnvironments(backendA, {
+        configPath: cfg,
+        secretStore: store,
+      });
+      expect(res.removed.map((e) => e.id)).toEqual(["peer-from-a"]);
+      expect(loadSavedEnvironments(cfg).map((e) => e.id)).toEqual(["peer-from-b"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("resolveEnvironmentEndpoint(--env local) and discoverAllEnvironments ignore T3_URL hijack", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "t3-tern-local-origin-"));
+    const userdataDir = join(dir, "userdata");
+    mkdirSync(userdataDir, { recursive: true });
+    writeFileSync(
+      join(userdataDir, "server-runtime.json"),
+      JSON.stringify({ origin: "http://127.0.0.1:41234", pid: 777 }),
+    );
+    const cfg = join(dir, "environments.json");
+
+    const prevT3Url = process.env.T3_URL;
+    const prevT3Token = process.env.T3_TOKEN;
+    try {
+      process.env.T3_URL = "https://remote-hijack.ts.net:3774";
+      process.env.T3_TOKEN = "tok_for_test";
+
+      const localTarget = await resolveEnvironmentEndpoint({
+        env: "local",
+        baseDir: dir,
+        configPath: cfg,
+      });
+      expect(localTarget.isLocal).toBe(true);
+      expect(localTarget.endpoint.httpBaseUrl).toBe("http://127.0.0.1:41234");
+
+      const all = await discoverAllEnvironments({ baseDir: dir, configPath: cfg });
+      expect(all).toHaveLength(1);
+      expect(all[0]?.endpoint.httpBaseUrl).toBe("http://127.0.0.1:41234");
+    } finally {
+      if (prevT3Url === undefined) delete process.env.T3_URL;
+      else process.env.T3_URL = prevT3Url;
+      if (prevT3Token === undefined) delete process.env.T3_TOKEN;
+      else process.env.T3_TOKEN = prevT3Token;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("D-Bus decoder validates endianness, max size, signatures, array progress, and socket URL encoding", () => {
+    // Malformed percent-encoding returns null or falls through to valid address
+    expect(parseDbusUnixSocketPath("unix:path=%ZZ")).toBeNull();
+    expect(parseDbusUnixSocketPath("unix:path=%ZZ;unix:path=/run/user/1000/bus")).toBe(
+      "/run/user/1000/bus",
+    );
+
+    // Invalid endianness throws
+    const badEndian = new Uint8Array(16);
+    badEndian[0] = 0x58; // 'X'
+    expect(() => tryDecodeDbusMessage(badEndian)).toThrow(/endianness/i);
+
+    // Oversized message throws
+    const oversized = new Uint8Array(16);
+    oversized[0] = 0x6c;
+    const view = new DataView(oversized.buffer);
+    view.setUint32(4, 200 * 1024 * 1024, true); // bodyLen = 200 MiB
+    expect(() => tryDecodeDbusMessage(oversized)).toThrow(/max size/i);
+
+    // Large fieldsLen (that would overflow signed 32-bit `& ~7`) is rejected cleanly by max size
+    const hugeFields = new Uint8Array(16);
+    hugeFields[0] = 0x6c;
+    new DataView(hugeFields.buffer).setUint32(12, 0x8000_0000, true);
+    expect(() => tryDecodeDbusMessage(hugeFields)).toThrow(/max size/i);
+
+    // Unknown signature character throws
+    const r1 = new DbusReader(new Uint8Array(16), true, 0);
+    expect(() => r1.readValue("z")).toThrow(/Unknown D-Bus signature/);
+
+    // Non-advancing array loop (e.g. array of empty structs `a()`) throws instead of hanging
+    const w = new DbusWriter();
+    w.writeUint32(8); // byteLen = 8
+    w.align(8);
+    w.writeRaw(new Uint8Array(8));
+    const r2 = new DbusReader(w.toUint8Array(), true, 0);
+    expect(() => r2.readValue("a()")).toThrow(/Non-advancing/);
+  });
+
+  test("createDbusSecretStore fails loudly when CreateItem or Item.Delete requires a prompt", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "t3-tern-dbus-mock-"));
+    const sockPath = join(dir, "bus");
+
+    const buildMethodReturn = (replySerial: number, body: Uint8Array): Uint8Array => {
+      const msg = new DbusWriter();
+      msg.writeByte(0x6c); // 'l'
+      msg.writeByte(2); // METHOD_RETURN
+      msg.writeByte(0);
+      msg.writeByte(1);
+      msg.writeUint32(body.byteLength);
+      msg.writeUint32(replySerial + 100);
+      msg.writeArray(8, (fields) => {
+        fields.writeStruct((s) => {
+          s.writeByte(5); // REPLY_SERIAL
+          s.writeVariant("u", (vw) => vw.writeUint32(replySerial));
+        });
+      });
+      msg.align(8);
+      msg.writeRaw(body);
+      return msg.toUint8Array();
+    };
+
+    const connStates = new WeakMap<object, { sentOk: boolean; authed: boolean; buf: Uint8Array }>();
+    const server = Bun.listen({
+      unix: sockPath,
+      socket: {
+        data(socket, raw) {
+          let state = connStates.get(socket);
+          if (!state) {
+            state = { sentOk: false, authed: false, buf: new Uint8Array(0) };
+            connStates.set(socket, state);
+          }
+          const merged = new Uint8Array(state.buf.byteLength + raw.byteLength);
+          merged.set(state.buf, 0);
+          merged.set(new Uint8Array(raw), state.buf.byteLength);
+          state.buf = merged;
+
+          if (!state.sentOk) {
+            const nl = state.buf.indexOf(0x0a);
+            if (nl < 0) return;
+            state.buf = state.buf.slice(nl + 1);
+            state.sentOk = true;
+            socket.write("OK 12345678\r\n");
+          }
+          if (!state.authed) {
+            const nl = state.buf.indexOf(0x0a);
+            if (nl < 0) return;
+            state.buf = state.buf.slice(nl + 1);
+            state.authed = true;
+          }
+
+          while (state.buf.byteLength >= 16) {
+            const msg = tryDecodeDbusMessage(state.buf);
+            if (!msg) break;
+            state.buf = state.buf.slice(msg.bytesConsumed);
+
+            const body = new DbusWriter();
+            if (msg.member === "Hello") {
+              body.writeString(":1.42");
+            } else if (msg.member === "OpenSession") {
+              body.writeVariant("s", (w) => w.writeString(""));
+              body.writeObjectPath("/org/freedesktop/secrets/session/s1");
+            } else if (msg.member === "CreateItem") {
+              // Locked keyring: item="/", prompt="/org/freedesktop/secrets/prompt/p1"
+              body.writeObjectPath("/");
+              body.writeObjectPath("/org/freedesktop/secrets/prompt/p1");
+            } else if (msg.member === "SearchItems") {
+              body.writeArray(4, (a) => a.writeObjectPath("/org/freedesktop/secrets/item/1"));
+              body.writeArray(4, () => {});
+            } else if (msg.member === "Delete") {
+              body.writeObjectPath("/org/freedesktop/secrets/prompt/p2");
+            }
+            socket.write(buildMethodReturn(msg.serial, body.toUint8Array()));
+          }
+        },
+      },
+    });
+
+    try {
+      const store = createDbusSecretStore(sockPath);
+      await expect(store.set("t3-tern", "env:1", "secret-val")).rejects.toThrow(/CreateItem/);
+      await expect(store.delete("t3-tern", "env:1")).rejects.toThrow(/Item\.Delete/);
+    } finally {
+      server.stop(true);
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -18,11 +18,12 @@ import type {
 
 import { isFileReadRow, renderReadGroup, type ProjectedFileReadRow } from "./readGroup.tsx";
 import {
+  isRuntimeRequestTurnItemPending,
   renderProjectedTurnItem,
   type PlanDocComment,
   type TurnItemRenderCallbacks,
 } from "./renderTurnItem.tsx";
-import { renderTurnUsageFooter } from "./turnFooter.tsx";
+import { computeTurnUsageFooterMetrics, renderTurnUsageFooter } from "./turnFooter.tsx";
 
 export interface TurnFooterContext {
   readonly runs: readonly OrchestrationV2Run[];
@@ -110,39 +111,50 @@ export class TurnItemRenderCache {
       lastLiveItemId,
       previousRunIdByRun,
     };
-    const envSig = `${callbacks.authorLabel}\0${callbacks.cwd ?? ""}\0${callbacks.isRemote ? "1" : "0"}\0${callbacks.deferPendingRequestsToDock ? "1" : "0"}`;
+    const envSig = `${callbacks.authorLabel}\0${callbacks.cwd ?? ""}\0${callbacks.isRemote ? "1" : "0"}\0${callbacks.deferPendingRequestsToDock ? "1" : "0"}\0${callbacks.skin ?? "omp"}\0${callbacks.supportsWebNode === false ? "0" : "1"}\0${callbacks.supportsDocNode ? "1" : "0"}\0${callbacks.supportsJsonNode === false ? "0" : "1"}`;
+    const isRunning = callbacks.running ?? (callbacks.activeRunIds?.size ?? 0) > 0;
     const seenIds = new Set<string>();
     const out: JSX.Element[] = [];
 
-    const buildTurnFooter = (
+    const buildTurnFooterWithSig = (
       rowIndex: number,
       runId: RunId | null | undefined,
-    ): JSX.Element | null => {
+    ): { readonly node: JSX.Element; readonly sig: string } | null => {
       if (!turnFooterContext || !runId) return null;
       if (lastIndexByRun.get(runId) !== rowIndex) return null;
       const run = runsById.get(runId);
       if (!run || isActiveRunStatus(run.status)) return null;
-      return renderTurnUsageFooter({
+      const footerInput = {
         run,
         attempts: turnFooterContext.attempts,
         providerTurns: turnFooterContext.providerTurns,
         replyText: lastAssistantTextByRun.get(runId),
         onCopyReply: callbacks.onCopyText,
-      });
+      };
+      const metrics = computeTurnUsageFooterMetrics(footerInput);
+      if (!metrics) return null;
+      const node = renderTurnUsageFooter(footerInput);
+      if (node === null) return null;
+      return { node, sig: metrics.signature };
     };
 
     const maybePushTurnFooter = (rowIndex: number, runId: RunId | null | undefined) => {
-      const footer = buildTurnFooter(rowIndex, runId);
-      if (footer !== null) out.push(footer);
+      const footer = buildTurnFooterWithSig(rowIndex, runId);
+      if (footer !== null) out.push(footer.node);
     };
 
     for (let i = 0; i < rows.length;) {
       const row = rows[i]!;
 
-      // Collapse runs of 2+ consecutive file_read items into one compact `omp.tool.read` group card
+      // Collapse runs of 2+ consecutive file_read items within the same run into one `omp.tool.read` group card
       if (isFileReadRow(row)) {
+        const groupRunId = row.item.runId;
         let end = i + 1;
-        while (end < rows.length && isFileReadRow(rows[end]!)) {
+        while (
+          end < rows.length &&
+          isFileReadRow(rows[end]!) &&
+          rows[end]!.item.runId === groupRunId
+        ) {
           end += 1;
         }
         if (end - i >= 2) {
@@ -162,7 +174,7 @@ export class TurnItemRenderCache {
       const collapsedKey = `ti_${id}`;
       const collapsed = callbacks.collapsedOverrides.get(collapsedKey);
       const liveOutput =
-        item.type === "command_execution" ? callbacks.liveCommandOutputs?.get(item.id) : undefined;
+        item.type === "command_execution" ? callbacks.liveCommandOutputs?.get(id) : undefined;
       const isPendingReq =
         (item.type === "approval_request" || item.type === "user_input_request") &&
         Boolean(callbacks.pendingRuntimeRequestIds?.has(item.requestId));
@@ -180,19 +192,59 @@ export class TurnItemRenderCache {
           ? "e"
           : "";
       const isLastLive = id === lastLiveItemId ? "L" : "";
-      const inlineFooter =
-        item.type === "assistant_message" ? buildTurnFooter(i, item.runId) : null;
-      const footerSig = inlineFooter ? `F:${item.runId ?? ""}` : "";
+      const inlineFooterEntry =
+        item.type === "assistant_message" ? buildTurnFooterWithSig(i, item.runId) : null;
+      const inlineFooter = inlineFooterEntry?.node ?? null;
+      const footerSig = inlineFooterEntry?.sig ?? "";
       const prevRunSig =
         item.type === "user_message" && item.runId
           ? (previousRunIdByRun.get(item.runId) ?? "")
           : "";
-      const rowContextSig =
-        item.type === "user_message"
-          ? `${item.runId && compactionRunIds.has(item.runId) ? "c" : ""}${item.runId && callbacks.activeRunIds?.has(item.runId) ? "a" : ""}${prevRunSig}${deferredExpanding}`
-          : item.type === "run_interrupt_request"
-            ? `${item.runId && interruptResultRunIds.has(item.runId) ? "r" : ""}${deferredExpanding}`
-            : `${isLastLive}${footerSig}${deferredExpanding}`;
+      let rowContextSig: string;
+      if (item.type === "user_message") {
+        rowContextSig = `${item.runId && compactionRunIds.has(item.runId) ? "c" : ""}${item.runId && callbacks.activeRunIds?.has(item.runId) ? "a" : ""}${prevRunSig}${deferredExpanding}`;
+      } else if (item.type === "run_interrupt_request") {
+        rowContextSig = `${item.runId && interruptResultRunIds.has(item.runId) ? "r" : ""}${deferredExpanding}`;
+      } else if (item.type === "proposed_plan") {
+        const isPrimaryPlan = callbacks.primaryPendingAskId === `plan:${id}` ? "P" : "";
+        rowContextSig = `${isPrimaryPlan}|m:${callbacks.interactionMode ?? ""}|r:${isRunning ? "1" : "0"}|${deferredExpanding}`;
+      } else if (item.type === "user_input_request") {
+        const currentStep =
+          item.questions.length > 0
+            ? Math.max(
+                0,
+                Math.min(
+                  item.questions.length - 1,
+                  callbacks.questionSteps?.get(item.requestId) ?? 0,
+                ),
+              )
+            : 0;
+        const activeQuestionId = item.questions[currentStep]?.id;
+        const qPanelCollapsed =
+          activeQuestionId !== undefined
+            ? callbacks.collapsedOverrides.get(`q_panel:${item.requestId}:${activeQuestionId}`)
+            : undefined;
+        const isPrimaryQ =
+          typeof callbacks.primaryPendingAskId === "string" &&
+          callbacks.primaryPendingAskId.startsWith(`${item.requestId}:`);
+        const isPendingQ = isRuntimeRequestTurnItemPending(
+          item,
+          callbacks.pendingRuntimeRequestIds,
+        );
+        const qComposerDraft =
+          isPrimaryQ && isPendingQ && !callbacks.deferPendingRequestsToDock
+            ? (callbacks.composerDraftText ?? "")
+            : "";
+        rowContextSig = `s:${currentStep}|c:${qPanelCollapsed === undefined ? "" : qPanelCollapsed ? "1" : "0"}|p:${isPrimaryQ ? "1" : "0"}|d:${qComposerDraft}|${deferredExpanding}`;
+      } else if (item.type === "approval_request") {
+        const isPrimaryApproval = callbacks.primaryPendingAskId === item.requestId ? "P" : "";
+        rowContextSig = `${isPrimaryApproval}|${deferredExpanding}`;
+      } else if (item.type === "secret_request") {
+        const isPrimarySecret = callbacks.primaryPendingAskId === item.id ? "P" : "";
+        rowContextSig = `${isPrimarySecret}|${deferredExpanding}`;
+      } else {
+        rowContextSig = `${isLastLive}${footerSig}${deferredExpanding}`;
+      }
 
       const prev = this.#entries.get(id);
       if (

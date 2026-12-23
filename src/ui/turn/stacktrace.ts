@@ -81,6 +81,7 @@ export function parseStacktrace(rawText: string): ParsedStacktrace | null {
   let errorType: string | undefined;
   let errorMessage = "";
   let firstFrameLineIdx = -1;
+  let sawPythonFrame = false;
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]!;
@@ -155,6 +156,7 @@ export function parseStacktrace(rawText: string): ParsedStacktrace | null {
     // 4. Python traceback frame
     match = PY_FRAME_RE.exec(line);
     if (match) {
+      sawPythonFrame = true;
       const file = cleanFilePath(match[1]!);
       const lineNum = Number(match[2]);
       const fn = match[3]?.trim();
@@ -220,9 +222,8 @@ export function parseStacktrace(rawText: string): ParsedStacktrace | null {
   if (frames.length === 0) return null;
 
   // Python puts innermost frame last; Tern `<stacktrace>` expects innermost first.
-  const isPython = frames.every(
-    (f) => f.file?.endsWith(".py") || f.file === "<stdin>" || f.file === "<module>",
-  );
+  const isPython =
+    sawPythonFrame && frames.every((f) => f.file?.endsWith(".py") || f.file?.startsWith("<"));
   const orderedFrames = isPython ? [...frames].reverse() : frames;
 
   if (!errorMessage && firstFrameLineIdx > 0) {

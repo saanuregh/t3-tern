@@ -250,10 +250,13 @@ export function renderUnifiedModelOverlay(input: {
           disabled: "Current model has no configurable effort",
         };
 
+  const showAutoMode =
+    input.supportedRuntimeModes?.includes("auto") === true || input.runtimeMode === "auto";
   const permChoices: { readonly id: RuntimeMode; readonly label: string }[] = (
     [
       { id: "approval-required", label: "Ask" },
-      { id: "auto-accept-edits", label: "Auto" },
+      { id: "auto-accept-edits", label: showAutoMode ? "Auto edits" : "Auto" },
+      ...(showAutoMode ? ([{ id: "auto", label: "Auto" }] as const) : []),
       { id: "full-access", label: "Full" },
     ] as const
   ).filter(
@@ -588,6 +591,7 @@ export function renderProjectPicker(input: {
   readonly selectedId: ProjectId | undefined;
   readonly onSelect: (id: ProjectId) => void;
   readonly onPick: (id: ProjectId) => void;
+  readonly onChangeQuery?: (next: string) => void;
   readonly onClear: () => void;
   readonly onClose: () => void;
 }): JSX.Element {
@@ -623,6 +627,12 @@ export function renderProjectPicker(input: {
           placeholder="Filter projects…"
           text={input.query}
           cursor={input.query.length}
+          onEdit={(ev: EditEvent) => {
+            if (!input.onChangeQuery) return;
+            const d = createDraft(input.query);
+            applyNativeEdit(d, ev);
+            input.onChangeQuery(d.text);
+          }}
           onAction={{ clear: () => input.onClear() }}
         />
         <scroll key="pp_sc" grow={1}>
@@ -741,19 +751,42 @@ export function renderActionPalette(input: {
   );
 }
 
+const secretFieldCursors = new Map<string, { readonly text: string; readonly cursor: number }>();
+
 export function renderSecretSheet(input: {
   readonly label: string;
   readonly reason?: string;
   readonly fields: readonly SecretFieldDescriptor[];
   readonly focusedFieldIdx: number;
   readonly values: Readonly<Record<string, string>>;
+  readonly cursors?: Readonly<Record<string, number>>;
   readonly canSubmit: boolean;
   readonly onFocusField: (idx: number) => void;
   readonly onChangeField?: (fieldKey: string, next: string) => void;
+  readonly onChangeCursor?: (fieldKey: string, cursor: number) => void;
   readonly onSubmit: () => void;
   readonly onDecline: () => void;
   readonly onClose: () => void;
 }): JSX.Element {
+  const clearCachedCursors = () => {
+    for (const field of input.fields) {
+      secretFieldCursors.delete(`${input.label}\0${field.key}`);
+    }
+  };
+  const handleSubmit = () => {
+    if (!input.canSubmit) return;
+    clearCachedCursors();
+    input.onSubmit();
+  };
+  const handleDecline = () => {
+    clearCachedCursors();
+    input.onDecline();
+  };
+  const handleClose = () => {
+    clearCachedCursors();
+    input.onClose();
+  };
+
   return withTspProps(
     <overlay
       key="secret_sheet"
@@ -763,17 +796,11 @@ export function renderSecretSheet(input: {
       head={`Enter secret · ${input.label}`}
       meta="Tab next field · Enter save · Esc cancel"
       end={
-        <button
-          key="close_sec"
-          size="sm"
-          variant="quiet"
-          keys={["esc"]}
-          onClick={() => input.onClose()}
-        >
+        <button key="close_sec" size="sm" variant="quiet" keys={["esc"]} onClick={handleClose}>
           Cancel
         </button>
       }
-      onAction={{ close: () => input.onClose() }}
+      onAction={{ close: handleClose }}
     >
       <col key="sec_col" gap="sm">
         {input.reason ? <text key="sec_reason">{input.reason}</text> : null}
@@ -784,6 +811,15 @@ export function renderSecretSheet(input: {
         {input.fields.map((field, idx) => {
           const val = input.values[field.key] ?? "";
           const isFocused = idx === input.focusedFieldIdx;
+          const cursorKey = `${input.label}\0${field.key}`;
+          const explicitCursor = input.cursors?.[field.key];
+          const cached = secretFieldCursors.get(cursorKey);
+          const cursor =
+            typeof explicitCursor === "number" && Number.isFinite(explicitCursor)
+              ? Math.max(0, Math.min(val.length, explicitCursor))
+              : cached && cached.text === val
+                ? Math.max(0, Math.min(val.length, cached.cursor))
+                : val.length;
           return (
             <col key={`sf_${field.key}`} gap="xs">
               <text key="lbl" tone={isFocused ? "accent" : "muted"}>
@@ -795,15 +831,19 @@ export function renderSecretSheet(input: {
                 mono
                 placeholder="Type or paste secret…"
                 text={val}
-                cursor={val.length}
+                cursor={cursor}
                 onFocus={() => input.onFocusField(idx)}
                 onEdit={(ev: EditEvent) => {
                   const d = createDraft(val);
+                  d.cursor = cursor;
                   applyNativeEdit(d, ev);
+                  secretFieldCursors.set(cursorKey, { text: d.text, cursor: d.cursor });
+                  input.onChangeCursor?.(field.key, d.cursor);
                   input.onChangeField?.(field.key, d.text);
                 }}
+                onSend={handleSubmit}
                 onAction={{
-                  submit: () => input.onSubmit(),
+                  submit: handleSubmit,
                 }}
               />
             </col>
@@ -816,11 +856,11 @@ export function renderSecretSheet(input: {
             variant="primary"
             keys={["enter"]}
             disabled={!input.canSubmit ? "Enter required secret value" : undefined}
-            onClick={() => input.onSubmit()}
+            onClick={handleSubmit}
           >
             Save secret
           </button>
-          <button key="sec_decline" size="sm" variant="danger" onClick={() => input.onDecline()}>
+          <button key="sec_decline" size="sm" variant="danger" onClick={handleDecline}>
             Decline request
           </button>
         </buttons>

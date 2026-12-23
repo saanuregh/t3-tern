@@ -102,12 +102,12 @@ function readDraftThreadIdsCached(filePath = defaultDraftStorePath()): readonly 
 
 interface EnvLiveEntry {
   readonly key: string;
-  readonly target: ResolvedEnvironmentTarget;
+  target: ResolvedEnvironmentTarget;
   id: string;
   label: string;
-  readonly url: string;
+  url: string;
   readonly isLocal: boolean;
-  readonly sshHost?: string;
+  sshHost?: string;
   backend: T3Backend | null;
   snapshot: InboxSnapshot | null;
   error?: string;
@@ -115,6 +115,7 @@ interface EnvLiveEntry {
   reconnectAttempt: number;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
   connecting: boolean;
+  reconnectRequested: boolean;
   disposed: boolean;
 }
 
@@ -681,12 +682,50 @@ export async function runStatusStream(options: StatusStreamOptions): Promise<voi
       scheduleReconnect(entry);
     } finally {
       entry.connecting = false;
+      if (entry.reconnectRequested && !closing && !entry.disposed) {
+        entry.reconnectRequested = false;
+        void connectEntry(entry);
+      }
     }
   };
 
   const attachEnvironment = async (target: ResolvedEnvironmentTarget): Promise<void> => {
     const key = target.endpoint.httpBaseUrl;
-    if (envEntries.has(key)) return;
+    const existing = envEntries.get(key);
+    if (existing) {
+      const targetChanged =
+        existing.target.endpoint.httpBaseUrl !== target.endpoint.httpBaseUrl ||
+        existing.target.endpoint.wsBaseUrl !== target.endpoint.wsBaseUrl ||
+        existing.target.endpoint.bearerToken !== target.endpoint.bearerToken ||
+        existing.target.label !== target.label ||
+        existing.target.sshHost !== target.sshHost;
+      if (!targetChanged) return;
+      existing.target = target;
+      existing.url = target.endpoint.httpBaseUrl;
+      existing.label = target.label;
+      existing.sshHost = target.sshHost;
+      existing.reconnectAttempt = 0;
+      clearReconnectTimer(existing);
+      if (existing.connecting) {
+        existing.reconnectRequested = true;
+        return;
+      }
+      if (existing.cleanup) {
+        const prevCleanup = existing.cleanup;
+        existing.cleanup = undefined;
+        existing.backend = null;
+        await prevCleanup().catch(() => {});
+      }
+      await connectEntry(existing);
+      return;
+    }
+
+    const staleSameId = !target.isLocal
+      ? [...envEntries.values()].find((e) => !e.isLocal && e.id === target.id && e.key !== key)
+      : undefined;
+    if (staleSameId) {
+      await detachEnvironmentByUrl(staleSameId.key);
+    }
 
     const entry: EnvLiveEntry = {
       key,
@@ -701,6 +740,7 @@ export async function runStatusStream(options: StatusStreamOptions): Promise<voi
       reconnectAttempt: 0,
       reconnectTimer: null,
       connecting: false,
+      reconnectRequested: false,
       disposed: false,
     };
     envEntries.set(key, entry);
@@ -902,9 +942,7 @@ export async function runStatusStream(options: StatusStreamOptions): Promise<voi
             }
           }
           for (const target of desired) {
-            if (!envEntries.has(target.endpoint.httpBaseUrl)) {
-              void attachEnvironment(target);
-            }
+            void attachEnvironment(target);
           }
         }
         const offline = [...envEntries.values()].filter((e) => e.backend === null);

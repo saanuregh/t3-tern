@@ -20,12 +20,14 @@ export interface TurnFooterInput {
   readonly onCopyReply?: (text: string) => void;
 }
 
-function formatDurationShort(ms: number): string {
+export function formatDurationShort(ms: number): string {
   if (ms < 1000) return `${Math.max(1, Math.round(ms))}ms`;
   const secs = ms / 1000;
-  if (secs < 60) return `${secs.toFixed(secs < 10 ? 1 : 0)}s`;
-  const mins = Math.floor(secs / 60);
-  const rem = Math.round(secs % 60);
+  if (secs < 9.95) return `${secs.toFixed(1)}s`;
+  const totalSec = Math.round(secs);
+  if (totalSec < 60) return `${totalSec}s`;
+  const mins = Math.floor(totalSec / 60);
+  const rem = totalSec % 60;
   return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
 }
 
@@ -46,7 +48,22 @@ function formatClockTime(epochMs: number): string {
   }
 }
 
-export function renderTurnUsageFooter(input: TurnFooterInput): JSX.Element | null {
+export interface TurnUsageFooterMetrics {
+  readonly tookMs: number | null;
+  readonly endMs: number | null;
+  readonly totalTokens: number;
+  readonly inputTokens: number;
+  readonly cachedTokens: number;
+  readonly outputTokens: number;
+  readonly reasoningTokens: number;
+  readonly hasUsage: boolean;
+  readonly hasCopy: boolean;
+  readonly signature: string;
+}
+
+export function computeTurnUsageFooterMetrics(
+  input: TurnFooterInput,
+): TurnUsageFooterMetrics | null {
   const { run, attempts, providerTurns, replyText, onCopyReply } = input;
   const startMs = toEpochMs(run.startedAt ?? run.createdAt);
   const endMs = toEpochMs(run.completedAt);
@@ -74,6 +91,37 @@ export function renderTurnUsageFooter(input: TurnFooterInput): JSX.Element | nul
 
   const hasCopy = Boolean(onCopyReply && replyText && replyText.trim().length > 0);
   if (tookMs === null && !hasUsage && !hasCopy) return null;
+
+  const signature = `F:${run.id}:${tookMs ?? ""}:${endMs ?? ""}:${totalTokens}:${inputTokens}:${cachedTokens}:${outputTokens}:${reasoningTokens}:${hasCopy ? (replyText ?? "") : ""}`;
+  return {
+    tookMs,
+    endMs,
+    totalTokens,
+    inputTokens,
+    cachedTokens,
+    outputTokens,
+    reasoningTokens,
+    hasUsage,
+    hasCopy,
+    signature,
+  };
+}
+
+export function renderTurnUsageFooter(input: TurnFooterInput): JSX.Element | null {
+  const metrics = computeTurnUsageFooterMetrics(input);
+  if (!metrics) return null;
+  const { run, replyText, onCopyReply } = input;
+  const {
+    tookMs,
+    endMs,
+    totalTokens,
+    inputTokens,
+    cachedTokens,
+    outputTokens,
+    reasoningTokens,
+    hasUsage,
+    hasCopy,
+  } = metrics;
 
   const summaryParts: string[] = [];
   if (tookMs !== null && tookMs > 0) {

@@ -460,13 +460,14 @@ export function renderInteractiveTurnItem(
       if (isPending && cb.deferPendingRequestsToDock) {
         return null;
       }
+      const target = compactSingleLineTarget(item.label, 72);
       if (!isPending) {
         return (
           <tool
             key={key}
             name="secret"
             title="Secret"
-            target={item.label}
+            target={target}
             meta={[item.secretStatus]}
             status={item.secretStatus === "saved" ? "done" : "cancelled"}
             approved={item.secretStatus === "saved" ? "once" : "denied"}
@@ -485,7 +486,7 @@ export function renderInteractiveTurnItem(
           key={key}
           name="secret"
           title="Secret"
-          target={item.label}
+          target={target}
           status="ask"
           confirm="card"
           ask={{
@@ -506,7 +507,7 @@ export function renderInteractiveTurnItem(
 
     case "handoff": {
       const heading = item.title?.trim() || "Context handoff";
-      const target = item.toModel ?? item.toProviderInstanceId;
+      const target = compactSingleLineTarget(item.toModel ?? item.toProviderInstanceId, 72);
       const isLive = item.status === "running" || item.status === "pending";
       if (isLive) {
         const timing = ctx.computeToolTiming(item);
@@ -542,7 +543,11 @@ export function renderInteractiveTurnItem(
     }
 
     case "handoff_request": {
-      const target = item.acceptedLabel ?? item.label ?? item.environmentId ?? "Remote machine";
+      const target =
+        compactSingleLineTarget(
+          item.acceptedLabel ?? item.label ?? item.environmentId ?? "Remote machine",
+          72,
+        ) ?? "Remote machine";
       const isPending = item.handoffStatus === "pending";
       if (isPending && cb.onHandoffDecision) {
         const canStart = Boolean(item.environmentId);
@@ -611,7 +616,7 @@ export function renderInteractiveTurnItem(
         <tool
           key={key}
           title="Created thread"
-          target={item.targetModel}
+          target={compactSingleLineTarget(item.targetModel, 72)}
           status="done"
           frame="inline"
           tools={[{ id: "open-thr", label: "Open thread" }]}
@@ -621,7 +626,11 @@ export function renderInteractiveTurnItem(
     }
 
     case "link_request": {
-      const target = item.linkedLabel ?? item.label ?? item.hint ?? item.url ?? "Remote machine";
+      const target =
+        compactSingleLineTarget(
+          item.linkedLabel ?? item.label ?? item.hint ?? item.url ?? "Remote machine",
+          72,
+        ) ?? "Remote machine";
       const isPending = item.linkStatus === "pending";
       if (isPending && cb.onLinkDecision) {
         const canUseExisting = Boolean(item.environmentId);
@@ -712,7 +721,7 @@ export function renderInteractiveTurnItem(
               ? "Command update"
               : "Notification";
       const childThreadId = item.source.kind === "subagent" ? item.source.childThreadId : undefined;
-      const summaryLine = compactSingleLineTarget(item.summary, 84);
+      const summaryLine = compactSingleLineTarget(item.summary, 72);
       const summaryTruncated = Boolean(summaryLine) && summaryLine !== item.summary.trim();
       const bodyText = item.detail ? item.detail : summaryTruncated ? item.summary : null;
       return (

@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import type { Session } from "@stencil-hq/tern";
 import type {
   AssetResource,
@@ -76,14 +76,17 @@ export interface ThreadAssetManager {
   ): void;
 }
 
+const MAX_MEDIA_BYTES = 16 * 1024 * 1024;
+
 export function createThreadAssetManager(input: {
   readonly client: T3Backend;
   readonly session: Session;
+  readonly isRemoteEnv?: boolean;
   readonly onUpdate: () => void;
   readonly onNotify: (msg: string) => void;
   readonly onError: (msg: string) => void;
 }): ThreadAssetManager {
-  const { client, session, onUpdate, onNotify, onError } = input;
+  const { client, session, isRemoteEnv = false, onUpdate, onNotify, onError } = input;
   const attachmentBlobs = new Map<string, string>();
   const attachmentInFlight = new Set<string>();
   const assetUrls = new Map<string, string>();
@@ -104,8 +107,8 @@ export function createThreadAssetManager(input: {
     return bytes.byteLength > 0 ? bytes : null;
   };
 
-  const mintAssetUrlOnce = (cacheKey: string, resource: AssetResource): void => {
-    if (assetUrls.has(cacheKey) || assetUrlsInFlight.has(cacheKey)) return;
+  const mintAssetUrlOnce = (cacheKey: string, resource: AssetResource): boolean => {
+    if (assetUrls.has(cacheKey) || assetUrlsInFlight.has(cacheKey)) return false;
     assetUrlsInFlight.add(cacheKey);
     void client
       .createAssetUrl(resource)
@@ -120,6 +123,7 @@ export function createThreadAssetManager(input: {
       .finally(() => {
         assetUrlsInFlight.delete(cacheKey);
       });
+    return true;
   };
 
   const queuePendingImage = (ev: {
@@ -127,8 +131,25 @@ export function createThreadAssetManager(input: {
     readonly bytes: Uint8Array;
     readonly name: string;
   }): void => {
+    if (ev.bytes.byteLength === 0) return;
+    if (ev.bytes.byteLength > MAX_MEDIA_BYTES) {
+      onError(
+        `${ev.name} exceeds the ${Math.round(MAX_MEDIA_BYTES / (1024 * 1024))} MB paste limit.`,
+      );
+      onUpdate();
+      return;
+    }
+    let blobId: string;
+    try {
+      blobId = stageTernBlob(session, ev.bytes, ev.mimeType);
+    } catch (err) {
+      onError(
+        `Could not stage pasted image ${ev.name}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      onUpdate();
+      return;
+    }
     const b64 = Buffer.from(ev.bytes).toString("base64");
-    const blobId = stageTernBlob(session, ev.bytes, ev.mimeType);
     pendingAttachments.push({
       id: `patt_${++pendingAttSeq}`,
       type: "image",
@@ -221,12 +242,15 @@ export function createThreadAssetManager(input: {
             const loadLocalOrRemote = async (): Promise<void> => {
               let bytes: Uint8Array | null = null;
               let mime = "image/png";
-              if (existsSync(embed.resolvedPath)) {
-                const file = Bun.file(embed.resolvedPath);
-                const arr = new Uint8Array(await file.arrayBuffer());
-                if (arr.byteLength > 0) {
-                  bytes = arr;
-                  mime = file.type || mime;
+              if (!isRemoteEnv && existsSync(embed.resolvedPath)) {
+                const info = statSync(embed.resolvedPath);
+                if (info.isFile() && info.size > 0 && info.size <= MAX_MEDIA_BYTES) {
+                  const file = Bun.file(embed.resolvedPath);
+                  const arr = new Uint8Array(await file.arrayBuffer());
+                  if (arr.byteLength > 0 && arr.byteLength <= MAX_MEDIA_BYTES) {
+                    bytes = arr;
+                    mime = file.type || mime;
+                  }
                 }
               } else if (threadId) {
                 bytes = await fetchAssetBytes({
@@ -235,7 +259,7 @@ export function createThreadAssetManager(input: {
                   path: embed.rawPath,
                 });
               }
-              if (bytes) {
+              if (bytes && bytes.byteLength <= MAX_MEDIA_BYTES) {
                 attachmentBlobs.set(cacheKey, stageTernBlob(session, bytes, mime));
                 onUpdate();
               }
@@ -254,39 +278,48 @@ export function createThreadAssetManager(input: {
       if (item.type === "dynamic_tool") {
         const htmlRef = htmlRenderFromToolItem(item);
         if (htmlRef) {
-          mintAssetUrlOnce(`html:${htmlRef.attachmentId}`, {
-            _tag: "attachment",
-            attachmentId: htmlRef.attachmentId,
-            fileName: htmlRenderFileName(htmlRef.title),
-            mimeType: "text/html",
-            disposition: "inline",
-          });
-          queued += 1;
+          if (
+            mintAssetUrlOnce(`html:${htmlRef.attachmentId}`, {
+              _tag: "attachment",
+              attachmentId: htmlRef.attachmentId,
+              fileName: htmlRenderFileName(htmlRef.title),
+              mimeType: "text/html",
+              disposition: "inline",
+            })
+          ) {
+            queued += 1;
+          }
           continue;
         }
 
         const mcpApp = mcpAppFromToolItem(item);
         if (mcpApp) {
-          mintAssetUrlOnce(`mcp:${mcpApp.attachmentId}`, {
-            _tag: "attachment",
-            attachmentId: mcpApp.attachmentId,
-            fileName: mcpAppFileName(mcpApp),
-            mimeType: "text/html",
-            disposition: "inline",
-            renderIntent: "mcp-app",
-          });
-          queued += 1;
+          if (
+            mintAssetUrlOnce(`mcp:${mcpApp.attachmentId}`, {
+              _tag: "attachment",
+              attachmentId: mcpApp.attachmentId,
+              fileName: mcpAppFileName(mcpApp),
+              mimeType: "text/html",
+              disposition: "inline",
+              renderIntent: "mcp-app",
+            })
+          ) {
+            queued += 1;
+          }
           continue;
         }
 
         const recordingId = previewRecordingIdFromToolItem(item);
         if (recordingId) {
-          mintAssetUrlOnce(`rec:${recordingId}`, {
-            _tag: "attachment",
-            attachmentId: recordingId,
-            disposition: "inline",
-          });
-          queued += 1;
+          if (
+            mintAssetUrlOnce(`rec:${recordingId}`, {
+              _tag: "attachment",
+              attachmentId: recordingId,
+              disposition: "inline",
+            })
+          ) {
+            queued += 1;
+          }
           continue;
         }
 

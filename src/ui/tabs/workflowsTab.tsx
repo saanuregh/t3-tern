@@ -1,6 +1,4 @@
 /** @jsxImportSource @stencil-hq/tern */
-import { existsSync } from "node:fs";
-import { basename, join } from "node:path";
 import type {
   ThreadId,
   WorkflowQuestion,
@@ -10,7 +8,7 @@ import type {
 } from "../../t3/contracts.ts";
 import type { T3Backend } from "../../t3/backend.ts";
 import { applyDraftKey, applyNativeEdit, createDraft, type DraftState } from "../composer/draft.ts";
-import { openUrlInTern } from "../tern/ternBlocks.ts";
+import { openThreadInTern, openUrlInTern } from "../tern/ternBlocks.ts";
 import {
   cycleTabHostId,
   formatTabHostLabel,
@@ -84,34 +82,9 @@ function formatRelTime(iso: string | null | undefined, nowMs: number): string {
   return `${Math.floor(hours / 24)}d ago`;
 }
 
-function openThreadTab(threadId: string, repoDir: string, envId?: string): void {
-  try {
-    const distDir = join(repoDir, "dist");
-    const bunBin = process.execPath || "bun";
-    const tail = ["thread", threadId, "--pinned", ...(envId ? ["--env", envId] : [])];
-    const launcher = !basename(bunBin).toLowerCase().startsWith("bun")
-      ? [bunBin]
-      : existsSync(join(distDir, "t3-tern"))
-        ? [join(distDir, "t3-tern")]
-        : existsSync(join(distDir, "t3-tern.aot"))
-          ? [bunBin, "--aot-program-file", join(distDir, "t3-tern.aot")]
-          : existsSync(join(distDir, "t3-tern.js"))
-            ? [bunBin, join(distDir, "t3-tern.js")]
-            : [bunBin, "--cwd", repoDir, "run", join(repoDir, "src", "cli.tsx")];
-    Bun.spawn(["tern", "new", "tab", "--", ...launcher, ...tail], {
-      stdin: "ignore",
-      stdout: "ignore",
-      stderr: "ignore",
-    }).unref();
-  } catch {
-    // Ignore when tern CLI is unavailable
-  }
-}
-
 export async function runWorkflowsTab(options: WorkflowsTabOptions): Promise<void> {
   const envClients = resolveTabEnvClients(options);
   const multiHost = envClients.length > 1;
-  const repoDir = options.repoDir ?? process.cwd();
   const opened = await openScreenTab({
     title: "T3 Code · Workflows",
     commandName: "workflows",
@@ -212,6 +185,29 @@ export async function runWorkflowsTab(options: WorkflowsTabOptions): Promise<voi
     return { questions: shownQuestions, runs, workflows: all.workflows, keys };
   };
 
+  const openLinkedThread = (env: WorkflowEnvClient, targetTid: ThreadId): void => {
+    if (env.client.viaMux && env.client.notifyActiveThread && !multiHost) {
+      void env.client.notifyActiveThread(targetTid, "triage:open").catch(() => {
+        openThreadInTern(targetTid, {
+          placement: "tab",
+          environmentId: multiHost ? env.id : undefined,
+        });
+      });
+    } else {
+      openThreadInTern(targetTid, {
+        placement: "tab",
+        environmentId: multiHost ? env.id : undefined,
+      });
+    }
+  };
+
+  const clearCustomInputFocus = (): void => {
+    if (customInputFocused) {
+      customInputFocused = false;
+      surface.focus(null);
+    }
+  };
+
   const render = (): void => {
     const now = Date.now();
     const all = collectAllTagged();
@@ -284,6 +280,7 @@ export async function runWorkflowsTab(options: WorkflowsTabOptions): Promise<voi
                   filterTab = ev.item;
                   selectedKey = undefined;
                   confirmCancelKey = null;
+                  clearCustomInputFocus();
                   render();
                 }
               }}
@@ -296,6 +293,7 @@ export async function runWorkflowsTab(options: WorkflowsTabOptions): Promise<voi
                 selectedEnvId = id;
                 selectedKey = undefined;
                 confirmCancelKey = null;
+                clearCustomInputFocus();
                 render();
               },
             })}
@@ -420,6 +418,7 @@ export async function runWorkflowsTab(options: WorkflowsTabOptions): Promise<voi
                     onSelect={(ev) => {
                       selectedKey = ev.item;
                       confirmCancelKey = null;
+                      clearCustomInputFocus();
                       render();
                     }}
                   />
@@ -543,24 +542,7 @@ export async function runWorkflowsTab(options: WorkflowsTabOptions): Promise<voi
                               variant="quiet"
                               icon="message"
                               onClick={() => {
-                                const targetTid = activeQuestion.thread!.threadId as ThreadId;
-                                if (qEnv.client.viaMux && qEnv.client.notifyActiveThread) {
-                                  void qEnv.client
-                                    .notifyActiveThread(targetTid, "triage:open")
-                                    .catch(() => {
-                                      openThreadTab(
-                                        targetTid,
-                                        repoDir,
-                                        multiHost ? qEnv.id : undefined,
-                                      );
-                                    });
-                                } else {
-                                  openThreadTab(
-                                    targetTid,
-                                    repoDir,
-                                    multiHost ? qEnv.id : undefined,
-                                  );
-                                }
+                                openLinkedThread(qEnv, activeQuestion.thread!.threadId as ThreadId);
                               }}
                             >
                               Open agent thread
@@ -681,7 +663,8 @@ export async function runWorkflowsTab(options: WorkflowsTabOptions): Promise<voi
                                   Cancel…
                                 </button>
                               ) : null}
-                              {activeRun.subject?.url ? (
+                              {activeRun.subject?.url &&
+                              /^https?:\/\//i.test(activeRun.subject.url.trim()) ? (
                                 <button
                                   key="open_subj"
                                   size="sm"
@@ -784,16 +767,6 @@ export async function runWorkflowsTab(options: WorkflowsTabOptions): Promise<voi
   render();
 
   try {
-    const openLinkedThread = (env: WorkflowEnvClient, targetTid: ThreadId): void => {
-      if (env.client.viaMux && env.client.notifyActiveThread) {
-        void env.client.notifyActiveThread(targetTid, "triage:open").catch(() => {
-          openThreadTab(targetTid, repoDir, multiHost ? env.id : undefined);
-        });
-      } else {
-        openThreadTab(targetTid, repoDir, multiHost ? env.id : undefined);
-      }
-    };
-
     const submitCustomForQuestion = (activeQ: TaggedQuestion): boolean => {
       const custom = (freeTextDrafts.get(activeQ.key)?.text ?? "").trim();
       if (custom.length === 0) return false;

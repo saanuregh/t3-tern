@@ -252,13 +252,42 @@ local function all_listed_threads(): { any }
 	return collect_threads({ latest_status.inbox, latest_status.working, latest_status.snoozed, latest_status.settled })
 end
 
+local function truncate_utf8(text: string, max_chars: number, suffix: string?): string
+	local suf = if suffix ~= nil then suffix else "…"
+	if max_chars <= 0 then
+		return ""
+	end
+	if #text <= max_chars then
+		return text
+	end
+	local ok_off, cut_pos = pcall(utf8.offset, text, max_chars + 1)
+	if ok_off then
+		if cut_pos == nil or cut_pos > #text then
+			return text
+		end
+		return string.sub(text, 1, cut_pos - 1) .. suf
+	end
+	-- Fallback for strings containing malformed UTF-8: step back off continuation bytes (0x80..0xBF)
+	local i = math.min(#text, max_chars)
+	while i > 0 do
+		local next_b = string.byte(text, i + 1)
+		if next_b == nil or next_b < 128 or next_b >= 192 then
+			break
+		end
+		i -= 1
+	end
+	return string.sub(text, 1, i) .. suf
+end
+
 local function normalize_github_item_url(url: string): string?
-	local owner, repo, kind, num = string.match(
-		url,
-		"^https?://github%.com/([^/%s]+)/([^/%s]+)/(pull|issues)/(%d+)"
-	)
-	if owner and repo and kind and num then
-		return string.lower("https://github.com/" .. owner .. "/" .. repo .. "/" .. kind .. "/" .. num)
+	local low = string.lower(url)
+	local owner, repo, num = string.match(low, "^https?://github%.com/([^/%s]+)/([^/%s]+)/pull/(%d+)")
+	if owner and repo and num then
+		return "https://github.com/" .. owner .. "/" .. repo .. "/pull/" .. num
+	end
+	owner, repo, num = string.match(low, "^https?://github%.com/([^/%s]+)/([^/%s]+)/issues/(%d+)")
+	if owner and repo and num then
+		return "https://github.com/" .. owner .. "/" .. repo .. "/issues/" .. num
 	end
 	return nil
 end
@@ -463,6 +492,10 @@ local function live_panes_by_id(cx: any): { [number]: any }
 end
 
 local function open_in_tab(cx: any, subargs: { string }, cwd: string?): number?
+	if not cx or not cx.layout then
+		run_tern_spawn({ "tern", "new", "tab" }, subargs)
+		return nil
+	end
 	local opts: { [string]: any } = { command = build_cmd(subargs) }
 	if type(cwd) == "string" and cwd ~= "" then
 		opts.cwd = cwd
@@ -691,15 +724,18 @@ local function open_thread_in_current_tab(cx: any, tid: string, explicit_cwd: st
 		end
 		local cur_meta = if type(cur_tid) == "string" then find_thread_meta(cur_tid) else nil
 		local cur_env = thread_env_id(cur_meta)
-		if cur_env == nil and type(latest_status.environments) == "table" then
+		local local_env: string? = nil
+		if type(latest_status.environments) == "table" then
 			for _, e in ipairs(latest_status.environments) do
-				if type(e) == "table" and e.isLocal == true and type(e.id) == "string" then
-					cur_env = e.id
+				if type(e) == "table" and e.isLocal == true and type(e.id) == "string" and e.id ~= "" then
+					local_env = e.id
 					break
 				end
 			end
 		end
-		if cur_env == env_id or cur_env == nil or env_id == nil then
+		local norm_cur_env = cur_env or local_env or "local"
+		local norm_target_env = env_id or local_env or "local"
+		if pane_mode_by_pane[target_pane] ~= "acp" and norm_cur_env == norm_target_env then
 			-- Instant in-place switch inside the existing T3 thread pane via mux nav
 			local sent = send_stream_cmd({
 				cmd = "switch_pane",
@@ -713,7 +749,7 @@ local function open_thread_in_current_tab(cx: any, tid: string, explicit_cwd: st
 				return
 			end
 		end
-		-- Different host/environment (or stream offline): atomically replace pane in current tab
+		-- Different host/environment, ACP pane, or stream offline: atomically replace pane in current tab
 		local opts: { [string]: any } = { command = build_cmd(subargs) }
 		if type(cwd) == "string" and cwd ~= "" then
 			opts.cwd = cwd
@@ -724,6 +760,7 @@ local function open_thread_in_current_tab(cx: any, tid: string, explicit_cwd: st
 			pcall(function()
 				cx.layout:close(target_pane)
 			end)
+			pane_mode_by_pane[opened] = "tsp"
 			bind_pane_thread(opened, tid)
 			cx.layout:focus(opened)
 			return
@@ -734,6 +771,7 @@ local function open_thread_in_current_tab(cx: any, tid: string, explicit_cwd: st
 	if type(focused) == "number" then
 		local opened = open_in_split(cx, subargs, cwd)
 		if type(opened) == "number" then
+			pane_mode_by_pane[opened] = "tsp"
 			bind_pane_thread(opened, tid)
 			cx.layout:focus(opened)
 			return
@@ -742,6 +780,7 @@ local function open_thread_in_current_tab(cx: any, tid: string, explicit_cwd: st
 
 	local opened = open_in_tab(cx, subargs, cwd)
 	if type(opened) == "number" then
+		pane_mode_by_pane[opened] = "tsp"
 		bind_pane_thread(opened, tid)
 	end
 end
@@ -998,8 +1037,12 @@ local function sync_tab_colors_and_notifications(cx: any)
 		return
 	end
 
-	-- 1. Live tab color indicator (orange = needs approval, green = unseen done)
+	-- 1. Live tab color indicator (orange = needs approval/input > green = unseen done > nil)
+	-- Aggregate across all T3 panes in each tab so multi-pane tabs never oscillate,
+	-- and only clear tab colors that we previously applied so manual user colors stay intact.
 	local focused_pane = cx.session:focused()
+	local desired_by_tab: { [number]: string } = {}
+	local color_priority: { [string]: number } = { orange = 2, green = 1 }
 	for tid, pid in pairs(pane_by_thread) do
 		local ok_tab, tab_id = pcall(function()
 			return cx.session:tab_of(pid)
@@ -1014,13 +1057,35 @@ local function sync_tab_colors_and_notifications(cx: any)
 					desired = "green"
 				end
 			end
-			if tab_color_applied[tab_id] ~= (desired or "") then
-				tab_color_applied[tab_id] = desired or ""
-				pcall(function()
-					cx.layout:color_tab(tab_id, desired)
-				end)
+			if desired ~= nil then
+				local prev = desired_by_tab[tab_id]
+				if prev == nil or (color_priority[desired] or 0) > (color_priority[prev] or 0) then
+					desired_by_tab[tab_id] = desired
+				end
 			end
 		end
+	end
+
+	for tab_id, desired in pairs(desired_by_tab) do
+		if tab_color_applied[tab_id] ~= desired then
+			tab_color_applied[tab_id] = desired
+			pcall(function()
+				cx.layout:color_tab(tab_id, desired)
+			end)
+		end
+	end
+
+	local tabs_to_clear: { number } = {}
+	for tab_id, applied in pairs(tab_color_applied) do
+		if applied ~= nil and applied ~= "" and desired_by_tab[tab_id] == nil then
+			table.insert(tabs_to_clear, tab_id)
+		end
+	end
+	for _, tab_id in ipairs(tabs_to_clear) do
+		tab_color_applied[tab_id] = nil
+		pcall(function()
+			cx.layout:color_tab(tab_id, nil)
+		end)
 	end
 
 	-- 2. Edge-triggered native OS notifications
@@ -1086,6 +1151,15 @@ end
 local function start_window_stream()
 	if stream_child ~= nil then
 		return
+	end
+	local function schedule_stream_reconnect()
+		if not stream_restarting then
+			stream_restarting = true
+			tern.timer(5000, function()
+				stream_restarting = false
+				start_window_stream()
+			end)
+		end
 	end
 	local last_stderr: string? = nil
 	local ok, handle = pcall(tern.process.spawn, build_cli_argv({ "status-stream" }), {
@@ -1164,10 +1238,7 @@ local function start_window_stream()
 						if type(m) == "table" and type(m.threadId) == "string" then
 							local proj = tostring(m.project or "")
 							local ttl = tostring(m.title or m.threadId)
-							local snip = string.gsub(tostring(m.snippet or ""), "%s+", " ")
-							if #snip > 90 then
-								snip = string.sub(snip, 1, 89) .. "…"
-							end
+							local snip = truncate_utf8((string.gsub(tostring(m.snippet or ""), "%s+", " ")), 89, "…")
 							table.insert(pick_items, {
 								label = if proj ~= "" then (ttl .. " · " .. proj) else ttl,
 								detail = snip,
@@ -1243,13 +1314,7 @@ local function start_window_stream()
 			}
 			push_panel_updates()
 			pcall(tern.chrome.refresh)
-			if not stream_restarting then
-				stream_restarting = true
-				tern.timer(5000, function()
-					stream_restarting = false
-					start_window_stream()
-				end)
-			end
+			schedule_stream_reconnect()
 		end,
 	})
 	if ok then
@@ -1257,6 +1322,8 @@ local function start_window_stream()
 	else
 		latest_status = { connected = false, error = tostring(handle) }
 		push_panel_updates()
+		pcall(tern.chrome.refresh)
+		schedule_stream_reconnect()
 	end
 end
 
@@ -1604,14 +1671,31 @@ tern.on("focus", function(ev: any, cx: any)
 		return cx.session:tab_of(ev.pane)
 	end)
 	if ok_tab and type(tab_id) == "number" and tab_color_applied[tab_id] == "green" then
-		tab_color_applied[tab_id] = ""
-		pcall(function()
-			cx.layout:color_tab(tab_id, nil)
-		end)
+		local keep_green = false
+		for other_tid, other_pid in pairs(pane_by_thread) do
+			if other_pid ~= ev.pane then
+				local ok_ot, other_tab = pcall(function()
+					return cx.session:tab_of(other_pid)
+				end)
+				if ok_ot and other_tab == tab_id then
+					local other_meta = find_thread_meta(other_tid)
+					if type(other_meta) == "table" and other_meta.statusBadge == "done" then
+						keep_green = true
+						break
+					end
+				end
+			end
+		end
+		if not keep_green then
+			tab_color_applied[tab_id] = nil
+			pcall(function()
+				cx.layout:color_tab(tab_id, nil)
+			end)
+		end
 	end
 end)
 
-tern.on("title", function(ev: any, _cx: any)
+tern.on("title", function(ev: any, cx: any)
 	if type(ev) ~= "table" or type(ev.pane) ~= "number" or type(ev.title) ~= "string" then
 		return
 	end
@@ -1625,11 +1709,22 @@ tern.on("title", function(ev: any, _cx: any)
 		special_panes["schedules"] = ev.pane
 		return
 	end
+	local pid = ev.pane
+	local bound_tid = thread_by_pane[pid]
+	if bound_tid == nil then
+		return
+	end
 	local tid = find_thread_id_by_title(ev.title)
-	if tid then
-		bind_pane_thread(ev.pane, tid)
-		if latest_status.activeThreadId ~= tid then
-			latest_status.activeThreadId = tid
+	if tid and tid ~= bound_tid then
+		bind_pane_thread(pid, tid)
+		bound_tid = tid
+	end
+	if cx and cx.session then
+		local ok_f, focused = pcall(function()
+			return cx.session:focused()
+		end)
+		if ok_f and focused == pid and latest_status.activeThreadId ~= bound_tid then
+			latest_status.activeThreadId = bound_tid
 			push_panel_updates()
 		end
 	end
@@ -1671,6 +1766,7 @@ end)
 
 local api: PluginApi = {
 	keymap = keymap,
+	truncate_utf8 = truncate_utf8,
 	build_cli_argv = build_cli_argv,
 	get_status = function()
 		return latest_status

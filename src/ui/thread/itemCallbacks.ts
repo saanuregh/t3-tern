@@ -95,6 +95,8 @@ export function buildTurnItemCallbacks(
     authorLabel,
     cwd: currentCwd,
     isRemote: isRemoteEnv,
+    interactionMode,
+    running,
     attachmentBlobs: input.attachmentBlobs,
     assetUrls: input.assetUrls,
     supportsWebNode: input.supportsWebNode,
@@ -274,10 +276,12 @@ export function buildTurnItemCallbacks(
       if (!activeThreadId || comments.length === 0) return;
       const tid = activeThreadId;
       const prompt = formatPlanCommentsPrompt(comments);
-      planComments.delete(sourceItemId);
-      input.render();
       void client
         .sendMessage(tid, prompt, { dispatchMode: running ? "steer" : "auto" })
+        .then(() => {
+          planComments.delete(sourceItemId);
+          input.render();
+        })
         .catch((err) => {
           input.setError(err instanceof Error ? err.message : String(err));
           input.render();

@@ -1,5 +1,6 @@
 import type { PendingChatAttachment, T3Backend } from "../../t3/backend.ts";
 import type {
+  ModelSelection,
   OrchestrationV2ThreadShell,
   ProviderApprovalDecision,
   ProviderUserInputAnswers,
@@ -8,6 +9,7 @@ import type {
   TurnItemId,
 } from "../../t3/contracts.ts";
 import { clearDraft } from "../composer/draft.ts";
+import { resolveProviderCapabilities } from "../composer/ompDock.tsx";
 import { derivePendingAsk, isCardGuardActive, type PendingAsk } from "../keys/ask.ts";
 import type {
   PaletteItem,
@@ -33,6 +35,7 @@ export interface PaneAskAndPaletteDeps {
   readonly state: ThreadPaneState;
   readonly actions: ThreadActions;
   readonly getActiveShellThread: () => OrchestrationV2ThreadShell | undefined;
+  readonly getCurrentModelSelection?: () => ModelSelection | undefined;
   readonly isCurrentThreadRunning: () => boolean;
   readonly getCurrentCwd: () => string | null;
   readonly openThreadShell: (cwd: string) => void;
@@ -297,8 +300,12 @@ export function createPaneAskAndPalette(deps: PaneAskAndPaletteDeps): PaneAskAnd
       if (opt.value === "open" && ask.secretItem) {
         openSecretSheet(ask.secretItem.id);
       } else if (opt.value === "decline" && ask.secretItem) {
+        const secretItemId = ask.secretItem.id;
         void client
-          .answerSecretRequest(tid, ask.secretItem.id, { type: "decline" })
+          .answerSecretRequest(tid, secretItemId, { type: "decline" })
+          .then(() => {
+            state.secretDrafts.delete(secretItemId);
+          })
           .catch((err) => {
             deps.setError(err);
             deps.render();
@@ -313,11 +320,13 @@ export function createPaneAskAndPalette(deps: PaneAskAndPaletteDeps): PaneAskAnd
         const comments = state.planComments.get(sourceItemId) ?? [];
         if (comments.length > 0) {
           const prompt = formatPlanCommentsPrompt(comments);
-          state.planComments.delete(sourceItemId);
-          deps.render();
           void client
             .sendMessage(tid, prompt, {
               dispatchMode: deps.isCurrentThreadRunning() ? "steer" : "auto",
+            })
+            .then(() => {
+              state.planComments.delete(sourceItemId);
+              deps.render();
             })
             .catch((err) => {
               deps.setError(err);
@@ -552,11 +561,20 @@ export function createPaneAskAndPalette(deps: PaneAskAndPaletteDeps): PaneAskAnd
         : (state.threadState?.projection?.thread.runtimeMode ??
           deps.getActiveShellThread()?.runtimeMode ??
           "auto-accept-edits");
+      const supported = resolveProviderCapabilities(
+        state.liveServerConfig,
+        deps.getCurrentModelSelection?.(),
+      ).supportedRuntimeModes;
+      const filtered =
+        supported.length > 0
+          ? RUNTIME_MODES.filter((m) => supported.includes(m.id))
+          : RUNTIME_MODES;
+      const allowed = filtered.length > 0 ? filtered : RUNTIME_MODES;
       const idx = Math.max(
         0,
-        RUNTIME_MODES.findIndex((m) => m.id === curMode),
+        allowed.findIndex((m) => m.id === curMode),
       );
-      const next = RUNTIME_MODES[(idx + (dir ?? 1) + RUNTIME_MODES.length) % RUNTIME_MODES.length]!;
+      const next = allowed[(idx + (dir ?? 1) + allowed.length) % allowed.length]!;
       void actions.pickRuntimeMode(next.id);
       return;
     }

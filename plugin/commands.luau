@@ -293,10 +293,16 @@ function M.register(api: PluginApi): PluginFlows
 			if type(p) == "table" and type(p.id) == "string" then
 				local root = tostring(p.workspaceRoot or "")
 				local is_remote = p.isRemote == true
+				local norm_root = if root == "/" then "/" else (string.gsub(root, "/+$", ""))
+				local norm_cwd = if focused_cwd == "/" then "/" else (string.gsub(focused_cwd, "/+$", ""))
 				local is_here = (not is_remote)
-					and focused_cwd ~= ""
-					and root ~= ""
-					and string.sub(focused_cwd, 1, #root) == root
+					and norm_cwd ~= ""
+					and norm_root ~= ""
+					and (
+						norm_cwd == norm_root
+						or (norm_root == "/" and string.sub(norm_cwd, 1, 1) == "/")
+						or string.sub(norm_cwd, 1, #norm_root + 1) == norm_root .. "/"
+					)
 				local env_lbl = if type(p.environment) == "string" and p.environment ~= "" then p.environment else nil
 				table.insert(pick_items, {
 					label = tostring(p.title or p.id),
@@ -502,8 +508,13 @@ function M.register(api: PluginApi): PluginFlows
 				action = "apply",
 				items = verbs,
 			}):next(function(vchoice: any, _verr: any, c2: any)
-				if type(vchoice) ~= "table" or not c2 then
-					run_triage_loop(c1)
+				if type(vchoice) ~= "table" then
+					if c2 then
+						run_triage_loop(c2)
+					end
+					return
+				end
+				if not c2 then
 					return
 				end
 				local v = tostring(vchoice.verb or "")
@@ -705,6 +716,12 @@ function M.register(api: PluginApi): PluginFlows
 		end))
 	end
 
+	local function url_escape(s: string): string
+		return (string.gsub(s, "([^%w%-_%.~])", function(c: string)
+			return string.format("%%%02X", string.byte(c))
+		end))
+	end
+
 	local cached_local_env: string? = nil
 	local local_env_loaded = false
 	local function read_local_env_id(): string?
@@ -748,16 +765,44 @@ function M.register(api: PluginApi): PluginFlows
 		local tid = string.match(url, "^t3://threads?/([^%s%?#]+)")
 			or string.match(url, "^conversation://([^%s%?#]+)")
 		if tid then
-			return url_unescape(tid), nil
-		end
-		local srv = api.get_status().serverUrl
-		if type(srv) == "string" and srv ~= "" and string.sub(url, 1, #srv) == srv then
-			local web_tid = string.match(string.sub(url, #srv + 1), "^/threads?/([^%s%?#]+)")
-			if web_tid then
-				return url_unescape(web_tid), nil
+			tid = (string.gsub(tid, "/+$", ""))
+			if tid ~= "" then
+				return url_unescape(tid), nil
 			end
 		end
-		return nil, nil
+
+		local function match_web_url(base_raw: any, env_id: string?): (string?, string?)
+			if type(base_raw) ~= "string" or base_raw == "" then
+				return nil, nil
+			end
+			local base = (string.gsub(base_raw, "/+$", ""))
+			if base == "" or string.sub(url, 1, #base) ~= base then
+				return nil, nil
+			end
+			local rest = string.sub(url, #base + 1)
+			local web_tid = string.match(rest, "^/threads?/([^%s%?#]+)")
+			if web_tid then
+				web_tid = (string.gsub(web_tid, "/+$", ""))
+				if web_tid ~= "" then
+					return url_unescape(web_tid), env_id
+				end
+			end
+			return nil, nil
+		end
+
+		local st = api.get_status()
+		if type(st.environments) == "table" then
+			for _, e in ipairs(st.environments) do
+				if type(e) == "table" and e.connected == true and type(e.url) == "string" and e.url ~= "" then
+					local eid = if type(e.id) == "string" and e.id ~= "" then e.id else nil
+					local web_tid, web_env = match_web_url(e.url, eid)
+					if web_tid then
+						return web_tid, web_env
+					end
+				end
+			end
+		end
+		return match_web_url(st.serverUrl, nil)
 	end
 
 	local function find_known_env_id(env_id: string?): (boolean, string?)
@@ -801,7 +846,7 @@ function M.register(api: PluginApi): PluginFlows
 			if is_cmd or not env_known then
 				local app_env = link_env or read_local_env_id()
 				if app_env then
-					return { url = "t3code://threads/" .. app_env .. "/" .. tid }
+					return { url = "t3code://threads/" .. url_escape(app_env) .. "/" .. url_escape(tid) }
 				end
 			end
 			api.open_or_focus_thread(cx, tid, nil, matched_env)
@@ -1015,20 +1060,40 @@ function M.register(api: PluginApi): PluginFlows
 		local tid = api.find_active_thread_id(cx)
 		local target = if tid then api.find_thread_meta(tid) else nil
 		local dir = if target then (target.worktreePath or target.cwd) else nil
-		local threads = api.get_status().threads
+		local st = api.get_status()
+		local threads = st.threads
 		if (not dir or dir == "") and type(threads) == "table" and #threads > 0 then
 			local first = threads[1]
 			if type(first) == "table" then
 				dir = first.worktreePath or first.cwd
+				local full_meta = if type(first.id) == "string" then api.find_thread_meta(first.id) else nil
+				target = full_meta or first
 			end
 		end
 		if not dir or dir == "" then
 			cx:toast("warning", "T3 Code", "No active thread worktree available")
 			return
 		end
-		if type(target) == "table" and target.isRemote == true then
-			if type(target.sshHost) == "string" and target.sshHost ~= "" then
-				api.open_remote_ssh_pane(cx, target.sshHost, dir, "down", nil)
+		local is_remote = type(target) == "table" and target.isRemote == true
+		local ssh_host: string? = if type(target) == "table" and type(target.sshHost) == "string" and target.sshHost ~= ""
+			then target.sshHost
+			else nil
+		if type(target) == "table" and type(target.environmentId) == "string" and type(st.environments) == "table" then
+			for _, e in ipairs(st.environments) do
+				if type(e) == "table" and e.id == target.environmentId then
+					if not is_remote and e.isLocal == false then
+						is_remote = true
+					end
+					if not ssh_host and type(e.sshHost) == "string" and e.sshHost ~= "" then
+						ssh_host = e.sshHost
+					end
+					break
+				end
+			end
+		end
+		if is_remote then
+			if ssh_host then
+				api.open_remote_ssh_pane(cx, ssh_host, dir, "down", nil)
 			else
 				cx:toast("info", "T3 Code", "Remote path: " .. dir .. " (set --ssh <host> for remote shell)")
 			end

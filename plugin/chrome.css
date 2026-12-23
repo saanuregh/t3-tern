@@ -554,9 +554,13 @@ aside#sidebar > .plugin-mount[data-plugin="t3code"][data-ui="main"] > .plugin-ui
 }
 
 @media (prefers-reduced-motion: reduce) {
-	[data-surface="omp.session"] [data-role="t3.composer.model"],
-	[data-surface="omp.session"] [data-role="t3.composer.effort"],
-	[data-surface="omp.session"] [data-role="t3.composer.foot_btn"] {
+	[data-surface="omp.session"] [data-role="omp.editor"],
+	[data-surface="omp.session"] [data-role="t3.composer.trigger"],
+	[data-surface="omp.session"] [data-role="t3.composer.foot"] .sf-seg,
+	[data-surface="omp.session"] [data-role="t3.agents.lead"],
+	[data-surface="omp.session"] [data-role="t3.agents.pill"],
+	[data-role="t3.agents.row"],
+	[data-role="t3.agents.row-open"] {
 		transition: none;
 	}
 }

@@ -151,8 +151,8 @@ export function createThreadDraftStore(options?: {
     delete(threadId: string): void {
       const had = entries.delete(threadId);
       dirtyKeys.delete(threadId);
-      deletedKeys.add(threadId);
       if (had || readDraftFile(filePath).has(threadId)) {
+        deletedKeys.add(threadId);
         scheduleFlush();
       }
     },

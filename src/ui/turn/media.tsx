@@ -9,12 +9,20 @@ export interface AnnotatedImageEvent {
   readonly name: string;
 }
 
+function safeDecodeUriComponent(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 export function extractThreadIdFromLink(rawHref: string): ThreadId | null {
   const trimmed = rawHref.trim();
   const conv = /^conversation:\/\/([^\s/?#]+)/i.exec(trimmed);
-  if (conv?.[1]) return decodeURIComponent(conv[1]) as ThreadId;
+  if (conv?.[1]) return safeDecodeUriComponent(conv[1]) as ThreadId;
   const t3 = /^t3:\/\/(?:[^/\s]+\/)?threads?\/([^\s/?#]+)/i.exec(trimmed);
-  if (t3?.[1]) return decodeURIComponent(t3[1]) as ThreadId;
+  if (t3?.[1]) return safeDecodeUriComponent(t3[1]) as ThreadId;
   return null;
 }
 
@@ -99,18 +107,17 @@ export function extractMarkdownLocalMedia(
     }
     if (!dest) continue;
     if (/^(?:https?:|data:|blob:|javascript:|mailto:)/i.test(dest)) continue;
-    if (dest.startsWith("file://")) {
-      try {
-        dest = decodeURIComponent(dest.slice(7));
-      } catch {
-        dest = dest.slice(7);
-      }
+    dest = dest.split(/[?#]/, 1)[0]?.trim() ?? "";
+    if (!dest) continue;
+    if (/^file:\/\//i.test(dest)) {
+      const filePart = dest.replace(/^file:\/\//i, "").replace(/^localhost(?=\/)/i, "");
+      dest = safeDecodeUriComponent(filePart);
     }
     if (!isMediaFilePath(dest)) continue;
     const resolvedPath = resolvePathAgainstCwd(dest, cwd);
     if (!resolvedPath || seen.has(resolvedPath)) continue;
     seen.add(resolvedPath);
-    const clean = resolvedPath.split("?")[0]?.split("#")[0]?.toLowerCase() ?? "";
+    const clean = resolvedPath.toLowerCase();
     const dot = clean.lastIndexOf(".");
     const ext = dot >= 0 ? clean.slice(dot) : "";
     results.push({
@@ -188,26 +195,33 @@ export function renderMarkdownLocalMedia(
   markdown: string,
   opts: {
     readonly cwd?: string | null;
+    readonly isRemote?: boolean;
     readonly attachmentBlobs?: ReadonlyMap<string, string>;
     readonly onAnnotatedImage?: (event: AnnotatedImageEvent) => void;
   },
 ): JSX.Element | null {
   const embeds = extractMarkdownLocalMedia(markdown, opts.cwd);
   if (embeds.length === 0) return null;
+  const children: JSX.Element[] = [];
+  embeds.forEach((embed, idx) => {
+    const blobId = opts.attachmentBlobs?.get(`mdimg:${embed.resolvedPath}`);
+    if (embed.kind === "image" && blobId) {
+      children.push(
+        renderInteractiveImage({
+          key: `mdi_${idx}`,
+          blobId,
+          alt: embed.alt,
+          onAnnotatedImage: opts.onAnnotatedImage,
+        }),
+      );
+    } else if (!opts.isRemote) {
+      children.push(<media key={`mdm_${idx}`} path={embed.resolvedPath} />);
+    }
+  });
+  if (children.length === 0) return null;
   return (
     <col key="md_media" gap="xs">
-      {embeds.map((embed, idx) => {
-        const blobId = opts.attachmentBlobs?.get(`mdimg:${embed.resolvedPath}`);
-        if (embed.kind === "image" && blobId) {
-          return renderInteractiveImage({
-            key: `mdi_${idx}`,
-            blobId,
-            alt: embed.alt,
-            onAnnotatedImage: opts.onAnnotatedImage,
-          });
-        }
-        return <media key={`mdm_${idx}`} path={embed.resolvedPath} />;
-      })}
+      {children}
     </col>
   );
 }

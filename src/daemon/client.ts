@@ -1,4 +1,4 @@
-import { readdirSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Socket } from "bun";
@@ -20,7 +20,9 @@ import type { NavSelectionEvent, T3Backend, T3SubscriptionHandle } from "../t3/b
 import type { InboxSnapshot } from "../t3/inbox.ts";
 import { T3Client } from "../t3/client.ts";
 import {
+  discoverT3Server,
   invalidateCachedLocalToken,
+  isLoopbackUrl,
   issueLocalBearerToken,
   writeCachedLocalToken,
   type T3ServerEndpoint,
@@ -75,11 +77,37 @@ interface TrackedMuxSub {
   readonly handlers: SubHandlers;
 }
 
+function assertSafeMuxSocket(socketPath: string): void {
+  const st = statSync(socketPath);
+  if (process.platform !== "win32" && typeof process.getuid === "function") {
+    const uid = process.getuid();
+    if (st.uid !== uid) {
+      throw new Error(
+        `Refusing to connect to mux socket ${socketPath} owned by uid ${st.uid} (expected ${uid}).`,
+      );
+    }
+    if ((st.mode & 0o077) !== 0) {
+      throw new Error(
+        `Refusing to connect to mux socket ${socketPath} with insecure permissions 0o${(st.mode & 0o777).toString(8)}.`,
+      );
+    }
+  }
+}
+
+function isAuthRejectionError(err: unknown): boolean {
+  const status = (err as { status?: number } | null | undefined)?.status;
+  if (status === 401 || status === 403) return true;
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.includes("Bearer token was rejected") || /\b401\b/.test(msg) || /\b403\b/.test(msg);
+}
+
 interface OpenedMuxSocket {
   readonly socket: Socket<undefined>;
   readonly writer: BufferedWriter;
   readonly descriptor: ExecutionEnvironmentDescriptor;
   readonly serverConfig: ServerConfig;
+  readonly getClosedError: () => Error | null;
+  readonly isClosed: () => boolean;
 }
 
 async function openMuxSocket(input: {
@@ -89,10 +117,13 @@ async function openMuxSocket(input: {
   readonly onClose: (err: Error, sock: Socket<undefined>) => void;
   readonly helloId: number;
 }): Promise<OpenedMuxSocket> {
+  assertSafeMuxSocket(input.socketPath);
+
   let writerRef: BufferedWriter | null = null;
   let socketRef: Socket<undefined> | null = null;
   let handshaked = false;
   let closeNotified = false;
+  let closedErr: Error | null = null;
   let helloResolve:
     | ((v: {
         readonly descriptor: ExecutionEnvironmentDescriptor;
@@ -104,6 +135,7 @@ async function openMuxSocket(input: {
   const notifyClose = (err: Error) => {
     if (closeNotified) return;
     closeNotified = true;
+    closedErr = err;
     if (!handshaked) {
       helloReject?.(err);
       helloResolve = null;
@@ -121,11 +153,16 @@ async function openMuxSocket(input: {
       return;
     }
     if (!handshaked && msg.kind === "response" && msg.id === input.helloId) {
-      handshaked = true;
       if (msg.ok) {
+        handshaked = true;
         helloResolve?.(msg.result as never);
       } else {
         helloReject?.(new Error(msg.error));
+        try {
+          socketRef?.end();
+        } catch {
+          // ignore
+        }
       }
       helloResolve = null;
       helloReject = null;
@@ -155,10 +192,18 @@ async function openMuxSocket(input: {
   writerRef = writer;
   socketRef = socket;
 
+  if (closedErr) {
+    throw closedErr;
+  }
+
   const helloResult = await new Promise<{
     readonly descriptor: ExecutionEnvironmentDescriptor;
     readonly serverConfig: ServerConfig;
   }>((resolve, reject) => {
+    if (closedErr) {
+      reject(closedErr);
+      return;
+    }
     const timer = setTimeout(() => {
       if (handshaked) return;
       const err = new Error(`Timed out after ${MUX_HELLO_TIMEOUT_MS}ms waiting for mux hello.`);
@@ -198,13 +243,15 @@ async function openMuxSocket(input: {
     writer,
     descriptor: helloResult.descriptor,
     serverConfig: helloResult.serverConfig,
+    getClosedError: () => closedErr,
+    isClosed: () => closedErr !== null,
   };
 }
 
 class MuxT3ClientImpl {
   readonly descriptor: ExecutionEnvironmentDescriptor;
   readonly serverConfig: ServerConfig;
-  readonly endpoint: T3ServerEndpoint;
+  endpoint: T3ServerEndpoint;
   readonly viaMux = true;
 
   readonly #socketPath: string;
@@ -255,6 +302,10 @@ class MuxT3ClientImpl {
         if (clientRef) clientRef.#onSocketDisconnect(err, sock);
       },
     });
+    const earlyCloseErr = opened.getClosedError();
+    if (earlyCloseErr) {
+      throw earlyCloseErr;
+    }
     const client = new MuxT3ClientImpl({
       socketPath,
       socket: opened.socket,
@@ -332,26 +383,44 @@ class MuxT3ClientImpl {
             return;
           }
           try {
+            const openOnce = () =>
+              openMuxSocket({
+                endpoint: this.endpoint,
+                socketPath: this.#socketPath,
+                helloId: this.#nextId++,
+                onMessage: (msg) => this.#onMessage(msg),
+                onClose: (err, sock) => this.#onSocketDisconnect(err, sock),
+              });
+            const refreshLocalToken = async () => {
+              invalidateCachedLocalToken(this.endpoint.httpBaseUrl);
+              this.endpoint = await discoverT3Server({
+                url: this.endpoint.httpBaseUrl,
+                label: "t3-tern",
+                forceRefreshToken: true,
+              });
+            };
             let opened: OpenedMuxSocket;
             try {
-              opened = await openMuxSocket({
-                endpoint: this.endpoint,
-                socketPath: this.#socketPath,
-                helloId: this.#nextId++,
-                onMessage: (msg) => this.#onMessage(msg),
-                onClose: (err, sock) => this.#onSocketDisconnect(err, sock),
-              });
-            } catch {
-              if (this.#socketPath === defaultMuxSocketPath()) {
-                await ensureMuxDaemonRunning(this.#socketPath);
+              opened = await openOnce();
+            } catch (firstErr) {
+              if (isLoopbackUrl(this.endpoint.httpBaseUrl) && isAuthRejectionError(firstErr)) {
+                await refreshLocalToken();
+                opened = await openOnce();
+              } else {
+                if (this.#socketPath === defaultMuxSocketPath()) {
+                  await ensureMuxDaemonRunning(this.#socketPath);
+                }
+                try {
+                  opened = await openOnce();
+                } catch (secondErr) {
+                  if (isLoopbackUrl(this.endpoint.httpBaseUrl) && isAuthRejectionError(secondErr)) {
+                    await refreshLocalToken();
+                    opened = await openOnce();
+                  } else {
+                    throw secondErr;
+                  }
+                }
               }
-              opened = await openMuxSocket({
-                endpoint: this.endpoint,
-                socketPath: this.#socketPath,
-                helloId: this.#nextId++,
-                onMessage: (msg) => this.#onMessage(msg),
-                onClose: (err, sock) => this.#onSocketDisconnect(err, sock),
-              });
             }
             if (this.#closed) {
               try {
@@ -361,6 +430,10 @@ class MuxT3ClientImpl {
               }
               this.#reconnecting = false;
               return;
+            }
+            const earlyCloseErr = opened.getClosedError();
+            if (earlyCloseErr) {
+              throw earlyCloseErr;
             }
             this.#socket = opened.socket;
             this.#writer = opened.writer;
@@ -561,29 +634,34 @@ class MuxT3ClientImpl {
   async waitForShellSnapshot(timeoutMs = 10_000): Promise<OrchestrationV2ShellSnapshot> {
     return await new Promise<OrchestrationV2ShellSnapshot>((resolve, reject) => {
       let settled = false;
+      let sub: T3SubscriptionHandle | null = null;
       const timer = setTimeout(() => {
         if (settled) return;
         settled = true;
-        void sub.close();
+        void sub?.close();
         reject(new Error(`Timed out after ${timeoutMs}ms waiting for T3 shell snapshot.`));
       }, timeoutMs);
 
-      const sub = this.subscribeShell({
+      sub = this.subscribeShell({
         onSnapshot: (snap) => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
-          void sub.close();
+          void sub?.close();
           resolve(snap);
         },
         onError: (err) => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
-          void sub.close();
+          void sub?.close();
           reject(err instanceof Error ? err : new Error(String(err)));
         },
       });
+
+      if (settled) {
+        void sub.close();
+      }
     });
   }
 
@@ -628,7 +706,12 @@ async function muxOneShot(
   payload: MuxClientRequest,
   timeoutMs: number,
 ): Promise<{ readonly ok: boolean; readonly result?: unknown } | null> {
-  if (!fileExistsRuntime(socketPath)) return null;
+  try {
+    assertSafeMuxSocket(socketPath);
+  } catch (err) {
+    debugLog("mux-client", "Skipping unsafe or missing mux socket", err);
+    return null;
+  }
   try {
     return await new Promise((resolve) => {
       let settled = false;
@@ -775,40 +858,17 @@ export async function ensureMuxDaemonRunning(
     spawnArgs = [process.execPath, selfPath, "daemon", "--socket", socketPath];
   } else {
     repoRoot = dirname(dirname(dirname(selfPath)));
-    const distDir = join(repoRoot, "dist");
-    const distFiles = new Set<string>(
-      (() => {
-        try {
-          return readdirSync(distDir);
-        } catch {
-          return [];
-        }
-      })(),
-    );
     const srcCliPath = join(dirname(dirname(selfPath)), "cli.tsx");
-    spawnArgs = distFiles.has("t3-tern")
-      ? [join(distDir, "t3-tern"), "daemon", "--socket", socketPath]
-      : distFiles.has("t3-tern.aot")
-        ? [
-            process.execPath,
-            "--aot-program-file",
-            join(distDir, "t3-tern.aot"),
-            "daemon",
-            "--socket",
-            socketPath,
-          ]
-        : distFiles.has("t3-tern.js")
-          ? [process.execPath, join(distDir, "t3-tern.js"), "daemon", "--socket", socketPath]
-          : [
-              process.execPath,
-              "--cwd",
-              repoRoot,
-              "run",
-              srcCliPath,
-              "daemon",
-              "--socket",
-              socketPath,
-            ];
+    spawnArgs = [
+      process.execPath,
+      "--cwd",
+      repoRoot,
+      "run",
+      srcCliPath,
+      "daemon",
+      "--socket",
+      socketPath,
+    ];
   }
   const proc = Bun.spawn(spawnArgs, {
     ...(repoRoot ? { cwd: repoRoot } : {}),

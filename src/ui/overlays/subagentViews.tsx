@@ -16,10 +16,12 @@ function mapSubagentTrayStatus(status: OrchestrationV2Subagent["status"]): strin
     case "pending":
       return "queued";
     case "running":
+    case "waiting":
       return "running";
     case "failed":
       return "failed";
     case "cancelled":
+    case "interrupted":
       return "stopped";
     default:
       return "done";
@@ -263,7 +265,11 @@ export function renderQuietSubagentsPill(input: {
 }): JSX.Element | null {
   const subs = input.projection?.subagents ?? [];
   if (subs.length === 0) return null;
-  if (subs.some((s) => s.status === "running")) return null;
+  if (
+    subs.some((s) => s.status === "running" || s.status === "pending" || s.status === "waiting")
+  ) {
+    return null;
+  }
   const total = subs.length;
   const failedCount = subs.filter((s) => s.status === "failed").length;
   return (
@@ -537,7 +543,7 @@ export function renderOmpWorkTapeOverlay(input: {
     const spanState =
       sub.status === "failed"
         ? "err"
-        : sub.status === "running" || sub.status === "pending"
+        : sub.status === "running" || sub.status === "pending" || sub.status === "waiting"
           ? "run"
           : "ok";
     const spanNode = node("row", {
@@ -569,7 +575,9 @@ export function renderOmpWorkTapeOverlay(input: {
     );
   });
 
-  const anyRunning = subagents.some((s) => s.status === "running" || s.status === "pending");
+  const anyRunning = subagents.some(
+    (s) => s.status === "running" || s.status === "pending" || s.status === "waiting",
+  );
 
   const tapeNode = node(
     "col",

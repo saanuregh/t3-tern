@@ -80,6 +80,7 @@ export interface RenderThreadSurfaceInput {
   readonly openModelPicker: () => void;
   readonly openRuntimePicker: () => void;
   readonly openAgentsSheet: () => void;
+  readonly openSnoozePicker: () => void;
   readonly openThreadShell: (cwd: string) => void;
   readonly setDraftEditorMode?: (
     mode: import("../composer/draftEditor.ts").DraftEditorMode,
@@ -544,12 +545,15 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
       onEditDraft: (ev) => {
         applyNativeEdit(draft, ev);
         actions.resetPromptHistoryNav();
-        if (activeThreadId) savedDrafts.set(activeThreadId, draft.text, draft.cursor);
+        const draftKey = activeThreadId ?? (isDraft ? "__draft__" : null);
+        if (draftKey) savedDrafts.set(draftKey, draft.text, draft.cursor);
         search.refreshMentions();
         ctx.render();
       },
       onUndoDraft: () => {
         if (undoDraft(draft)) {
+          const draftKey = activeThreadId ?? (isDraft ? "__draft__" : null);
+          if (draftKey) savedDrafts.set(draftKey, draft.text, draft.cursor);
           search.refreshMentions();
           ctx.render();
         }

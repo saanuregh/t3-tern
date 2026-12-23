@@ -1,6 +1,7 @@
 /** @jsxImportSource @stencil-hq/tern */
-import type { JSX } from "@stencil-hq/tern";
+import type { EditEvent, JSX } from "@stencil-hq/tern";
 import type { ProjectReadFileResult, VcsRef } from "../../t3/contracts.ts";
+import { applyNativeEdit, createDraft } from "../composer/draft.ts";
 import { withTspProps } from "../tern/tspProps.ts";
 import { extractListItemKey, listItemNodeId } from "./modals.tsx";
 
@@ -149,7 +150,9 @@ export function renderBranchAndPrSheet(input: {
   readonly onTab: (tab: "branches" | "pr") => void;
   readonly onSelectRef: (refName: string) => void;
   readonly onSwitchRef: (refName: string) => void;
+  readonly onChangeQuery?: (next: string) => void;
   readonly onClearQuery: () => void;
+  readonly onChangePrReference?: (next: string) => void;
   readonly onTogglePrMode: (mode: "worktree" | "local") => void;
   readonly onPreparePr: () => void;
   readonly onOpenDiffs: () => void;
@@ -230,6 +233,12 @@ export function renderBranchAndPrSheet(input: {
               placeholder="Filter branches…"
               text={input.query}
               cursor={input.query.length}
+              onEdit={(ev: EditEvent) => {
+                if (!input.onChangeQuery) return;
+                const d = createDraft(input.query);
+                applyNativeEdit(d, ev);
+                input.onChangeQuery(d.text);
+              }}
               onAction={{ clear: () => input.onClearQuery() }}
             />
             {input.loading ? (
@@ -307,6 +316,20 @@ export function renderBranchAndPrSheet(input: {
                 placeholder="https://github.com/org/repo/pull/123 or #123"
                 text={input.prReference}
                 cursor={input.prReference.length}
+                onEdit={(ev: EditEvent) => {
+                  if (!input.onChangePrReference) return;
+                  const d = createDraft(input.prReference);
+                  applyNativeEdit(d, ev);
+                  input.onChangePrReference(d.text);
+                }}
+                onSend={() => {
+                  if (input.prReference.trim().length > 0 && !input.prPreparing) {
+                    input.onPreparePr();
+                  }
+                }}
+                onAction={{
+                  clear: () => input.onChangePrReference?.(""),
+                }}
               />
             </field>
             <row key="bp_mode" gap="xs" align="center" wrap>

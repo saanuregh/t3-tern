@@ -148,7 +148,12 @@ export function createThreadActions(deps: ThreadActionsDeps): ThreadActions {
         action: "undo",
         label: "Undo",
         onAction: () => {
-          void apply(active).then(() => deps.notify(labelFor(active)));
+          void apply(active)
+            .then(() => deps.notify(labelFor(active)))
+            .catch((err) => {
+              setError(err);
+              deps.render();
+            });
         },
       });
     } catch (err) {
@@ -215,11 +220,16 @@ export function createThreadActions(deps: ThreadActionsDeps): ThreadActions {
         }
       } catch (err) {
         state.draftLaunching = false;
-        state.draft.text = savedText;
-        state.draft.cursor = savedCursor;
-        deps.pendingAttachments.push(...savedPending);
-        setError(err);
-        deps.render();
+        if (isDraftActive(state)) {
+          if (state.draft.text.length === 0) {
+            state.draft.text = savedText;
+            state.draft.cursor = savedCursor;
+            state.savedDrafts.set("__draft__", savedText, savedCursor);
+          }
+          deps.pendingAttachments.push(...savedPending);
+          setError(err);
+          deps.render();
+        }
       }
     },
 
@@ -251,14 +261,16 @@ export function createThreadActions(deps: ThreadActionsDeps): ThreadActions {
         pushPromptHistory(text);
         return true;
       } catch (err) {
-        if (state.draft.text.length === 0) {
-          state.draft.text = savedText;
-          state.draft.cursor = savedCursor;
-          state.savedDrafts.set(threadId, savedText, savedCursor);
+        if (state.activeThreadId === threadId) {
+          if (state.draft.text.length === 0) {
+            state.draft.text = savedText;
+            state.draft.cursor = savedCursor;
+            state.savedDrafts.set(threadId, savedText, savedCursor);
+          }
+          deps.pendingAttachments.push(...savedPending);
+          setError(err);
+          deps.render();
         }
-        deps.pendingAttachments.push(...savedPending);
-        setError(err);
-        deps.render();
         return false;
       }
     },
@@ -306,7 +318,7 @@ export function createThreadActions(deps: ThreadActionsDeps): ThreadActions {
         if (!sent) return;
       }
       if (deps.pinned && process.env.TERN_PANE) {
-        const handled = await runTernPluginAction("plugin.t3code.jump_next_waiting");
+        const handled = await runTernPluginAction("plugin.t3code.next_waiting_thread");
         if (handled) return;
       }
       if (deps.pinned && client.viaMux && curId) {

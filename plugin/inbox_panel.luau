@@ -118,6 +118,7 @@ local drag_start_x = 0
 local drag_start_w = SIDEBAR_DEFAULT_W
 local drag_scale = 1
 local local_selected_id: string? = nil
+local last_active_thread_id: string? = nil
 local ctx_menu: CtxMenuState? = nil
 local clock_offset_ms = 0
 local last_model_time_ms = 0
@@ -954,8 +955,24 @@ render_panel = function(ui: any)
 		local snoozed_items = filter_items(m.snoozed, q_lower)
 		local settled_items = filter_items(m.settled, q_lower)
 
+		local inbox_groups_order: { string } = {}
+		local inbox_groups_map: { [string]: { InboxThread } } = {}
 		local flat_visible: { InboxThread } = {}
-		append_threads(flat_visible, inbox_items)
+		if group_by_project then
+			for _, t in ipairs(inbox_items) do
+				local gname = if t.project and t.project ~= "" then t.project else "No project"
+				if not inbox_groups_map[gname] then
+					inbox_groups_map[gname] = {}
+					table.insert(inbox_groups_order, gname)
+				end
+				table.insert(inbox_groups_map[gname], t)
+			end
+			for _, gname in ipairs(inbox_groups_order) do
+				append_threads(flat_visible, inbox_groups_map[gname])
+			end
+		else
+			append_threads(flat_visible, inbox_items)
+		end
 		if working_open then append_threads(flat_visible, working_items) end
 		if snoozed_open then append_threads(flat_visible, snoozed_items) end
 		if settled_open then append_threads(flat_visible, settled_items) end
@@ -1091,18 +1108,8 @@ render_panel = function(ui: any)
 			})
 		else
 			if group_by_project then
-				local groups_order: { string } = {}
-				local groups_map: { [string]: { InboxThread } } = {}
-				for _, t in ipairs(inbox_items) do
-					local gname = if t.project and t.project ~= "" then t.project else "No project"
-					if not groups_map[gname] then
-						groups_map[gname] = {}
-						table.insert(groups_order, gname)
-					end
-					table.insert(groups_map[gname], t)
-				end
-				for gi, gname in ipairs(groups_order) do
-					local gitems = groups_map[gname]
+				for gi, gname in ipairs(inbox_groups_order) do
+					local gitems = inbox_groups_map[gname]
 					local ghead = kit.el(inbox_box, "pg_" .. tostring(gi), "div", { class = "t3p-pgrp" })
 					kit.el(ghead, "pgl", "span", { class = "t3p-pgrp-lbl", text = gname })
 					kit.el(ghead, "pgc", "span", { class = "t3p-pgrp-cnt", text = tostring(#gitems) })
@@ -1118,7 +1125,7 @@ render_panel = function(ui: any)
 		end
 
 		-- Bottom pinned collapsible sections
-		local is_filtered = query ~= "" or needs_only
+		local is_filtered = query ~= "" or needs_only or (env_filter ~= nil and env_filter ~= "")
 		local working_total = if is_filtered then #working_items else (m.workingCount or #working_items)
 		local snoozed_total = if is_filtered then #snoozed_items else (m.snoozedCount or #snoozed_items)
 		local settled_total = if is_filtered then #settled_items else (m.settledCount or #settled_items)
@@ -1291,6 +1298,10 @@ end
 return {
 	mount = function(ui: any, model: PanelModel)
 		apply_model(model)
+		last_active_thread_id = latest_model.activeThreadId
+		if local_selected_id == nil and latest_model.activeThreadId then
+			local_selected_id = latest_model.activeThreadId
+		end
 		render_panel(ui)
 		tick_handle = ui.every(15000, function(u: any)
 			clock_offset_ms += 15000
@@ -1300,8 +1311,12 @@ return {
 
 	update = function(ui: any, model: PanelModel)
 		apply_model(model)
-		if latest_model.activeThreadId then
-			local_selected_id = latest_model.activeThreadId
+		local next_active = latest_model.activeThreadId
+		if next_active ~= last_active_thread_id then
+			last_active_thread_id = next_active
+			if next_active then
+				local_selected_id = next_active
+			end
 		end
 		render_panel(ui)
 	end,

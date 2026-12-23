@@ -1,9 +1,4 @@
-import {
-  type ChecklistPhase,
-  type ChecklistStatus,
-  type JSX,
-  type MenuEntry,
-} from "@stencil-hq/tern";
+import { type ChecklistPhase, type ChecklistStatus, type JSX } from "@stencil-hq/tern";
 import {
   type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2ThreadProjection,
@@ -493,35 +488,6 @@ export function renderOmpQueuedRunsRow(
       ) : null}
     </row>
   );
-}
-
-export function buildThreadActionMenuItems(input: {
-  readonly isSettled: boolean;
-  readonly hasWorktree: boolean;
-}): readonly MenuEntry[] {
-  return [
-    { header: "Thread" },
-    {
-      id: "toggle-settle",
-      label: input.isSettled ? "Unsettle thread" : "Settle thread",
-      icon: "check",
-      keys: ["ctrl", "s"],
-    },
-    { id: "snooze-1h", label: "Snooze 1 hour", icon: "clock" },
-    { id: "archive", label: "Archive thread", icon: "archive", danger: true },
-    "-",
-    { header: "Workspace" },
-    { id: "new-thread", label: "New thread…", icon: "plus", keys: ["ctrl", "n"] },
-    { id: "open-diffs", label: "Diffs & checkpoints", icon: "git-diff", keys: ["ctrl", "d"] },
-    {
-      id: "open-shell",
-      label: "Open worktree shell in Tern",
-      icon: "terminal",
-      disabled: !input.hasWorktree ? "Thread has no local workspace path" : undefined,
-    },
-    "-",
-    { id: "open-prefs", label: "Preferences…", icon: "sliders", keys: ["alt", ","] },
-  ];
 }
 
 export function renderRuntimeModeSelect(input: {

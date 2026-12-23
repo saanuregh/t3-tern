@@ -86,6 +86,7 @@ export interface ModalKeySheetsSlice {
   attachPickerSelectedPath: string | undefined;
   getAttachPickerEntries(): readonly ProjectEntry[];
   refreshAttachFilePicker(): void;
+  attachPickedPath?: (relPath: string) => Promise<void>;
   branchSheetTab: "branches" | "pr";
   branchQuery: string;
   branchSelectedRef: string | undefined;
@@ -122,6 +123,7 @@ export interface ThreadModalKeyContext {
   readonly getPrefsRowIds?: () => readonly string[];
   readonly activatePrefsRow?: (rowId: string, dir?: -1 | 1) => void;
   readonly getCurrentEffortControl: () => ResolvedEffortControl | null;
+  readonly getSupportedRuntimeModes?: () => readonly RuntimeMode[];
   readonly getCurrentCwd: () => string | null;
   readonly pickDraftProject: (id: ProjectId) => void;
   readonly openNewThreadDialog: () => void;
@@ -171,9 +173,18 @@ function editQueryField<K extends string>(
   prop: K,
   onChanged: (next: string) => void,
 ): boolean {
+  if (key.name === "enter" && key.shift && !key.ctrl && !key.alt && !key.meta) {
+    return false;
+  }
+  let effectiveKey: Key = key;
+  if (key.name === "paste" || (key.text && /[\r\n]/.test(key.text))) {
+    const clean = (key.text ?? "").replace(/[\r\n]+/g, " ").trim();
+    if (!clean) return false;
+    effectiveKey = { ...key, text: clean };
+  }
   const prev = obj[prop];
   const d = createDraft(prev);
-  if (!applyDraftKey(d, key)) return false;
+  if (!applyDraftKey(d, effectiveKey)) return false;
   if (d.text !== prev) {
     obj[prop] = d.text;
     onChanged(d.text);
@@ -355,10 +366,17 @@ export const SHEET_SPECS: Readonly<Record<Exclude<ThreadModalKind, "none">, Shee
     footerHint: "↑/↓ move · Enter pick · Esc close",
     onKey: (key, ctx) => {
       const { ui } = ctx;
+      const supported = ctx.getSupportedRuntimeModes?.();
+      const filteredModes =
+        supported && supported.length > 0
+          ? RUNTIME_MODES.filter((m) => supported.includes(m.id)).map((m) => m.id)
+          : RUNTIME_MODES.map((m) => m.id);
+      const allowedModes =
+        filteredModes.length > 0 ? filteredModes : RUNTIME_MODES.map((m) => m.id);
       if (
         stepListKey(
           key,
-          RUNTIME_MODES.map((m) => m.id),
+          allowedModes,
           ui.runtimePickerSelected,
           (id) => {
             ui.runtimePickerSelected = id;
@@ -368,7 +386,12 @@ export const SHEET_SPECS: Readonly<Record<Exclude<ThreadModalKind, "none">, Shee
       ) {
         return true;
       }
-      if (key.name === "enter") void ctx.pickRuntimeMode(ui.runtimePickerSelected);
+      if (key.name === "enter") {
+        const picked = allowedModes.includes(ui.runtimePickerSelected)
+          ? ui.runtimePickerSelected
+          : allowedModes[0]!;
+        void ctx.pickRuntimeMode(picked);
+      }
       return true;
     },
   },
@@ -633,7 +656,11 @@ export const SHEET_SPECS: Readonly<Record<Exclude<ThreadModalKind, "none">, Shee
           files.find((f) => f.path === sheets.attachPickerSelectedPath)?.path ?? files[0]?.path;
         if (picked) {
           ctx.setModal("none");
-          void ctx.attachLocalFilePaths([join(ctx.getCurrentCwd() ?? process.cwd(), picked)]);
+          if (sheets.attachPickedPath) {
+            void sheets.attachPickedPath(picked);
+          } else {
+            void ctx.attachLocalFilePaths([join(ctx.getCurrentCwd() ?? process.cwd(), picked)]);
+          }
         }
         return true;
       }
@@ -736,14 +763,22 @@ export const SHEET_SPECS: Readonly<Record<Exclude<ThreadModalKind, "none">, Shee
         ctx.render();
         return true;
       }
-      if (key.name === "enter" && !key.shift && !key.ctrl && !key.alt) {
-        sec.submit();
+      if (key.name === "enter") {
+        if (!key.shift && !key.ctrl && !key.alt) {
+          sec.submit();
+        }
         return true;
+      }
+      let effectiveKey: Key = key;
+      if (key.name === "paste" || (key.text && /[\r\n]/.test(key.text))) {
+        const clean = (key.text ?? "").replace(/[\r\n]+/g, "");
+        if (!clean) return true;
+        effectiveKey = { ...key, text: clean };
       }
       const field = sec.fields[sec.focusedFieldIdx] ?? sec.fields[0]!;
       const cur = sec.getFieldValue(field.key);
       const d = createDraft(cur);
-      if (applyDraftKey(d, key) && d.text !== cur) {
+      if (applyDraftKey(d, effectiveKey) && d.text !== cur) {
         sec.setFieldValue(field.key, d.text);
         ctx.render();
       }

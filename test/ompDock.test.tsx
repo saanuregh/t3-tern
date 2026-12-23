@@ -5,7 +5,6 @@ import {
   applyEffortChoice,
   applyFastModeToggle,
   applyModelOptionValue,
-  buildThreadActionMenuItems,
   deriveContextMeterProps,
   extractLatestTodoPhases,
   extractPendingBackgroundTasks,
@@ -24,6 +23,7 @@ import {
   resolveModelDisplayLabel,
   resolveProviderCapabilities,
 } from "../src/ui/composer/ompDock.tsx";
+import { pickViaCliTool } from "../src/ui/composer/filePicker.ts";
 import { renderThreadPrefs } from "../src/ui/overlays/prefsModal.tsx";
 
 describe("Tern native omp dock and prefs components", () => {
@@ -167,7 +167,7 @@ describe("Tern native omp dock and prefs components", () => {
     expect(extractLatestTodoPhases(allDoneProjection)).toBeNull();
   });
 
-  test("renders quiet runtime mode button and action menu items", () => {
+  test("renders quiet runtime mode button", () => {
     const sel = renderRuntimeModeSelect({
       value: "auto-accept-edits",
       onOpen: () => {},
@@ -177,9 +177,6 @@ describe("Tern native omp dock and prefs components", () => {
     expect(json.k).toBe("button");
     expect(json.p?.variant).toBe("quiet");
     expect(json.p?.text).toBe("Auto");
-
-    const items = buildThreadActionMenuItems({ isSettled: false, hasWorktree: true });
-    expect(items.length).toBeGreaterThan(5);
   });
 
   test("renders native Tern prefs sheet for T3 Code preferences", () => {
@@ -578,5 +575,112 @@ describe("Tern native omp dock and prefs components", () => {
     const expandedJson = JSON.stringify((expanded as unknown as Node).toJSON());
     expect(expandedJson).toContain("Hide details");
     expect(expandedJson).toContain("nix flake check -L --keep-going");
+  });
+
+  test("handles plain-object modelSelection.options in all readers and writers without losing sibling keys", () => {
+    const serverConfig = {
+      providers: [
+        {
+          instanceId: "claude-1",
+          driver: "claudeAgent",
+          models: [
+            {
+              slug: "claude-opus-4-7",
+              name: "Claude Opus 4.7",
+              capabilities: {
+                optionDescriptors: [
+                  {
+                    id: "effort",
+                    label: "Effort",
+                    type: "select",
+                    role: "reasoning",
+                    options: [
+                      { id: "low", label: "Low" },
+                      { id: "medium", label: "Medium", isDefault: true },
+                      { id: "high", label: "High" },
+                    ],
+                  },
+                  {
+                    id: "fastMode",
+                    label: "Fast",
+                    type: "boolean",
+                    currentValue: false,
+                  },
+                  {
+                    id: "contextWindow",
+                    label: "Context window",
+                    type: "select",
+                    options: [
+                      { id: "200k", label: "200k", isDefault: true },
+                      { id: "1m", label: "1M" },
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    } as never;
+
+    // Plain object missing `effort` (forces fallback to getDescriptorStringValue) while setting sibling keys
+    const plainObjSelection = {
+      instanceId: "claude-1",
+      model: "claude-opus-4-7",
+      options: { fastMode: true, contextWindow: "1m" },
+    } as never;
+
+    const effort = resolveEffortControl(serverConfig, plainObjSelection);
+    expect(effort).not.toBeNull();
+    expect(effort!.currentId).toBe("medium");
+
+    const fast = resolveFastModeControl(serverConfig, plainObjSelection);
+    expect(fast).not.toBeNull();
+    expect(fast!.active).toBe(true);
+
+    const extras = resolveExtraModelOptions(serverConfig, plainObjSelection);
+    expect(extras).toHaveLength(1);
+    expect(extras[0]).toMatchObject({ id: "contextWindow", currentId: "1m" });
+
+    // Writers preserve sibling keys from plain-object options
+    const afterEffort = applyEffortChoice(plainObjSelection, effort!.descriptor, "high");
+    expect(afterEffort.options).toEqual([
+      { id: "fastMode", value: true },
+      { id: "contextWindow", value: "1m" },
+      { id: "effort", value: "high" },
+    ]);
+
+    const afterFast = applyFastModeToggle(plainObjSelection, fast!);
+    expect(afterFast.options).toEqual([
+      { id: "contextWindow", value: "1m" },
+      { id: "fastMode", value: false },
+    ]);
+
+    const afterExtra = applyModelOptionValue(plainObjSelection, "contextWindow", "200k");
+    expect(afterExtra.options).toEqual([
+      { id: "fastMode", value: true },
+      { id: "contextWindow", value: "200k" },
+    ]);
+  });
+
+  test("pickViaCliTool preserves leading/trailing spaces in paths and enforces timeoutMs", async () => {
+    const picked = await pickViaCliTool([
+      process.execPath,
+      "-e",
+      "process.stdout.write('/tmp/ leading.txt\\r\\n/tmp/trailing .png\\n')",
+    ]);
+    expect(picked).toEqual({
+      kind: "picked",
+      paths: ["/tmp/ leading.txt", "/tmp/trailing .png"],
+    });
+
+    const startedAt = Date.now();
+    const timedOut = await pickViaCliTool(
+      [process.execPath, "-e", "setTimeout(() => {}, 5000)"],
+      "\n",
+      80,
+    );
+    expect(timedOut).toEqual({ kind: "cancelled" });
+    expect(Date.now() - startedAt).toBeLessThan(2000);
   });
 });

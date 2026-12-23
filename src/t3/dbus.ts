@@ -14,7 +14,11 @@ export function parseDbusUnixSocketPath(address: string | undefined): string | n
       const key = kv.slice(0, eq).trim();
       const val = kv.slice(eq + 1).trim();
       if (key === "path" && val.length > 0) {
-        return decodeURIComponent(val);
+        try {
+          return decodeURIComponent(val);
+        } catch {
+          continue;
+        }
       }
     }
   }
@@ -268,8 +272,19 @@ export class DbusReader {
     const byteLen = this.readUint32();
     this.align(4);
     const end = this.#pos + byteLen;
+    if (end > this.#buf.byteLength) {
+      throw new Error(
+        `D-Bus string array exceeds buffer bounds (${end} > ${this.#buf.byteLength})`,
+      );
+    }
     const out: string[] = [];
-    while (this.#pos < end) out.push(this.readString());
+    while (this.#pos < end) {
+      const before = this.#pos;
+      out.push(this.readString());
+      if (this.#pos <= before) {
+        throw new Error("Non-advancing D-Bus string array loop");
+      }
+    }
     return out;
   }
 
@@ -286,6 +301,9 @@ export class DbusReader {
   }
 
   #endOfSingleType(sig: string, idx: number): number {
+    if (idx >= sig.length) {
+      throw new Error(`Unexpected end of D-Bus signature "${sig}"`);
+    }
     const ch = sig[idx];
     if (ch === "a") return this.#endOfSingleType(sig, idx + 1);
     if (ch === "(" || ch === "{") {
@@ -293,6 +311,9 @@ export class DbusReader {
       let cur = idx + 1;
       while (cur < sig.length && sig[cur] !== close) {
         cur = this.#endOfSingleType(sig, cur);
+      }
+      if (cur >= sig.length || sig[cur] !== close) {
+        throw new Error(`Unterminated D-Bus container in signature "${sig}"`);
       }
       return cur + 1;
     }
@@ -335,14 +356,23 @@ export class DbusReader {
         const byteLen = this.readUint32();
         this.align(this.#alignmentFor(sig, elemStart));
         const endPos = this.#pos + byteLen;
+        if (endPos > this.#buf.byteLength) {
+          throw new Error(
+            `D-Bus array exceeds buffer bounds (${endPos} > ${this.#buf.byteLength})`,
+          );
+        }
         if (elemSig.startsWith("{")) {
           const obj: Record<string, unknown> = {};
           const keyEnd = this.#endOfSingleType(elemSig, 1);
           const keySig = elemSig.slice(1, keyEnd);
           const valSig = elemSig.slice(keyEnd, elemSig.length - 1);
           while (this.#pos < endPos) {
+            const before = this.#pos;
             this.align(8);
             obj[String(this.readValue(keySig))] = this.readValue(valSig);
+            if (this.#pos <= before) {
+              throw new Error(`Non-advancing D-Bus dict array loop for signature "${elemSig}"`);
+            }
           }
           return { value: obj, nextIdx: elemEnd };
         }
@@ -352,7 +382,13 @@ export class DbusReader {
           return { value: bytes, nextIdx: elemEnd };
         }
         const arr: unknown[] = [];
-        while (this.#pos < endPos) arr.push(this.readValue(elemSig));
+        while (this.#pos < endPos) {
+          const before = this.#pos;
+          arr.push(this.readValue(elemSig));
+          if (this.#pos <= before) {
+            throw new Error(`Non-advancing D-Bus array loop for signature "${elemSig}"`);
+          }
+        }
         return { value: arr, nextIdx: elemEnd };
       }
       case "(": {
@@ -364,10 +400,13 @@ export class DbusReader {
           items.push(res.value);
           cur = res.nextIdx;
         }
+        if (cur >= sig.length || sig[cur] !== ")") {
+          throw new Error(`Unterminated D-Bus struct in signature "${sig}"`);
+        }
         return { value: items, nextIdx: cur + 1 };
       }
       default:
-        return { value: undefined, nextIdx: idx + 1 };
+        throw new Error(`Unknown D-Bus signature character "${sig[idx] ?? ""}" in "${sig}"`);
     }
   }
 }
@@ -386,16 +425,25 @@ export interface DecodedDbusMessage {
   readonly bytesConsumed: number;
 }
 
+const MAX_DBUS_MESSAGE_BYTES = 128 * 1024 * 1024;
+
 export function tryDecodeDbusMessage(buf: Uint8Array): DecodedDbusMessage | null {
   if (buf.byteLength < 16) return null;
-  const littleEndian = buf[0] === 0x6c;
+  const endian = buf[0];
+  if (endian !== 0x6c && endian !== 0x42) {
+    throw new Error(`Invalid D-Bus endianness byte: 0x${(endian ?? 0).toString(16)}`);
+  }
+  const littleEndian = endian === 0x6c;
   const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   const type = buf[1]!;
   const bodyLen = view.getUint32(4, littleEndian);
   const serial = view.getUint32(8, littleEndian);
   const fieldsLen = view.getUint32(12, littleEndian);
-  const headerLen = (16 + fieldsLen + 7) & ~7;
+  const headerLen = Math.ceil((16 + fieldsLen) / 8) * 8;
   const totalLen = headerLen + bodyLen;
+  if (totalLen > MAX_DBUS_MESSAGE_BYTES) {
+    throw new Error(`D-Bus message exceeds max size (${totalLen} > ${MAX_DBUS_MESSAGE_BYTES})`);
+  }
   if (buf.byteLength < totalLen) return null;
 
   const reader = new DbusReader(buf.subarray(0, headerLen), littleEndian, 16);
@@ -489,6 +537,14 @@ export class DbusSessionConnection {
         unix: socketPath,
         socket: {
           open(sock) {
+            if (settled) {
+              try {
+                sock.end();
+              } catch {
+                // ignore
+              }
+              return;
+            }
             conn = new DbusSessionConnection(sock, options);
             const uidHex = Buffer.from(
               String(typeof process.getuid === "function" ? process.getuid() : 1000),
@@ -587,7 +643,15 @@ export class DbusSessionConnection {
     }
 
     while (this.#buf.byteLength >= 16) {
-      const parsed = tryDecodeDbusMessage(this.#buf);
+      let parsed: DecodedDbusMessage | null;
+      try {
+        parsed = tryDecodeDbusMessage(this.#buf);
+      } catch (err) {
+        const decodeErr = err instanceof Error ? err : new Error(String(err));
+        this.#failAll(decodeErr);
+        this.close();
+        return;
+      }
       if (!parsed) break;
       this.#buf = this.#buf.slice(parsed.bytesConsumed);
       if (parsed.type === 2 || parsed.type === 3) {

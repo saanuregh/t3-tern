@@ -40,6 +40,146 @@ export function createDiffPanelState(): DiffPanelState {
   };
 }
 
+function unquoteGitPath(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length < 2 || !trimmed.startsWith('"') || !trimmed.endsWith('"')) {
+    return trimmed;
+  }
+  const inner = trimmed.slice(1, -1);
+  const bytes: number[] = [];
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i]!;
+    if (ch === "\\" && i + 1 < inner.length) {
+      const next = inner[i + 1]!;
+      if (next >= "0" && next <= "7") {
+        const oct = inner.slice(i + 1, i + 4);
+        if (/^[0-7]{3}$/.test(oct)) {
+          bytes.push(parseInt(oct, 8));
+          i += 3;
+          continue;
+        }
+      }
+      i += 1;
+      switch (next) {
+        case "\\":
+          bytes.push(0x5c);
+          break;
+        case '"':
+          bytes.push(0x22);
+          break;
+        case "t":
+          bytes.push(0x09);
+          break;
+        case "n":
+          bytes.push(0x0a);
+          break;
+        case "r":
+          bytes.push(0x0d);
+          break;
+        case "b":
+          bytes.push(0x08);
+          break;
+        case "f":
+          bytes.push(0x0c);
+          break;
+        case "v":
+          bytes.push(0x0b);
+          break;
+        case "a":
+          bytes.push(0x07);
+          break;
+        default:
+          for (const b of Buffer.from(next, "utf8")) bytes.push(b);
+          break;
+      }
+    } else {
+      for (const b of Buffer.from(ch, "utf8")) bytes.push(b);
+    }
+  }
+  return Buffer.from(bytes).toString("utf8");
+}
+
+function stripGitPathPrefix(path: string, prefix: "a/" | "b/"): string {
+  return path.startsWith(prefix) ? path.slice(prefix.length) : path;
+}
+
+function readGitDiffHeaderPath(firstLine: string): string | null {
+  if (!firstLine.startsWith("diff --git ")) return null;
+  const rest = firstLine.slice("diff --git ".length).trimEnd();
+  if (!rest) return null;
+
+  // Handle git-quoted tokens: `"a/..." "b/..."`, `"a/..." b/...`, or `a/... "b/..."`
+  if (rest.startsWith('"')) {
+    let endFirst = -1;
+    for (let i = 1; i < rest.length; i += 1) {
+      if (rest[i] === "\\") {
+        i += 1;
+        continue;
+      }
+      if (rest[i] === '"') {
+        endFirst = i;
+        break;
+      }
+    }
+    if (endFirst > 0) {
+      const firstTok = stripGitPathPrefix(unquoteGitPath(rest.slice(0, endFirst + 1)), "a/");
+      const secondRaw = rest.slice(endFirst + 1).trim();
+      if (secondRaw) {
+        return stripGitPathPrefix(unquoteGitPath(secondRaw), "b/");
+      }
+      return firstTok;
+    }
+  }
+
+  if (rest.endsWith('"')) {
+    const quoteIdx = rest.lastIndexOf(' "b/');
+    if (quoteIdx >= 0) {
+      return stripGitPathPrefix(unquoteGitPath(rest.slice(quoteIdx + 1)), "b/");
+    }
+  }
+
+  // Unquoted identical paths (including paths containing `" b/"`): `a/<X> b/<X>`
+  if (rest.startsWith("a/") && rest.length % 2 === 1) {
+    const mid = (rest.length - 1) / 2;
+    if (
+      rest[mid] === " " &&
+      rest.slice(mid + 1, mid + 3) === "b/" &&
+      rest.slice(2, mid) === rest.slice(mid + 3)
+    ) {
+      return rest.slice(mid + 3);
+    }
+  }
+
+  const header = /^a\/(.+?) b\/(.+)$/.exec(rest);
+  return header?.[2] ?? header?.[1] ?? null;
+}
+
+function extractDiffChunkPath(chunk: string, idx: number): string {
+  const plusMatch = /^\+\+\+ (.+)$/m.exec(chunk);
+  if (plusMatch?.[1]) {
+    const raw = plusMatch[1].trim();
+    if (raw !== "/dev/null") {
+      return stripGitPathPrefix(unquoteGitPath(raw), "b/");
+    }
+  }
+
+  const renameToMatch = /^rename to (.+)$/m.exec(chunk);
+  if (renameToMatch?.[1]) {
+    return unquoteGitPath(renameToMatch[1]);
+  }
+
+  const minusMatch = /^--- (.+)$/m.exec(chunk);
+  if (minusMatch?.[1]) {
+    const raw = minusMatch[1].trim();
+    if (raw !== "/dev/null") {
+      return stripGitPathPrefix(unquoteGitPath(raw), "a/");
+    }
+  }
+
+  const firstLine = chunk.split(/\r?\n/, 1)[0] ?? "";
+  return readGitDiffHeaderPath(firstLine) ?? `file-${idx + 1}`;
+}
+
 export function splitUnifiedDiff(rawDiff: string): ParsedDiffFile[] {
   const trimmed = rawDiff.trim();
   if (trimmed.length === 0) return [];
@@ -49,8 +189,7 @@ export function splitUnifiedDiff(rawDiff: string): ParsedDiffFile[] {
   }
 
   return chunks.map((chunk, idx) => {
-    const header = /^diff --git a\/(.+?) b\/(.+)$/m.exec(chunk);
-    const path = header?.[2] ?? header?.[1] ?? `file-${idx + 1}`;
+    const path = extractDiffChunkPath(chunk, idx);
     let additions = 0;
     let deletions = 0;
     for (const line of chunk.split("\n")) {
@@ -99,7 +238,7 @@ export function renderDiffPanelBody(input: {
         <tabs
           key="diff_tabs"
           variant="segmented"
-          active={state.tab === "checkpoints" || state.tab === "thread" ? state.tab : "checkpoints"}
+          active={state.tab === "checkpoints" ? "checkpoints" : "thread"}
           items={[
             { id: "checkpoints", label: `Checkpoints (${checkpoints.length})` },
             { id: "thread", label: "Thread diff" },

@@ -56,6 +56,33 @@ describe("draft editor state", () => {
     expect(draft.text).toBe("line1\nline2");
   });
 
+  test("steps across surrogate pairs cleanly for Left, Right, Backspace, and Delete", () => {
+    const draft = createDraft("a😀b");
+    expect(draft.cursor).toBe(4);
+
+    // Move left past 'b', then past '😀' (2 UTF-16 code units)
+    applyDraftKey(draft, { name: "left" } as Key);
+    expect(draft.cursor).toBe(3);
+    applyDraftKey(draft, { name: "left" } as Key);
+    expect(draft.cursor).toBe(1);
+
+    // Move right across '😀' in a single step
+    applyDraftKey(draft, { name: "right" } as Key);
+    expect(draft.cursor).toBe(3);
+
+    // Backspace deletes the entire emoji without leaving a lone surrogate
+    applyDraftKey(draft, { name: "backspace" } as Key);
+    expect(draft.text).toBe("ab");
+    expect(draft.cursor).toBe(1);
+
+    // Forward Delete deletes the entire emoji without leaving a lone surrogate
+    const draft2 = createDraft("a🚀b");
+    draft2.cursor = 1;
+    applyDraftKey(draft2, { name: "delete" } as Key);
+    expect(draft2.text).toBe("ab");
+    expect(draft2.cursor).toBe(1);
+  });
+
   test("computes atomic editor decorations for @files, $skills, and /commands", () => {
     const text = "/plan check @src/cli.tsx with $sr-debug ";
     const decors = computeDraftDecorations(text, text.length);

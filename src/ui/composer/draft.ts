@@ -60,6 +60,39 @@ export function undoDraft(draft: DraftState): boolean {
   return true;
 }
 
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function prevCharIndex(text: string, cursor: number): number {
+  if (cursor <= 0) return 0;
+  const prev = cursor - 1;
+  if (
+    prev > 0 &&
+    isLowSurrogate(text.charCodeAt(prev)) &&
+    isHighSurrogate(text.charCodeAt(prev - 1))
+  ) {
+    return prev - 1;
+  }
+  return prev;
+}
+
+function nextCharIndex(text: string, cursor: number): number {
+  if (cursor >= text.length) return text.length;
+  if (
+    cursor + 1 < text.length &&
+    isHighSurrogate(text.charCodeAt(cursor)) &&
+    isLowSurrogate(text.charCodeAt(cursor + 1))
+  ) {
+    return cursor + 2;
+  }
+  return cursor + 1;
+}
+
 export function applyDraftKey(draft: DraftState, key: Key): boolean {
   if (key.ctrl && key.name === "z") {
     return undoDraft(draft);
@@ -84,8 +117,9 @@ export function applyDraftKey(draft: DraftState, key: Key): boolean {
       draft.text = trimmed + draft.text.slice(draft.cursor);
       draft.cursor = trimmed.length;
     } else {
-      draft.text = draft.text.slice(0, draft.cursor - 1) + draft.text.slice(draft.cursor);
-      draft.cursor -= 1;
+      const prev = prevCharIndex(draft.text, draft.cursor);
+      draft.text = draft.text.slice(0, prev) + draft.text.slice(draft.cursor);
+      draft.cursor = prev;
     }
     return true;
   }
@@ -98,7 +132,8 @@ export function applyDraftKey(draft: DraftState, key: Key): boolean {
       const rest = after.replace(/^\s*\S+/, "");
       draft.text = draft.text.slice(0, draft.cursor) + rest;
     } else {
-      draft.text = draft.text.slice(0, draft.cursor) + draft.text.slice(draft.cursor + 1);
+      const next = nextCharIndex(draft.text, draft.cursor);
+      draft.text = draft.text.slice(0, draft.cursor) + draft.text.slice(next);
     }
     return true;
   }
@@ -110,7 +145,7 @@ export function applyDraftKey(draft: DraftState, key: Key): boolean {
       const trimmed = before.replace(/\s*\S+\s*$/, "");
       draft.cursor = trimmed.length;
     } else {
-      draft.cursor -= 1;
+      draft.cursor = prevCharIndex(draft.text, draft.cursor);
     }
     return true;
   }
@@ -122,7 +157,7 @@ export function applyDraftKey(draft: DraftState, key: Key): boolean {
       const match = /^\s*\S+/.exec(after);
       draft.cursor = match ? draft.cursor + match[0].length : draft.text.length;
     } else {
-      draft.cursor += 1;
+      draft.cursor = nextCharIndex(draft.text, draft.cursor);
     }
     return true;
   }

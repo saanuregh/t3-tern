@@ -168,7 +168,7 @@ export function createDbusSecretStore(socketPath: string): SecretStore {
         });
         body.writeBoolean(true);
 
-        await conn.call({
+        const reply = await conn.call({
           destination: SECRET_SERVICE_DEST,
           path: SECRET_DEFAULT_COLLECTION,
           iface: "org.freedesktop.Secret.Collection",
@@ -176,6 +176,14 @@ export function createDbusSecretStore(socketPath: string): SecretStore {
           signature: "a{sv}(oayays)b",
           body: body.toUint8Array(),
         });
+        const r = new DbusReader(reply.body, reply.littleEndian, 0);
+        const itemPath = r.readString();
+        const promptPath = r.readString();
+        if (!itemPath || itemPath === "/" || promptPath !== "/") {
+          throw new Error(
+            `D-Bus Secret Service CreateItem requires interactive unlock/prompt (item=${itemPath}, prompt=${promptPath})`,
+          );
+        }
       });
     },
 
@@ -184,12 +192,20 @@ export function createDbusSecretStore(socketPath: string): SecretStore {
         const { unlocked } = await searchSecretItems(conn, service, name);
         if (unlocked.length === 0) return false;
         for (const itemPath of unlocked) {
-          await conn.call({
+          const reply = await conn.call({
             destination: SECRET_SERVICE_DEST,
             path: itemPath,
             iface: "org.freedesktop.Secret.Item",
             member: "Delete",
           });
+          if (reply.body.byteLength >= 4) {
+            const promptPath = new DbusReader(reply.body, reply.littleEndian, 0).readString();
+            if (promptPath !== "/") {
+              throw new Error(
+                `D-Bus Secret Service Item.Delete requires interactive unlock/prompt (prompt=${promptPath})`,
+              );
+            }
+          }
         }
         return true;
       });
@@ -279,7 +295,10 @@ export async function getDefaultSecretStore(options?: {
       }
 
       return NOOP_SECRET_STORE;
-    })();
+    })().catch((err) => {
+      cachedStorePromise = null;
+      throw err;
+    });
   }
   return await cachedStorePromise;
 }

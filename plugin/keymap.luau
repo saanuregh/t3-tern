@@ -148,6 +148,7 @@ local WK_KEY_LABELS: { [string]: string } = {
 	backspace = "⌫",
 	tab = "⇥",
 	["shift+a"] = "⇧A",
+	["shift+s"] = "⇧S",
 }
 
 local WK_SHORT_LABELS: { [string]: string } = {
@@ -406,25 +407,46 @@ function M.create(): KeymapRuntime
 			end
 		end
 
+		-- Collect T3's own direct chords so a candidate leader cannot collide with them
+		local t3_direct_binds: { { id: string, chord: string } } = {}
+		for _, spec in ipairs(catalog.commands) do
+			if type(spec.direct) == "table" then
+				for _, d in ipairs(spec.direct) do
+					local low = string.lower(d)
+					if low ~= "" then
+						table.insert(t3_direct_binds, { id = spec.id, chord = low })
+					end
+				end
+			end
+		end
+
 		for _, spec in ipairs(catalog.commands) do
 			local keys = expand_keys(spec, leader)
 			for _, k in ipairs(keys) do
-				-- If the user explicitly customized this chord in settings.json, skip
-				if not user_binds[k] then
-					local found_clash: string? = nil
+				local found_clash: string? = nil
+				if spec.isLeaderTrigger == true then
+					for _, own in ipairs(t3_direct_binds) do
+						if own.id ~= spec.id and sequences_overlap(k, own.chord) then
+							found_clash = "plugin.t3code." .. own.id .. " (" .. format_chord(own.chord) .. ")"
+							break
+						end
+					end
+				end
+				-- If the user explicitly customized this chord in settings.json, skip external check
+				if found_clash == nil and not user_binds[k] then
 					for _, ext in ipairs(external_binds) do
 						if sequences_overlap(k, ext.chord) then
 							found_clash = ext.action .. " (" .. format_chord(ext.chord) .. ")"
 							break
 						end
 					end
-					if found_clash then
-						table.insert(conflicts, {
-							id = spec.id,
-							chord = k,
-							heldBy = found_clash,
-						})
-					end
+				end
+				if found_clash then
+					table.insert(conflicts, {
+						id = spec.id,
+						chord = k,
+						heldBy = found_clash,
+					})
 				end
 			end
 		end
@@ -455,17 +477,25 @@ function M.create(): KeymapRuntime
 			cx:toast("error", "T3 Code", err or "Invalid leader chord")
 			return
 		end
-		-- Pre-check against Tern's live keymap BEFORE saving or re-registering
+		-- Pre-check against Tern's live keymap and T3's own direct chords BEFORE saving or re-registering;
+		-- only block on conflicts affecting the candidate leader chord itself (not unrelated direct chords).
 		local conflicts = check_conflicts(cx, chord)
-		if #conflicts > 0 then
-			local first = conflicts[1]
+		local leader_conflict: KeymapConflict? = nil
+		for _, c in ipairs(conflicts) do
+			local c_spec = spec_by_id[c.id]
+			if (c_spec ~= nil and c_spec.isLeaderTrigger == true) or sequences_overlap(c.chord, chord) then
+				leader_conflict = c
+				break
+			end
+		end
+		if leader_conflict ~= nil then
 			cx:toast(
 				"error",
 				"T3 Code",
 				string.format(
 					"Cannot use %s: conflicts with %s",
 					format_chord(chord),
-					first.heldBy
+					leader_conflict.heldBy
 				)
 			)
 			return

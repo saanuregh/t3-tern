@@ -98,4 +98,30 @@ describe("persistent thread draft store", () => {
       rmSync(filePath, { force: true });
     }
   });
+
+  test("deleting a nonexistent draft does not wipe a sibling tab's later draft on flush", () => {
+    const filePath = tempDraftPath("no-phantom-delete");
+    try {
+      const tab1 = createThreadDraftStore({ filePath, debounceMs: 5_000 });
+      const tab2 = createThreadDraftStore({ filePath, debounceMs: 5_000 });
+
+      // Tab 1 switches away from th_empty (which has no draft anywhere)
+      tab1.delete("th_empty");
+
+      // Sibling tab 2 later creates and flushes a draft for th_empty
+      tab2.set("th_empty", "Draft created in tab 2", 22);
+      tab2.flush();
+
+      // Tab 1 edits an unrelated thread and flushes — must NOT wipe tab 2's draft for th_empty
+      tab1.set("th_other", "Tab 1 draft", 11);
+      tab1.flush();
+
+      const verify = createThreadDraftStore({ filePath });
+      expect(verify.get("th_empty")?.text).toBe("Draft created in tab 2");
+      expect(verify.get("th_other")?.text).toBe("Tab 1 draft");
+      expect(tab1.get("th_empty")?.text).toBe("Draft created in tab 2");
+    } finally {
+      rmSync(filePath, { force: true });
+    }
+  });
 });

@@ -745,7 +745,7 @@ function toolTitle(item: OrchestrationV2TurnItem): string {
       return (
         item.remoteChild?.title ||
         item.title ||
-        item.prompt.split("\n")[0]?.slice(0, 60) ||
+        (item.prompt ?? "").split("\n")[0]?.slice(0, 60) ||
         "Subagent"
       );
     default:
@@ -1298,7 +1298,7 @@ export function buildSecretElicitationParams(
         ...(f.description ? { description: f.description } : {}),
         ...(isSecret ? { _meta: { codex: { isSecret: true } } } : {}),
       };
-      if (f.required || !f.optional) {
+      if (f.required ?? !f.optional) {
         required.push(f.name);
       }
     }

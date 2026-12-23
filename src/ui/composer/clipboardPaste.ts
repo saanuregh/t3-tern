@@ -7,6 +7,8 @@ const TEXT_MIME_PRIORITY = ["text/plain;charset=utf-8", "text/plain"] as const;
 
 export const ENABLE_OSC_5522 = "\x1b[?5522h";
 export const DISABLE_OSC_5522 = "\x1b[?5522l";
+export const MAX_OSC_5522_PASTE_BYTES = 16 * 1024 * 1024;
+const DEFAULT_IN_FLIGHT_TTL_MS = 30_000;
 
 export interface PastedImageEvent {
   readonly mimeType: string;
@@ -18,6 +20,9 @@ export interface Osc5522Callbacks {
   readonly writeOutput: (chunk: string) => void;
   readonly onImagePaste: (event: PastedImageEvent) => void;
   readonly onTextPaste: (text: string) => void;
+  readonly maxBytes?: number;
+  readonly staleTtlMs?: number;
+  readonly now?: () => number;
 }
 
 interface PendingRead {
@@ -25,6 +30,8 @@ interface PendingRead {
   readonly kind: "image" | "text";
   readonly mimeType: string;
   readonly chunks: Buffer[];
+  totalBytes: number;
+  readonly createdAtMs: number;
 }
 
 function decodeBase64Utf8(b64: string): string {
@@ -67,6 +74,9 @@ function mimeExtension(mime: string): string {
  */
 export class Osc5522Interceptor {
   readonly #cb: Osc5522Callbacks;
+  readonly #maxBytes: number;
+  readonly #staleTtlMs: number;
+  readonly #now: () => number;
   #buffer = "";
   #inFlight = new Map<string, PendingRead>();
   #readSeq = 0;
@@ -76,6 +86,22 @@ export class Osc5522Interceptor {
 
   constructor(callbacks: Osc5522Callbacks) {
     this.#cb = callbacks;
+    this.#maxBytes = callbacks.maxBytes ?? MAX_OSC_5522_PASTE_BYTES;
+    this.#staleTtlMs = callbacks.staleTtlMs ?? DEFAULT_IN_FLIGHT_TTL_MS;
+    this.#now = callbacks.now ?? (() => Date.now());
+  }
+
+  /** Number of currently tracked in-flight paste reads (for diagnostics/tests). */
+  get inFlightCount(): number {
+    return this.#inFlight.size;
+  }
+
+  /** Clears buffered/in-flight paste reads when disabling the interceptor. */
+  disable(): void {
+    this.#inFlight.clear();
+    this.#pendingOfferPw = null;
+    this.#pendingOfferTypes = [];
+    this.#buffer = "";
   }
 
   /** True when trailing bytes are held waiting to see if they start `\x1b]5522;`. */
@@ -107,8 +133,9 @@ export class Osc5522Interceptor {
    * Feeds raw bytes from stdin, handles any complete OSC 5522 packets,
    * and returns the remaining non-5522 bytes to forward to Tern's TSP session.
    */
-  feed(chunk: Uint8Array | string): Buffer {
-    const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("latin1");
+  feed(chunk: Buffer | Uint8Array | string): Buffer {
+    const rawBytes = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : Buffer.from(chunk);
+    const text = rawBytes.toString("latin1");
     this.#buffer += text;
 
     const passParts: string[] = [];
@@ -168,7 +195,18 @@ export class Osc5522Interceptor {
     return Buffer.from(passParts.join(""), "latin1");
   }
 
+  #evictStaleInFlight(): void {
+    if (this.#inFlight.size === 0) return;
+    const cutoff = this.#now() - this.#staleTtlMs;
+    for (const [id, entry] of this.#inFlight) {
+      if (entry.createdAtMs < cutoff) {
+        this.#inFlight.delete(id);
+      }
+    }
+  }
+
   #handlePacket(body: string): void {
+    this.#evictStaleInFlight();
     const semi = body.indexOf(";");
     const metaRaw = semi >= 0 ? body.slice(0, semi) : body;
     const payload = semi >= 0 ? body.slice(semi + 1) : "";
@@ -214,7 +252,13 @@ export class Osc5522Interceptor {
     if (!pending) return;
 
     if (status === "DATA" && payload.length > 0) {
-      pending.chunks.push(Buffer.from(payload, "base64"));
+      const decoded = Buffer.from(payload, "base64");
+      if (pending.totalBytes + decoded.byteLength > this.#maxBytes) {
+        this.#inFlight.delete(id);
+        return;
+      }
+      pending.chunks.push(decoded);
+      pending.totalBytes += decoded.byteLength;
       return;
     }
 
@@ -275,6 +319,8 @@ export class Osc5522Interceptor {
       kind: chosenKind,
       mimeType: chosenMime,
       chunks: [],
+      totalBytes: 0,
+      createdAtMs: this.#now(),
     });
 
     const nameB64 = Buffer.from("t3-tern", "utf8").toString("base64");
@@ -293,6 +339,7 @@ export function createOsc5522FilteredInput(callbacks: {
 }): {
   readonly input: TermInput;
   readonly enable: () => void;
+  readonly disable: () => void;
   readonly dispose: () => void;
 } {
   const stdin = process.stdin;
@@ -370,6 +417,15 @@ export function createOsc5522FilteredInput(callbacks: {
     },
   };
 
+  const disable = () => {
+    clearTimers();
+    interceptor.disable();
+    if (enabled && process.stdout.isTTY) {
+      enabled = false;
+      process.stdout.write(DISABLE_OSC_5522);
+    }
+  };
+
   return {
     input,
     enable() {
@@ -377,12 +433,9 @@ export function createOsc5522FilteredInput(callbacks: {
       enabled = true;
       process.stdout.write(ENABLE_OSC_5522);
     },
+    disable,
     dispose() {
-      clearTimers();
-      if (enabled && process.stdout.isTTY) {
-        enabled = false;
-        process.stdout.write(DISABLE_OSC_5522);
-      }
+      disable();
       stdin.off("data", onStdinData);
       pass.end();
     },

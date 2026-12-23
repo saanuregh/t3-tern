@@ -473,6 +473,7 @@ export function computeInboxSnapshot(input: {
     // Match T3 Code's shouldRecedeThreadListRow: read & idle rows step back visually
     const receded =
       !isActiveSelection &&
+      badge.kind !== "approval" &&
       badge.kind !== "input" &&
       badge.kind !== "action" &&
       badge.kind !== "failed" &&
@@ -558,6 +559,7 @@ export function computeInboxSnapshot(input: {
   settledItems.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
 
   const combinedActive = [...inboxItems, ...workingItems];
+  const runningThreads = combinedActive.filter((t) => t.running).length;
   const needsYouThreads = combinedActive.filter((t) => t.needsYou).length;
   const workflowNeedsYou =
     (input.workflows?.questions.length ?? 0) +
@@ -619,7 +621,7 @@ export function computeInboxSnapshot(input: {
     ...(input.sshHost ? { sshHost: input.sshHost } : {}),
     connected: true,
     activeThreads: inboxItems.length + workingItems.length,
-    runningThreads: workingItems.length,
+    runningThreads,
     needsYouThreads,
     workflowNeedsYou,
   };
@@ -633,7 +635,7 @@ export function computeInboxSnapshot(input: {
     activeEnvironmentId: envId,
     connectedChatPanes: input.connectedChatPanes ?? 0,
     activeThreads: inboxItems.length + workingItems.length,
-    runningThreads: workingItems.length,
+    runningThreads,
     needsYouThreads,
     workflowNeedsYou,
     workingCount: workingItems.length,
@@ -688,6 +690,8 @@ export function mergeMultiEnvInboxSnapshots(
   const limits: InboxLimitWindowSummary[] = [];
 
   let anyConnected = false;
+  let totalActiveThreads = 0;
+  let totalRunningThreads = 0;
   let totalNeedsYou = 0;
   let totalWfNeedsYou = 0;
   let totalWorkingCount = 0;
@@ -701,6 +705,8 @@ export function mergeMultiEnvInboxSnapshots(
     if (snap && snap.connected) {
       anyConnected = true;
       primaryConnected ??= src;
+      totalActiveThreads += snap.activeThreads;
+      totalRunningThreads += snap.runningThreads;
       totalNeedsYou += snap.needsYouThreads;
       totalWfNeedsYou += snap.workflowNeedsYou;
       totalWorkingCount += snap.workingCount;
@@ -802,8 +808,8 @@ export function mergeMultiEnvInboxSnapshots(
     activeThreadId: options?.activeThreadId ?? primaryConnected?.snapshot?.activeThreadId ?? null,
     activeEnvironmentId: options?.activeEnvironmentId ?? primaryConnected?.id ?? null,
     connectedChatPanes,
-    activeThreads: inbox.length + working.length,
-    runningThreads: totalWorkingCount,
+    activeThreads: totalActiveThreads,
+    runningThreads: totalRunningThreads,
     needsYouThreads: totalNeedsYou,
     workflowNeedsYou: totalWfNeedsYou,
     workingCount: totalWorkingCount,

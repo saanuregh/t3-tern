@@ -1,12 +1,18 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  buildSystemBrowserArgs,
+  buildTernOpenPathArgs,
   buildTernRemoteFileArgs,
   buildTernRemoteShellArgs,
   buildTernSplitShellArgs,
+  formatOsc7,
   formatOsc7501,
   isValidOsc7501Id,
+  openUrlInTern,
   resolveTernBin,
+  sanitizeOscText,
+  toFileHref,
 } from "../src/ui/tern/ternBlocks.ts";
 
 function decodeOscField(seq: string, key: string): string | null {
@@ -113,5 +119,81 @@ describe("Tern binary resolution ($TERN_EXE)", () => {
       if (prev === undefined) delete process.env.TERN_EXE;
       else process.env.TERN_EXE = prev;
     }
+  });
+});
+
+describe("URL, path, SSH, and OSC hardening", () => {
+  test("validates http(s) URLs in openUrlInTern and uses rundll32 on win32", () => {
+    expect(openUrlInTern("javascript:alert(1)")).toBe(false);
+    expect(openUrlInTern("file:///etc/passwd")).toBe(false);
+    expect(openUrlInTern("   ")).toBe(false);
+
+    expect(buildSystemBrowserArgs("https://example.com/a&b", "win32")).toEqual([
+      "rundll32",
+      "url.dll,FileProtocolHandler",
+      "https://example.com/a&b",
+    ]);
+    expect(buildSystemBrowserArgs("https://example.com", "darwin")).toEqual([
+      "open",
+      "https://example.com",
+    ]);
+    expect(buildSystemBrowserArgs("https://example.com", "linux")).toEqual([
+      "xdg-open",
+      "https://example.com",
+    ]);
+    expect(buildSystemBrowserArgs("file:///tmp/a", "win32")).toBeNull();
+  });
+
+  test("rejects dash-prefixed sshHost and inserts -- separators in remote & local open args", () => {
+    expect(buildTernRemoteFileArgs("-oProxyCommand=id", "/srv/app/a.ts")).toBeNull();
+    expect(buildTernRemoteShellArgs("-oProxyCommand=id", "/srv/app")).toBeNull();
+
+    expect(buildTernRemoteFileArgs("prod", "-weird.ts", { cwd: "/srv/app", line: 5 }, "9")).toEqual(
+      [
+        "tern",
+        "split",
+        "9",
+        "right",
+        "--",
+        "ssh",
+        "-t",
+        "prod",
+        "\"${EDITOR:-vi}\" +5 -- '/srv/app/-weird.ts'",
+      ],
+    );
+    expect(buildTernRemoteShellArgs("prod", "/srv/-dir", "down", "9")).toEqual([
+      "tern",
+      "split",
+      "9",
+      "down",
+      "--",
+      "ssh",
+      "-t",
+      "prod",
+      "cd -- '/srv/-dir' && exec $SHELL -l",
+    ]);
+
+    expect(buildTernOpenPathArgs("-flag.ts", { cwd: "/repo", line: 12 })).toEqual([
+      "tern",
+      "open",
+      "--",
+      "/repo/-flag.ts:12",
+    ]);
+    expect(buildTernOpenPathArgs("-flag.sqlite", { cwd: "/repo", placement: "beside" })).toEqual([
+      "tern",
+      "db",
+      "--split",
+      "right",
+      "--",
+      "/repo/-flag.sqlite",
+    ]);
+  });
+
+  test("strips C1 control chars in sanitizeOscText and encodes # and ? in file URIs and OSC 7", () => {
+    expect(sanitizeOscText("hello\x1b\x7f\u0085\u009bworld\t!", 64)).toBe("helloworld !");
+    expect(toFileHref("/repo/a#1?b=2.ts", null, 7)).toBe("file:///repo/a%231%3Fb=2.ts#L7");
+    expect(formatOsc7("/repo/dir#1?v=2", "myhost")).toBe(
+      "\x1b]7;file://myhost/repo/dir%231%3Fv=2\x1b\\",
+    );
   });
 });

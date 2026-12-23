@@ -1,4 +1,3 @@
-import { join } from "node:path";
 import type { JSX } from "@stencil-hq/tern";
 import type {
   CheckpointId,
@@ -61,8 +60,7 @@ export function renderThreadOverlayLayer(
   ctx: RenderThreadSurfaceInput,
   d: ThreadOverlayDerived,
 ): JSX.Element | undefined {
-  const { client, state, assets, workspaceSheets, search, actions, isRemoteEnv, remoteSshHost } =
-    ctx;
+  const { client, state, workspaceSheets, search, actions, isRemoteEnv, remoteSshHost } = ctx;
   const { activeModal, activeThreadId, ui } = state;
   const onClose = () => ctx.setModal("none");
   const setError = (err: unknown) => {
@@ -131,6 +129,10 @@ export function renderThreadOverlayLayer(
             ctx.render();
           },
           onPick: ctx.pickDraftProject,
+          onChangeQuery: (next) => {
+            ui.projectPickerQuery = next;
+            ctx.render();
+          },
           onClear: () => {
             ui.projectPickerQuery = "";
             ctx.render();
@@ -287,12 +289,7 @@ export function renderThreadOverlayLayer(
             },
             onSnooze1h: () => {
               if (!activeThreadId) return;
-              runPref(
-                client.snoozeThread(
-                  activeThreadId,
-                  new Date(Date.now() + 60 * 60_000).toISOString(),
-                ),
-              );
+              ctx.openSnoozePicker();
             },
             onArchive: () => {
               if (!activeThreadId) return;
@@ -363,7 +360,7 @@ export function renderThreadOverlayLayer(
           },
           onPick: (relPath) => {
             onClose();
-            void assets.attachLocalFilePaths([join(d.currentCwd ?? process.cwd(), relPath)]);
+            void workspaceSheets.attachPickedPath(relPath);
           },
           onClear: () => {
             workspaceSheets.attachPickerQuery = "";
@@ -446,6 +443,15 @@ export function renderThreadOverlayLayer(
             ctx.render();
           },
           onSwitchRef: (name) => void workspaceSheets.switchToBranch(name),
+          onChangeQuery: (next) => {
+            workspaceSheets.branchQuery = next;
+            workspaceSheets.refreshBranchRefs(next);
+          },
+          onChangePrReference: (next) => {
+            workspaceSheets.prReference = next;
+            workspaceSheets.clearBranchError();
+            ctx.render();
+          },
           onClearQuery: () => {
             workspaceSheets.branchQuery = "";
             workspaceSheets.refreshBranchRefs("");

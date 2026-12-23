@@ -1,13 +1,17 @@
+import { timingSafeEqual } from "node:crypto";
 import {
   chmodSync,
   closeSync,
   existsSync,
+  linkSync,
+  mkdirSync,
   openSync,
   readFileSync,
   statSync,
   unlinkSync,
   writeSync,
 } from "node:fs";
+import { dirname } from "node:path";
 import type { Socket } from "bun";
 import type {
   OrchestrationV2CommandOutputFrame,
@@ -51,7 +55,7 @@ import {
 
 interface SharedThreadStream {
   latest: ThreadStreamState | null;
-  sub: T3SubscriptionHandle;
+  sub: T3SubscriptionHandle | null;
   readonly listeners: Set<(state: ThreadStreamState) => void>;
   readonly errorListeners: Set<(err: string) => void>;
 }
@@ -59,21 +63,21 @@ interface SharedThreadStream {
 interface ReplayableCommandOutputSub {
   readonly threadId: ThreadId;
   readonly itemId: TurnItemId;
-  sub: T3SubscriptionHandle;
+  sub: T3SubscriptionHandle | null;
   readonly onFrame: (frame: OrchestrationV2CommandOutputFrame) => void;
   readonly onError: (err: unknown) => void;
 }
 
 interface ReplayablePromptSuggestionSub {
   readonly threadId: ThreadId;
-  sub: T3SubscriptionHandle;
+  sub: T3SubscriptionHandle | null;
   readonly onSuggestion: (suggestion: OrchestrationV2PromptSuggestion) => void;
   readonly onError: (err: unknown) => void;
 }
 
 interface ReplayableWorktreeSetupSub {
   readonly threadId: ThreadId;
-  sub: T3SubscriptionHandle;
+  sub: T3SubscriptionHandle | null;
   readonly onSnapshot: (snapshot: WorktreeSetupSnapshot | null) => void;
   readonly onError: (err: unknown) => void;
 }
@@ -86,8 +90,8 @@ interface UpstreamEntry {
   workflowsSnapshot: WorkflowRunsSnapshot | null;
   scheduledTasksSnapshot: ScheduledTaskListResult | null;
   activeThreadId: string | null;
-  shellSub: T3SubscriptionHandle;
-  workflowsSub: T3SubscriptionHandle;
+  shellSub: T3SubscriptionHandle | null;
+  workflowsSub: T3SubscriptionHandle | null;
   scheduledTasksSub: T3SubscriptionHandle | null;
   disconnectUnsub: () => void;
   reconnecting: boolean;
@@ -162,46 +166,100 @@ async function isUnixSocketLive(socketPath: string): Promise<boolean> {
   });
 }
 
-function acquireStartupLock(lockPath: string): () => void {
-  const tryCreate = (): number | null => {
-    try {
-      const fd = openSync(lockPath, "wx", 0o600);
-      writeSync(fd, String(process.pid));
-      return fd;
-    } catch {
-      return null;
+function tokensEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.byteLength !== bufB.byteLength) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+function isUpstreamTransportCloseError(msg: string): boolean {
+  return (
+    msg.startsWith("T3 WebSocket ") ||
+    msg.startsWith("T3 RPC socket is closed") ||
+    msg.startsWith("T3 RPC protocol ")
+  );
+}
+
+function ensureSocketParentDir(socketPath: string): void {
+  const dir = dirname(socketPath);
+  if (!existsSync(dir)) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+  const st = statSync(dir);
+  if (!st.isDirectory()) {
+    throw new Error(`Socket parent path is not a directory: ${dir}`);
+  }
+  if (process.platform !== "win32" && typeof process.getuid === "function") {
+    const uid = process.getuid();
+    const isStickyRootTmp = st.uid === 0 && (st.mode & 0o1000) !== 0;
+    if (st.uid !== uid && !isStickyRootTmp) {
+      throw new Error(
+        `Refusing to use socket directory ${dir} owned by uid ${st.uid} (expected ${uid})`,
+      );
     }
-  };
-  let fd = tryCreate();
-  if (fd === null) {
-    try {
-      const ownerPid = Number(readFileSync(lockPath, "utf8").trim());
-      let alive = false;
-      if (Number.isInteger(ownerPid) && ownerPid > 0) {
-        try {
-          process.kill(ownerPid, 0);
-          alive = true;
-        } catch {
-          alive = false;
-        }
-      }
-      if (!alive) {
-        unlinkSync(lockPath);
-        fd = tryCreate();
-      }
-    } catch {
-      // Another starter just finished or unlinked it
+    if (st.uid === uid && !isStickyRootTmp && (st.mode & 0o077) !== 0) {
+      chmodSync(dir, 0o700);
     }
   }
-  if (fd === null) {
+}
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    // Only ESRCH proves the process is gone; EPERM means it exists under another UID.
+    return code !== "ESRCH";
+  }
+}
+
+function acquireStartupLock(lockPath: string): () => void {
+  const tryAcquire = (): boolean => {
+    const tmpPath = `${lockPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
+    try {
+      const fd = openSync(tmpPath, "wx", 0o600);
+      try {
+        writeSync(fd, `${process.pid}\n`);
+      } finally {
+        closeSync(fd);
+      }
+      try {
+        linkSync(tmpPath, lockPath);
+        return true;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code === "EEXIST") return false;
+        throw err;
+      }
+    } finally {
+      try {
+        unlinkSync(tmpPath);
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  let acquired = tryAcquire();
+  if (!acquired) {
+    try {
+      const ownerPid = Number(readFileSync(lockPath, "utf8").trim());
+      if (!isPidAlive(ownerPid)) {
+        unlinkSync(lockPath);
+        acquired = tryAcquire();
+      }
+    } catch {
+      // Another starter may have just released the lock
+      acquired = tryAcquire();
+    }
+  }
+  if (!acquired) {
     throw new Error(`Another mux daemon is already starting (${lockPath})`);
   }
   return () => {
-    try {
-      closeSync(fd!);
-    } catch {
-      // ignore
-    }
     try {
       unlinkSync(lockPath);
     } catch {
@@ -266,6 +324,7 @@ function send(socket: Socket<ClientConnState>, msg: MuxServerMessage): void {
 export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<MuxServerHandle> {
   const socketPath = options.socketPath ?? defaultMuxSocketPath();
   const idleExitMs = options.idleExitMs ?? 5 * 60_000;
+  ensureSocketParentDir(socketPath);
   const releaseLock = acquireStartupLock(`${socketPath}.lock`);
   let ownedSocketIno: number | null = null;
   let resolveStopped!: () => void;
@@ -352,7 +411,92 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
     }
   };
 
+  const teardownUpstreamHandles = async (
+    entry: UpstreamEntry,
+    closeClient: boolean,
+  ): Promise<void> => {
+    entry.disconnectUnsub();
+    entry.disconnectUnsub = () => {};
+
+    const closePromises: Promise<unknown>[] = [];
+    if (entry.shellSub) {
+      const sub = entry.shellSub;
+      entry.shellSub = null;
+      closePromises.push(sub.close().catch(() => {}));
+    }
+    if (entry.workflowsSub) {
+      const sub = entry.workflowsSub;
+      entry.workflowsSub = null;
+      closePromises.push(sub.close().catch(() => {}));
+    }
+    if (entry.scheduledTasksSub) {
+      const sub = entry.scheduledTasksSub;
+      entry.scheduledTasksSub = null;
+      closePromises.push(sub.close().catch(() => {}));
+    }
+    for (const shared of entry.threadStreams.values()) {
+      if (shared.sub) {
+        const sub = shared.sub;
+        shared.sub = null;
+        closePromises.push(sub.close().catch(() => {}));
+      }
+    }
+    for (const holder of entry.commandOutputSubs.values()) {
+      if (holder.sub) {
+        const sub = holder.sub;
+        holder.sub = null;
+        closePromises.push(sub.close().catch(() => {}));
+      }
+    }
+    for (const holder of entry.promptSuggestionSubs.values()) {
+      if (holder.sub) {
+        const sub = holder.sub;
+        holder.sub = null;
+        closePromises.push(sub.close().catch(() => {}));
+      }
+    }
+    for (const holder of entry.worktreeSetupSubs.values()) {
+      if (holder.sub) {
+        const sub = holder.sub;
+        holder.sub = null;
+        closePromises.push(sub.close().catch(() => {}));
+      }
+    }
+    if (closeClient) {
+      closePromises.push(entry.client.close().catch(() => {}));
+    }
+    await Promise.all(closePromises);
+  };
+
+  const handleUpstreamSubError = (
+    entry: UpstreamEntry,
+    err: unknown,
+    forward: (msg: string) => void,
+  ): void => {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (!stopped && (entry.reconnecting || isUpstreamTransportCloseError(msg))) {
+      scheduleUpstreamReconnect(entry);
+      return;
+    }
+    forward(msg);
+  };
+
   const attachUpstreamSubscriptions = (entry: UpstreamEntry): void => {
+    entry.disconnectUnsub();
+    entry.disconnectUnsub = () => {};
+    if (entry.shellSub) {
+      void entry.shellSub.close().catch(() => {});
+      entry.shellSub = null;
+    }
+    if (entry.workflowsSub) {
+      void entry.workflowsSub.close().catch(() => {});
+      entry.workflowsSub = null;
+    }
+    if (entry.scheduledTasksSub) {
+      void entry.scheduledTasksSub.close().catch(() => {});
+      entry.scheduledTasksSub = null;
+    }
+
     entry.shellSub = entry.client.subscribeShell({
       onSnapshot: (snap) => {
         entry.shellSnapshot = snap;
@@ -360,6 +504,11 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
           listener(snap);
         }
         broadcastStatus(entry);
+      },
+      onError: (err) => {
+        handleUpstreamSubError(entry, err, (msg) => {
+          for (const listener of entry.statusErrorListeners) listener(msg);
+        });
       },
     });
     entry.workflowsSub = entry.client.subscribeWorkflows({
@@ -370,6 +519,11 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
         }
         broadcastStatus(entry);
       },
+      onError: (err) => {
+        handleUpstreamSubError(entry, err, (msg) => {
+          for (const listener of entry.statusErrorListeners) listener(msg);
+        });
+      },
     });
     if (entry.scheduledTasksListeners.size > 0) {
       entry.scheduledTasksSub = entry.client.subscribeScheduledTasks({
@@ -378,40 +532,64 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
           for (const listener of entry.scheduledTasksListeners) listener(snap);
         },
         onError: (err) => {
-          const msg = err instanceof Error ? err.message : String(err);
-          for (const listener of entry.scheduledTasksErrorListeners) listener(msg);
+          handleUpstreamSubError(entry, err, (msg) => {
+            for (const listener of entry.scheduledTasksErrorListeners) listener(msg);
+          });
         },
       });
     }
-    // Replay every active thread, commandOutput, and promptSuggestion subscription on the new socket
+    // Replay every active thread, commandOutput, promptSuggestion, and worktreeSetup subscription on the new socket
     for (const [threadId, shared] of entry.threadStreams.entries()) {
+      if (shared.sub) {
+        void shared.sub.close().catch(() => {});
+        shared.sub = null;
+      }
       shared.sub = entry.client.subscribeThread(threadId as ThreadId, {
         onState: (state) => {
           shared.latest = state;
           for (const fn of shared.listeners) fn(state);
         },
         onError: (err) => {
-          const msg = err instanceof Error ? err.message : String(err);
-          for (const fn of shared.errorListeners) fn(msg);
+          handleUpstreamSubError(entry, err, (msg) => {
+            for (const fn of shared.errorListeners) fn(msg);
+          });
         },
       });
     }
     for (const holder of entry.commandOutputSubs.values()) {
+      if (holder.sub) {
+        void holder.sub.close().catch(() => {});
+        holder.sub = null;
+      }
       holder.sub = entry.client.subscribeCommandOutput(holder.threadId, holder.itemId, {
         onFrame: holder.onFrame,
-        onError: holder.onError,
+        onError: (err) => {
+          handleUpstreamSubError(entry, err, (msg) => holder.onError(new Error(msg)));
+        },
       });
     }
     for (const holder of entry.promptSuggestionSubs.values()) {
+      if (holder.sub) {
+        void holder.sub.close().catch(() => {});
+        holder.sub = null;
+      }
       holder.sub = entry.client.subscribePromptSuggestion(holder.threadId, {
         onSuggestion: holder.onSuggestion,
-        onError: holder.onError,
+        onError: (err) => {
+          handleUpstreamSubError(entry, err, (msg) => holder.onError(new Error(msg)));
+        },
       });
     }
     for (const holder of entry.worktreeSetupSubs.values()) {
+      if (holder.sub) {
+        void holder.sub.close().catch(() => {});
+        holder.sub = null;
+      }
       holder.sub = entry.client.subscribeWorktreeSetup(holder.threadId, {
         onSnapshot: holder.onSnapshot,
-        onError: holder.onError,
+        onError: (err) => {
+          handleUpstreamSubError(entry, err, (msg) => holder.onError(new Error(msg)));
+        },
       });
     }
     entry.disconnectUnsub = entry.client.onDisconnect(() => {
@@ -422,8 +600,11 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
   const scheduleUpstreamReconnect = (entry: UpstreamEntry): void => {
     if (stopped || entry.reconnecting || !upstreams.has(entry.key)) return;
     entry.reconnecting = true;
+    entry.disconnectUnsub();
+    entry.disconnectUnsub = () => {};
     const notifyRetry = (msg: string) => {
       for (const fn of entry.statusErrorListeners) fn(msg);
+      for (const fn of entry.scheduledTasksErrorListeners) fn(msg);
       for (const shared of entry.threadStreams.values()) {
         for (const fn of shared.errorListeners) fn(msg);
       }
@@ -469,6 +650,13 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
               return;
             }
 
+            await teardownUpstreamHandles(entry, true);
+            if (stopped || !upstreams.has(entry.key)) {
+              await nextClient.close().catch(() => {});
+              entry.reconnecting = false;
+              return;
+            }
+
             entry.endpoint = nextEndpoint;
             entry.client = nextClient;
             entry.reconnecting = false;
@@ -485,17 +673,56 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
     void attemptReconnect();
   };
 
+  const verifyOrUpgradeUpstreamToken = async (
+    entry: UpstreamEntry,
+    endpoint: T3ServerEndpoint,
+  ): Promise<UpstreamEntry> => {
+    if (tokensEqual(entry.endpoint.bearerToken, endpoint.bearerToken)) {
+      return entry;
+    }
+    if (!endpoint.bearerToken) {
+      throw new Error("Bearer token was rejected");
+    }
+    // Validate the caller's token against upstream before accepting or updating entry.endpoint.
+    const probe = await T3Client.connect(endpoint);
+    if (stopped || !upstreams.has(entry.key)) {
+      await probe.close().catch(() => {});
+      throw new Error("Mux daemon stopped");
+    }
+    entry.endpoint = endpoint;
+    if (entry.reconnecting) {
+      if (entry.reconnectTimer !== null) {
+        clearTimeout(entry.reconnectTimer);
+        entry.reconnectTimer = null;
+      }
+      await teardownUpstreamHandles(entry, true);
+      if (stopped || !upstreams.has(entry.key)) {
+        await probe.close().catch(() => {});
+        throw new Error("Mux daemon stopped");
+      }
+      entry.client = probe;
+      entry.reconnecting = false;
+      entry.reconnectAttempt = 0;
+      attachUpstreamSubscriptions(entry);
+      broadcastStatus(entry);
+    } else {
+      await probe.close().catch(() => {});
+    }
+    return entry;
+  };
+
   const getOrConnectUpstream = async (endpoint: T3ServerEndpoint): Promise<UpstreamEntry> => {
     const key = endpoint.httpBaseUrl;
     const existing = upstreams.get(key);
     if (existing) {
-      // Keep the freshest bearer token if a caller re-authenticated
-      existing.endpoint = endpoint;
-      return existing;
+      return await verifyOrUpgradeUpstreamToken(existing, endpoint);
     }
 
     const inflight = pendingUpstreams.get(key);
-    if (inflight) return await inflight;
+    if (inflight) {
+      const entry = await inflight;
+      return await verifyOrUpgradeUpstreamToken(entry, endpoint);
+    }
 
     const promise = (async () => {
       const client = await T3Client.connect(endpoint);
@@ -511,8 +738,8 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
         workflowsSnapshot: null,
         scheduledTasksSnapshot: null,
         activeThreadId: null,
-        shellSub: { close: async () => {} },
-        workflowsSub: { close: async () => {} },
+        shellSub: null,
+        workflowsSub: null,
         scheduledTasksSub: null,
         disconnectUnsub: () => {},
         reconnecting: false,
@@ -683,15 +910,16 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
           const errListener = (msg: string) => {
             send(socket, { kind: "event", subId: req.subId, eventKind: "error", data: msg });
           };
-          if (!entry.scheduledTasksSub) {
+          if (!entry.scheduledTasksSub && !entry.reconnecting) {
             entry.scheduledTasksSub = entry.client.subscribeScheduledTasks({
               onSnapshot: (snap) => {
                 entry.scheduledTasksSnapshot = snap;
                 for (const fn of entry.scheduledTasksListeners) fn(snap);
               },
               onError: (err) => {
-                const msg = err instanceof Error ? err.message : String(err);
-                for (const fn of entry.scheduledTasksErrorListeners) fn(msg);
+                handleUpstreamSubError(entry, err, (msg) => {
+                  for (const fn of entry.scheduledTasksErrorListeners) fn(msg);
+                });
               },
             });
           }
@@ -708,7 +936,9 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
             }
           });
           send(socket, { kind: "response", id: req.id, ok: true, result: true });
-          if (entry.scheduledTasksSnapshot) {
+          if (entry.reconnecting) {
+            errListener(`Reconnecting to ${entry.client.descriptor.label}…`);
+          } else if (entry.scheduledTasksSnapshot) {
             listener(entry.scheduledTasksSnapshot);
           }
           return;
@@ -774,22 +1004,25 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
           if (!shared) {
             const listeners = new Set<(state: ThreadStreamState) => void>();
             const errorListeners = new Set<(err: string) => void>();
-            const holder = {
-              latest: null as ThreadStreamState | null,
+            const holder: SharedThreadStream = {
+              latest: null,
               listeners,
               errorListeners,
-              sub: null as unknown as T3SubscriptionHandle,
+              sub: null,
             };
-            holder.sub = entry.client.subscribeThread(threadId as ThreadId, {
-              onState: (state) => {
-                holder.latest = state;
-                for (const fn of holder.listeners) fn(state);
-              },
-              onError: (err) => {
-                const msg = err instanceof Error ? err.message : String(err);
-                for (const fn of holder.errorListeners) fn(msg);
-              },
-            });
+            if (!entry.reconnecting) {
+              holder.sub = entry.client.subscribeThread(threadId as ThreadId, {
+                onState: (state) => {
+                  holder.latest = state;
+                  for (const fn of holder.listeners) fn(state);
+                },
+                onError: (err) => {
+                  handleUpstreamSubError(entry, err, (msg) => {
+                    for (const fn of holder.errorListeners) fn(msg);
+                  });
+                },
+              });
+            }
             shared = holder;
             entry.threadStreams.set(threadId, shared);
           }
@@ -809,12 +1042,18 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
             sharedRef.errorListeners.delete(errListener);
             if (sharedRef.listeners.size === 0) {
               entry.threadStreams.delete(threadId);
-              void sharedRef.sub.close().catch(() => {});
+              if (sharedRef.sub) {
+                const sub = sharedRef.sub;
+                sharedRef.sub = null;
+                void sub.close().catch(() => {});
+              }
             }
           });
 
           send(socket, { kind: "response", id: req.id, ok: true, result: true });
-          if (shared.latest) {
+          if (entry.reconnecting) {
+            errListener(`Reconnecting to ${entry.client.descriptor.label}…`);
+          } else if (shared.latest) {
             stateListener(shared.latest);
           }
           return;
@@ -850,18 +1089,29 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
           const holder: ReplayableCommandOutputSub = {
             threadId: req.threadId as ThreadId,
             itemId: req.itemId as TurnItemId,
-            sub: entry.client.subscribeCommandOutput(
-              req.threadId as ThreadId,
-              req.itemId as TurnItemId,
-              { onFrame, onError },
-            ),
+            sub: entry.reconnecting
+              ? null
+              : entry.client.subscribeCommandOutput(
+                  req.threadId as ThreadId,
+                  req.itemId as TurnItemId,
+                  {
+                    onFrame,
+                    onError: (err) => {
+                      handleUpstreamSubError(entry, err, (msg) => onError(new Error(msg)));
+                    },
+                  },
+                ),
             onFrame,
             onError,
           };
           entry.commandOutputSubs.set(subKey, holder);
           socket.data.cleanups.set(req.subId, () => {
             entry.commandOutputSubs.delete(subKey);
-            void holder.sub.close().catch(() => {});
+            if (holder.sub) {
+              const sub = holder.sub;
+              holder.sub = null;
+              void sub.close().catch(() => {});
+            }
           });
           send(socket, { kind: "response", id: req.id, ok: true, result: true });
           return;
@@ -891,17 +1141,25 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
           };
           const holder: ReplayablePromptSuggestionSub = {
             threadId: req.threadId as ThreadId,
-            sub: entry.client.subscribePromptSuggestion(req.threadId as ThreadId, {
-              onSuggestion,
-              onError,
-            }),
+            sub: entry.reconnecting
+              ? null
+              : entry.client.subscribePromptSuggestion(req.threadId as ThreadId, {
+                  onSuggestion,
+                  onError: (err) => {
+                    handleUpstreamSubError(entry, err, (msg) => onError(new Error(msg)));
+                  },
+                }),
             onSuggestion,
             onError,
           };
           entry.promptSuggestionSubs.set(subKey, holder);
           socket.data.cleanups.set(req.subId, () => {
             entry.promptSuggestionSubs.delete(subKey);
-            void holder.sub.close().catch(() => {});
+            if (holder.sub) {
+              const sub = holder.sub;
+              holder.sub = null;
+              void sub.close().catch(() => {});
+            }
           });
           send(socket, { kind: "response", id: req.id, ok: true, result: true });
           return;
@@ -931,17 +1189,25 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
           };
           const holder: ReplayableWorktreeSetupSub = {
             threadId: req.threadId as ThreadId,
-            sub: entry.client.subscribeWorktreeSetup(req.threadId as ThreadId, {
-              onSnapshot,
-              onError,
-            }),
+            sub: entry.reconnecting
+              ? null
+              : entry.client.subscribeWorktreeSetup(req.threadId as ThreadId, {
+                  onSnapshot,
+                  onError: (err) => {
+                    handleUpstreamSubError(entry, err, (msg) => onError(new Error(msg)));
+                  },
+                }),
             onSnapshot,
             onError,
           };
           entry.worktreeSetupSubs.set(subKey, holder);
           socket.data.cleanups.set(req.subId, () => {
             entry.worktreeSetupSubs.delete(subKey);
-            void holder.sub.close().catch(() => {});
+            if (holder.sub) {
+              const sub = holder.sub;
+              holder.sub = null;
+              void sub.close().catch(() => {});
+            }
           });
           send(socket, { kind: "response", id: req.id, ok: true, result: true });
           return;
@@ -1077,7 +1343,17 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
     }
   };
 
-  let listener: ReturnType<typeof Bun.listen<ClientConnState>>;
+  const cleanupSocket = (socket: Socket<ClientConnState>): void => {
+    for (const cleanup of socket.data.cleanups.values()) {
+      cleanup();
+    }
+    socket.data.cleanups.clear();
+    activeSockets.delete(socket);
+    scheduleIdleExit();
+  };
+
+  let listener: ReturnType<typeof Bun.listen<ClientConnState>> | null = null;
+  const prevUmask = typeof process.umask === "function" ? process.umask(0o077) : undefined;
   try {
     listener = Bun.listen<ClientConnState>({
       unix: socketPath,
@@ -1087,7 +1363,17 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
           socket.data = {
             upstreamKey: null,
             cleanups,
-            writer: createBufferedSocketWriter(socket),
+            writer: createBufferedSocketWriter(socket, {
+              onOverflow: () => {
+                debugLog("mux", "Closing wedged client socket after write queue overflow");
+                cleanupSocket(socket);
+                try {
+                  socket.end();
+                } catch {
+                  // ignore
+                }
+              },
+            }),
             feed: createNdjsonLineReader((line) => {
               let parsed: MuxClientRequest;
               try {
@@ -1111,35 +1397,36 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
           socket.data.writer.flush();
         },
         close(socket) {
-          for (const cleanup of socket.data.cleanups.values()) {
-            cleanup();
-          }
-          socket.data.cleanups.clear();
-          activeSockets.delete(socket);
-          scheduleIdleExit();
+          cleanupSocket(socket);
         },
         error(socket) {
-          for (const cleanup of socket.data.cleanups.values()) {
-            cleanup();
-          }
-          socket.data.cleanups.clear();
-          activeSockets.delete(socket);
-          scheduleIdleExit();
+          cleanupSocket(socket);
         },
       },
     });
-    try {
+    if (process.platform !== "win32") {
       chmodSync(socketPath, 0o600);
-      ownedSocketIno = statSync(socketPath).ino;
-    } catch {
-      // Best-effort permission hardening & inode capture
     }
+    ownedSocketIno = statSync(socketPath).ino;
+  } catch (err) {
+    if (listener) {
+      try {
+        listener.stop(true);
+      } catch {
+        // ignore
+      }
+    }
+    throw err;
   } finally {
+    if (prevUmask !== undefined && typeof process.umask === "function") {
+      process.umask(prevUmask);
+    }
     releaseLock();
   }
 
+  const activeListener = listener;
   const stop = async (): Promise<void> => {
-    if (stopped) return;
+    if (stopped) return await stoppedPromise;
     stopped = true;
     if (idleTimer !== null) {
       clearTimeout(idleTimer);
@@ -1157,9 +1444,9 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
     // if another daemon now owns a different inode at socketPath, only unref() so
     // we never delete the live replacement socket.
     if (socketReplaced) {
-      listener.unref();
+      activeListener.unref();
     } else {
-      listener.stop(true);
+      activeListener.stop(true);
     }
     for (const sock of activeSockets) {
       try {
@@ -1170,7 +1457,6 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
     }
     activeSockets.clear();
     for (const entry of upstreams.values()) {
-      entry.disconnectUnsub();
       if (entry.reconnectTimer !== null) {
         clearTimeout(entry.reconnectTimer);
         entry.reconnectTimer = null;
@@ -1179,28 +1465,10 @@ export async function startMuxDaemon(options: MuxServerOptions = {}): Promise<Mu
         clearTimeout(entry.snoozeWakeTimer);
         entry.snoozeWakeTimer = null;
       }
-      for (const stream of entry.threadStreams.values()) {
-        await stream.sub.close().catch(() => {});
-      }
-      for (const holder of entry.commandOutputSubs.values()) {
-        await holder.sub.close().catch(() => {});
-      }
-      for (const holder of entry.promptSuggestionSubs.values()) {
-        await holder.sub.close().catch(() => {});
-      }
-      for (const holder of entry.worktreeSetupSubs.values()) {
-        await holder.sub.close().catch(() => {});
-      }
+      await teardownUpstreamHandles(entry, true);
       entry.commandOutputSubs.clear();
       entry.promptSuggestionSubs.clear();
       entry.worktreeSetupSubs.clear();
-      await entry.shellSub.close().catch(() => {});
-      await entry.workflowsSub.close().catch(() => {});
-      if (entry.scheduledTasksSub) {
-        await entry.scheduledTasksSub.close().catch(() => {});
-        entry.scheduledTasksSub = null;
-      }
-      await entry.client.close().catch(() => {});
     }
     upstreams.clear();
     if (existsSync(socketPath)) {

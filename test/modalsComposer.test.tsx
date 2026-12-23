@@ -11,6 +11,10 @@ import {
   renderSecretSheet,
   renderUnifiedModelOverlay,
 } from "../src/ui/overlays/modals.tsx";
+import {
+  renderOmpWorkTapeOverlay,
+  renderQuietSubagentsPill,
+} from "../src/ui/overlays/subagentViews.tsx";
 import { createThreadSearchController } from "../src/ui/thread/search.ts";
 import type { ThreadPaneState } from "../src/ui/thread/state.ts";
 import { formatOsc7501 } from "../src/ui/tern/ternBlocks.ts";
@@ -395,7 +399,7 @@ describe("native model picker, project picker, and composer dock", () => {
       "ssh",
       "-t",
       "dev.ts.net",
-      "cd '/srv/app' && exec $SHELL -l",
+      "cd -- '/srv/app' && exec $SHELL -l",
     ]);
     expect(
       buildTernRemoteFileArgs(
@@ -412,7 +416,7 @@ describe("native model picker, project picker, and composer dock", () => {
       "ssh",
       "-t",
       "dev.ts.net",
-      "\"${EDITOR:-vi}\" +42 '/srv/app/src/app.ts'",
+      "\"${EDITOR:-vi}\" +42 -- '/srv/app/src/app.ts'",
     ]);
   });
 
@@ -703,5 +707,206 @@ describe("native model picker, project picker, and composer dock", () => {
     state.draft.cursor = 7;
     ctrl.refreshMentions();
     expect(ctrl.getActiveMention()?.query).toBe("m");
+  });
+
+  test("modal inputs wire onEdit/onSend/cursor preservation, auto runtime mode chip, and subagent waiting/interrupted states", () => {
+    // 1. Project picker onEdit -> onChangeQuery
+    const projectQueries: string[] = [];
+    const projNode = renderProjectPicker({
+      projects: [],
+      currentProjectId: null,
+      query: "ab",
+      selectedId: undefined,
+      onSelect: () => {},
+      onPick: () => {},
+      onChangeQuery: (next) => projectQueries.push(next),
+      onClear: () => {},
+      onClose: () => {},
+    });
+    const projInput = findNode(
+      projNode,
+      (n) => n.kind === "input" && (n.props as Record<string, unknown>)?.key === "pp_q",
+    );
+    expect(projInput).not.toBeNull();
+    (
+      (projInput?.handlers as Record<string, unknown> | undefined)?.onEdit as
+        ((ev: { from: number; to: number; text: string; cursor: number }) => void) | undefined
+    )?.({ from: 2, to: 2, text: "c", cursor: 3 });
+    expect(projectQueries).toEqual(["abc"]);
+
+    // 2. Branch/PR sheet onEdit and PR clear action
+    const branchQueries: string[] = [];
+    const prRefs: string[] = [];
+    const brNode = renderBranchAndPrSheet({
+      tab: "branches",
+      cwd: "/repo",
+      query: "ma",
+      refs: [],
+      loading: false,
+      switching: false,
+      prReference: "",
+      prMode: "worktree",
+      prPreparing: false,
+      error: null,
+      onTab: () => {},
+      onSelectRef: () => {},
+      onSwitchRef: () => {},
+      onChangeQuery: (next) => branchQueries.push(next),
+      onClearQuery: () => {},
+      onTogglePrMode: () => {},
+      onPreparePr: () => {},
+      onOpenDiffs: () => {},
+      onClose: () => {},
+    });
+    const bpQ = findNode(
+      brNode,
+      (n) => n.kind === "input" && (n.props as Record<string, unknown>)?.key === "bp_q",
+    );
+    (
+      (bpQ?.handlers as Record<string, unknown> | undefined)?.onEdit as
+        ((ev: { from: number; to: number; text: string; cursor: number }) => void) | undefined
+    )?.({ from: 2, to: 2, text: "in", cursor: 4 });
+    expect(branchQueries).toEqual(["main"]);
+
+    const prNode = renderBranchAndPrSheet({
+      tab: "pr",
+      cwd: "/repo",
+      query: "",
+      refs: [],
+      loading: false,
+      switching: false,
+      prReference: "#12",
+      prMode: "worktree",
+      prPreparing: false,
+      error: null,
+      onTab: () => {},
+      onSelectRef: () => {},
+      onSwitchRef: () => {},
+      onClearQuery: () => {},
+      onChangePrReference: (next) => prRefs.push(next),
+      onTogglePrMode: () => {},
+      onPreparePr: () => {},
+      onOpenDiffs: () => {},
+      onClose: () => {},
+    });
+    const bpPrIn = findNode(
+      prNode,
+      (n) => n.kind === "input" && (n.props as Record<string, unknown>)?.key === "bp_pr_in",
+    );
+    (
+      (bpPrIn?.handlers as Record<string, unknown> | undefined)?.onEdit as
+        ((ev: { from: number; to: number; text: string; cursor: number }) => void) | undefined
+    )?.({ from: 3, to: 3, text: "3", cursor: 4 });
+    (
+      (bpPrIn?.handlers as Record<string, unknown> | undefined)?.onAction as
+        Record<string, () => void> | undefined
+    )?.clear?.();
+    expect(prRefs).toEqual(["#123", ""]);
+
+    // 3. Secret sheet preserves mid-string cursor across edits and guards onSend by canSubmit
+    let secretVal = "abcdef";
+    let submitted = 0;
+    const renderSec = (canSubmit: boolean) =>
+      renderSecretSheet({
+        label: "API_TOKEN",
+        fields: [{ key: "tok", label: "Token" }],
+        focusedFieldIdx: 0,
+        values: { tok: secretVal },
+        canSubmit,
+        onFocusField: () => {},
+        onChangeField: (_k, next) => {
+          secretVal = next;
+        },
+        onSubmit: () => {
+          submitted += 1;
+        },
+        onDecline: () => {},
+        onClose: () => {},
+      });
+    const sec1 = renderSec(false);
+    const secInput1 = findNode(sec1, (n) => n.kind === "input");
+    (
+      (secInput1?.handlers as Record<string, unknown> | undefined)?.onSend as
+        (() => void) | undefined
+    )?.();
+    expect(submitted).toBe(0);
+    (
+      (secInput1?.handlers as Record<string, unknown> | undefined)?.onEdit as
+        ((ev: { from: number; to: number; text: string; cursor: number }) => void) | undefined
+    )?.({ from: 2, to: 2, text: "X", cursor: 3 });
+    expect(secretVal).toBe("abXcdef");
+    const sec2 = renderSec(true);
+    const secInput2 = findNode(sec2, (n) => n.kind === "input");
+    expect((secInput2?.props as Record<string, unknown>)?.cursor).toBe(3);
+    (
+      (secInput2?.handlers as Record<string, unknown> | undefined)?.onSend as
+        (() => void) | undefined
+    )?.();
+    expect(submitted).toBe(1);
+
+    // 4. Unified model overlay includes "auto" permission chip when supported or active
+    const modelOverlay = renderUnifiedModelOverlay({
+      models: [],
+      currentModelId: undefined,
+      query: "",
+      selectedModelId: undefined,
+      effortControl: null,
+      selectedEffortId: undefined,
+      fastModeControl: null,
+      supportedRuntimeModes: ["approval-required", "auto", "full-access"],
+      runtimeMode: "auto",
+      interactionMode: "default",
+      onSelectModel: () => {},
+      onPickModel: () => {},
+      onPickEffort: () => {},
+      onToggleFast: () => {},
+      onPickRuntimeMode: () => {},
+      onTogglePlan: () => {},
+      onClearQuery: () => {},
+      onClose: () => {},
+    }) as unknown as Record<string, unknown>;
+    const stripItems =
+      (
+        (modelOverlay.props as Record<string, unknown>)?.strip as {
+          items?: { id: string; on?: boolean }[];
+        }
+      )?.items ?? [];
+    expect(stripItems.some((s) => s.id === "perm:auto" && s.on === true)).toBe(true);
+
+    // 5. Subagent views handle waiting & interrupted statuses properly
+    const waitingProj = {
+      subagents: [
+        {
+          id: "sub_wait",
+          driver: "claudeAgent",
+          origin: "app_owned",
+          prompt: "Wait on approval",
+          status: "waiting",
+          childThreadId: null,
+          startedAt: "2026-12-23T10:00:00.000Z",
+        },
+        {
+          id: "sub_int",
+          driver: "claudeAgent",
+          origin: "app_owned",
+          prompt: "Stopped early",
+          status: "interrupted",
+          childThreadId: null,
+          startedAt: "2026-12-23T09:59:00.000Z",
+          completedAt: "2026-12-23T09:59:30.000Z",
+        },
+      ],
+    } as never;
+    expect(renderQuietSubagentsPill({ projection: waitingProj, onOpenSheet: () => {} })).toBeNull();
+    const tape = renderOmpWorkTapeOverlay({
+      projection: waitingProj,
+      onOpenChildThread: () => {},
+      onClose: () => {},
+    });
+    const tapeJson = JSON.stringify(tape);
+    expect(tapeJson).toContain('"follow":true');
+    expect(tapeJson).toContain('"status":"running"');
+    expect(tapeJson).toContain('"state":"run"');
+    expect(tapeJson).toContain('"status":"stopped"');
   });
 });

@@ -217,7 +217,11 @@ export class T3Client implements T3Backend {
               const status = (err as { status?: number })?.status;
               if (isLoopbackUrl(nextEndpoint.httpBaseUrl) && (status === 401 || status === 403)) {
                 invalidateCachedLocalToken(nextEndpoint.httpBaseUrl);
-                nextEndpoint = await discoverT3Server({ label: "t3-tern" });
+                nextEndpoint = await discoverT3Server({
+                  url: nextEndpoint.httpBaseUrl,
+                  label: "t3-tern",
+                  forceRefreshToken: true,
+                });
                 const issued = await issueWebSocketTicket({
                   httpBaseUrl: nextEndpoint.httpBaseUrl,
                   bearerToken: nextEndpoint.bearerToken,
@@ -249,6 +253,7 @@ export class T3Client implements T3Backend {
             this.#socket = nextSocket;
             this.#reconnecting = false;
             this.#reconnectAttempt = 0;
+            this.#bindSocketDisconnect();
             this.#configSub = nextSocket.stream<ServerConfigStreamEvent>(
               WS_METHODS.subscribeServerConfig,
               { omitKeybindings: true, sparseSettings: false, usageLimitSources: true },
@@ -259,7 +264,6 @@ export class T3Client implements T3Backend {
                 },
               },
             );
-            this.#bindSocketDisconnect();
             for (const tracked of this.#trackedStreams) {
               tracked.handle = tracked.attach(nextSocket);
             }
@@ -417,7 +421,7 @@ export class T3Client implements T3Backend {
 
       const client = new T3Client({
         descriptor,
-        serverConfig: initialConfig,
+        serverConfig: latestConfig ?? initialConfig,
         endpoint,
         socket,
         configSub,
@@ -605,29 +609,33 @@ export class T3Client implements T3Backend {
   async waitForShellSnapshot(timeoutMs = 10_000): Promise<OrchestrationV2ShellSnapshot> {
     return await new Promise<OrchestrationV2ShellSnapshot>((resolve, reject) => {
       let settled = false;
+      let sub: T3SubscriptionHandle | null = null;
       const timer = setTimeout(() => {
         if (settled) return;
         settled = true;
-        void sub.close();
+        void sub?.close();
         reject(new Error(`Timed out after ${timeoutMs}ms waiting for T3 shell snapshot.`));
       }, timeoutMs);
 
-      const sub = this.subscribeShell({
+      sub = this.subscribeShell({
         onSnapshot: (snap) => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
-          void sub.close();
+          void sub?.close();
           resolve(snap);
         },
         onError: (err) => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
-          void sub.close();
+          void sub?.close();
           reject(err instanceof Error ? err : new Error(String(err)));
         },
       });
+      if (settled) {
+        void sub.close();
+      }
     });
   }
 
@@ -689,7 +697,13 @@ export class T3Client implements T3Backend {
         mimeType: att.mimeType,
         sizeBytes: bytes.byteLength,
       });
-      const uploadUrl = new URL(upload.relativeUrl, this.endpoint.httpBaseUrl).toString();
+      const resolvedUrl = new URL(upload.relativeUrl, this.endpoint.httpBaseUrl);
+      const expectedOrigin = new URL(this.endpoint.httpBaseUrl).origin;
+      if (resolvedUrl.origin !== expectedOrigin) {
+        throw new Error(
+          `Refusing to upload attachment ${att.name} to cross-origin URL ${resolvedUrl.origin} (expected ${expectedOrigin})`,
+        );
+      }
       const headers: Record<string, string> = {
         "Content-Type": att.mimeType,
         "Content-Length": String(bytes.byteLength),
@@ -697,10 +711,12 @@ export class T3Client implements T3Backend {
       if (this.endpoint.bearerToken) {
         headers.Authorization = `Bearer ${this.endpoint.bearerToken}`;
       }
-      const uploadRes = await fetch(uploadUrl, {
+      const uploadRes = await fetch(resolvedUrl.toString(), {
         method: "POST",
         headers,
         body: bytes,
+        redirect: "manual",
+        signal: AbortSignal.timeout(30_000),
       });
       if (!uploadRes.ok) {
         const detail = await uploadRes.text().catch(() => uploadRes.statusText);

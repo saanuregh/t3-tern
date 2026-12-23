@@ -105,6 +105,66 @@ local function normalize_keydown_token(ev: any): string?
 	return low
 end
 
+local function normalize_chord_key(k: string): string
+	local low = string.lower(k)
+	if low == " " or low == "space" then
+		return "space"
+	end
+	if string.sub(low, 1, 6) == "digit_" and #low == 7 then
+		return string.sub(low, 7, 7)
+	end
+	if string.sub(low, 1, 4) == "key_" and #low == 5 then
+		return string.sub(low, 5, 5)
+	end
+	return low
+end
+
+local function matches_leader_chord(ev: any, leader_chord: string?): boolean
+	if type(ev) ~= "table" or type(leader_chord) ~= "string" or leader_chord == "" then
+		return false
+	end
+	local raw = tostring(ev.value or "")
+	if raw == "" then
+		return false
+	end
+	local ev_key = normalize_chord_key(raw)
+	if MODIFIER_ONLY[ev_key] then
+		return false
+	end
+
+	local want_alt = false
+	local want_shift = false
+	local want_ctrl = false
+	local want_meta = false
+	local base_key: string? = nil
+	for part in string.gmatch(string.lower(leader_chord), "[^+]+") do
+		if part == "alt" or part == "opt" or part == "option" then
+			want_alt = true
+		elseif part == "shift" then
+			want_shift = true
+		elseif part == "ctrl" or part == "control" then
+			want_ctrl = true
+		elseif part == "cmd" or part == "meta" or part == "super" then
+			want_meta = true
+		else
+			base_key = normalize_chord_key(part)
+		end
+	end
+	if not base_key or ev_key ~= base_key then
+		return false
+	end
+	if want_alt ~= (ev.alt == true) then
+		return false
+	end
+	if want_shift ~= (ev.shift == true) then
+		return false
+	end
+	if want_ctrl or want_meta then
+		return ev.primary == true or ev.secondary == true
+	end
+	return ev.primary ~= true and ev.secondary ~= true
+end
+
 local function leader_base_key(leader_chord: string?): string?
 	if type(leader_chord) ~= "string" or leader_chord == "" then
 		return nil
@@ -128,6 +188,12 @@ local function render_wk(ui: any)
 				end,
 				keydown = function(a: any, b: any)
 					local ev = extract_ev(a, b)
+					-- Pressing the exact leader chord a second time (e.g. Alt+X -> Alt+X) always opens
+					-- the T3 Hub instead of accidentally firing a single-key command like `x` (stop_thread).
+					if matches_leader_chord(ev, m.leaderChord) then
+						ui.send("wk", "run", "quick_switch")
+						return
+					end
 					local tok = normalize_keydown_token(ev)
 					if not tok then
 						return
@@ -138,7 +204,7 @@ local function render_wk(ui: any)
 					end
 					local map = m.keyMap
 					local cmd_id = if type(map) == "table" then map[tok] else nil
-					-- Pressing the leader's own base key a second time opens the T3 Hub
+					-- Pressing an unbound leader base key (e.g. `;` after `Alt+;`) also opens the T3 Hub
 					if not cmd_id then
 						local base = leader_base_key(m.leaderChord)
 						if base and tok == base then

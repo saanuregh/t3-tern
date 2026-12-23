@@ -11,7 +11,9 @@ import {
   renderProjectedTurnItem,
   type TurnItemRenderCallbacks,
 } from "../src/ui/turn/renderTurnItem.tsx";
+import { summarizeReadFileNames } from "../src/ui/turn/readGroup.tsx";
 import { parseStacktrace } from "../src/ui/turn/stacktrace.ts";
+import { formatDurationShort } from "../src/ui/turn/turnFooter.tsx";
 import { resolvePathAgainstCwd, toFileHref } from "../src/ui/tern/ternBlocks.ts";
 
 function asNode(el: JSX.Element | null): Node {
@@ -1086,5 +1088,175 @@ describe("renderProjectedTurnItem", () => {
       }),
     );
     expect(JSON.stringify(branchSheet.toJSON())).toContain("feat/secret-store");
+  });
+
+  test("hardens web_search hrefs, single-line targets, remote/delete media guards, agent statuses, media links, python frames, and duration rounding", () => {
+    // 1. web_search validates http(s) href and uses native href routing without redundant onClick
+    const webNode = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "web_search",
+          query: "a".repeat(90),
+          results: [
+            { title: "Good", url: "https://docs.stencil.so/tern" },
+            { title: "Bad", url: "javascript:alert(1)" },
+          ],
+        }),
+        makeCallbacks({ onOpenUrl: () => {} }),
+      ),
+    );
+    const webJson = webNode.toJSON();
+    expect(String(webJson.p?.target ?? "").length).toBeLessThanOrEqual(72);
+    const sourcesCol = webNode.children?.[0] as Node;
+    const goodRow = sourcesCol.children?.[0] as Node;
+    const badRow = sourcesCol.children?.[1] as Node;
+    expect(goodRow.toJSON().p?.href).toBe("https://docs.stencil.so/tern");
+    expect(goodRow.toJSON().p?.actions).toEqual({ click: "open", menu: ["open", "copy"] });
+    expect(goodRow.handlers?.onClick).toBeUndefined();
+    expect(badRow.toJSON().p?.href).toBeUndefined();
+    expect(badRow.toJSON().p?.actions).toBeUndefined();
+
+    // 2. command_execution without description uses compactSingleLineTarget (no newline, <=72 chars)
+    const longCmdNoDesc = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "command_execution",
+          input: `echo ${"x".repeat(120)}\nnext line`,
+        }),
+        makeCallbacks(),
+      ),
+    );
+    const cmdTarget = String(longCmdNoDesc.toJSON().p?.target ?? "");
+    expect(cmdTarget).not.toContain("\n");
+    expect(cmdTarget.length).toBeLessThanOrEqual(72);
+
+    // 3. interactiveItems and summarizeReadFileNames clamp targets to <= 72 chars single-line
+    const longLabel = `Line 1\n${"z".repeat(95)}`;
+    const secNode = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "secret_request",
+          label: longLabel,
+          secretStatus: "pending",
+        }),
+        makeCallbacks(),
+      ),
+    );
+    expect(String(secNode.toJSON().p?.target ?? "")).not.toContain("\n");
+    expect(String(secNode.toJSON().p?.target ?? "").length).toBeLessThanOrEqual(72);
+
+    const notifNode = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "notification",
+          source: { kind: "monitor" },
+          outcome: "completed",
+          summary: longLabel,
+        }),
+        makeCallbacks(),
+      ),
+    );
+    expect(String(notifNode.toJSON().p?.target ?? "")).not.toContain("\n");
+    expect(String(notifNode.toJSON().p?.target ?? "").length).toBeLessThanOrEqual(72);
+
+    const readSummary = summarizeReadFileNames([
+      "src/very-long-directory-name/extremely-long-component-filename-one.tsx",
+      "src/very-long-directory-name/extremely-long-component-filename-two.tsx",
+    ]);
+    expect(readSummary).not.toContain("\n");
+    expect(readSummary.length).toBeLessThanOrEqual(72);
+
+    // 4. Remote and deleted media guards suppress local <media> nodes
+    const deletedMedia = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "file_change",
+          fileName: "assets/old.png",
+          operation: "delete",
+        }),
+        makeCallbacks({ isRemote: false }),
+      ),
+    );
+    expect(JSON.stringify(deletedMedia.toJSON())).not.toContain('"k":"media"');
+
+    const remoteMediaChange = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "file_change",
+          fileName: "assets/new.png",
+          operation: "create",
+        }),
+        makeCallbacks({ isRemote: true }),
+      ),
+    );
+    expect(JSON.stringify(remoteMediaChange.toJSON())).not.toContain('"k":"media"');
+
+    const remoteDynMedia = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "dynamic_tool",
+          toolName: "read_file",
+          input: { path: "assets/pic.png" },
+        }),
+        makeCallbacks({ isRemote: true }),
+      ),
+    );
+    expect(JSON.stringify(remoteDynMedia.toJSON())).not.toContain('"k":"media"');
+
+    const remoteMdMedia = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "assistant_message",
+          messageId: "m-rem-md",
+          text: "Look:\n![Shot](/srv/app/shot.png)",
+          streaming: false,
+        }),
+        makeCallbacks({ isRemote: true }),
+      ),
+    );
+    expect(JSON.stringify(remoteMdMedia.toJSON())).not.toContain('"k":"media"');
+
+    // 5. Subagent maps AgentStatus values to valid Tern enum members
+    for (const [rawStatus, expected] of [
+      ["pending", "pending"],
+      ["failed", "failed"],
+      ["cancelled", "aborted"],
+      ["interrupted", "aborted"],
+    ] as const) {
+      const ag = asNode(
+        renderProjectedTurnItem(
+          makeRow({
+            type: "subagent",
+            origin: "app_owned",
+            driver: "claudeAgent",
+            prompt: "Check status",
+            status: rawStatus,
+          }),
+          makeCallbacks(),
+        ),
+      );
+      expect(ag.toJSON().p?.status).toBe(expected);
+    }
+
+    // 6. Media link parsing handles malformed escapes, FILE://localhost/, and query/hash stripping
+    expect(String(extractThreadIdFromLink("conversation://%E0%A4%A"))).toBe("%E0%A4%A");
+    const localMedia = extractMarkdownLocalMedia(
+      "![One](FILE://localhost/tmp/a%20b.png?v=1#top)\n![Two](img/c.webp?w=200#center)",
+      "/repo",
+    );
+    expect(localMedia.map((m) => m.resolvedPath)).toEqual(["/tmp/a b.png", "/repo/img/c.webp"]);
+
+    // 7. Python stacktraces with <string> / <frozen ...> frames are reversed innermost-first
+    const pyFrozen = parseStacktrace(
+      'Traceback (most recent call last):\n  File "<frozen runpy>", line 198, in _run_module_as_main\n  File "<string>", line 1, in <module>\nRuntimeError: nope',
+    );
+    expect(pyFrozen?.frames[0]?.file).toBe("<string>");
+    expect(pyFrozen?.frames[1]?.file).toBe("<frozen runpy>");
+
+    // 8. formatDurationShort avoids "60s" and "1m 60s"
+    expect(formatDurationShort(59_600)).toBe("1m");
+    expect(formatDurationShort(119_600)).toBe("2m");
+    expect(formatDurationShort(125_400)).toBe("2m 5s");
+    expect(formatDurationShort(4_500)).toBe("4.5s");
   });
 });

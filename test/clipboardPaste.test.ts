@@ -96,4 +96,65 @@ describe("OSC 5522 clipboard paste interceptor", () => {
     expect(ic.hasIncompletePacket()).toBe(false);
     expect(ic.feed("hi").toString("utf8")).toBe("hi");
   });
+
+  test("preserves non-ASCII UTF-8 strings passed to feed() without latin1 corruption", () => {
+    const ic = new Osc5522Interceptor({
+      writeOutput: () => {},
+      onImagePaste: () => {},
+      onTextPaste: () => {},
+    });
+
+    const out = ic.feed("héllo 🚀 世界");
+    expect(out.toString("utf8")).toBe("héllo 🚀 世界");
+  });
+
+  test("enforces cumulative byte cap, evicts stale in-flight reads, and clears state on disable()", () => {
+    let nowMs = 1_000;
+    const images: Array<{ mimeType: string; bytes: Uint8Array; name: string }> = [];
+    const texts: string[] = [];
+
+    const ic = new Osc5522Interceptor({
+      writeOutput: () => {},
+      onImagePaste: (ev) => images.push(ev),
+      onTextPaste: (t) => texts.push(t),
+      maxBytes: 8,
+      staleTtlMs: 30_000,
+      now: () => nowMs,
+    });
+
+    const offer = (pwRaw: string, mime: string) => {
+      const pw = Buffer.from(pwRaw).toString("base64");
+      const typesB64 = Buffer.from(mime).toString("base64");
+      ic.feed(
+        `\x1b]5522;type=read:status=OK:pw=${pw}\x1b\\` +
+          `\x1b]5522;type=read:status=DATA:mime=Lg==:pw=${pw};${typesB64}\x1b\\` +
+          `\x1b]5522;type=read:status=DONE:pw=${pw}\x1b\\`,
+      );
+    };
+
+    // 1. Oversized cumulative read (6 + 6 > 8 bytes) is aborted and dropped
+    offer("pw-big", "text/plain");
+    expect(ic.inFlightCount).toBe(1);
+    const chunk6 = Buffer.from("123456", "utf8").toString("base64");
+    ic.feed(`\x1b]5522;type=read:id=p1:status=DATA;${chunk6}\x1b\\`);
+    expect(ic.inFlightCount).toBe(1);
+    ic.feed(`\x1b]5522;type=read:id=p1:status=DATA;${chunk6}\x1b\\`);
+    expect(ic.inFlightCount).toBe(0);
+    ic.feed(`\x1b]5522;type=read:id=p1:status=DONE\x1b\\`);
+    expect(texts).toEqual([]);
+
+    // 2. Stale in-flight read older than TTL is evicted when a later packet arrives
+    offer("pw-stale", "image/png");
+    expect(ic.inFlightCount).toBe(1);
+    nowMs += 31_000;
+    ic.feed(`\x1b]5522;type=read:id=p2:status=DONE\x1b\\`);
+    expect(ic.inFlightCount).toBe(0);
+    expect(images).toEqual([]);
+
+    // 3. disable() clears any remaining in-flight reads
+    offer("pw-active", "text/plain");
+    expect(ic.inFlightCount).toBe(1);
+    ic.disable();
+    expect(ic.inFlightCount).toBe(0);
+  });
 });

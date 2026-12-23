@@ -14,11 +14,32 @@ type PluginFlows = types.PluginFlows
 
 local M = {}
 
-local function trim_text(text: string, max_len: number): string
-	if #text <= max_len then
-		return text
+local function format_browser_error(res: any, err: any, fallback: string): string
+	if type(res) == "table" and res.error ~= nil then
+		if type(res.error) == "table" and type(res.error.message) == "string" and res.error.message ~= "" then
+			return res.error.message
+		end
+		return tostring(res.error)
 	end
-	return string.sub(text, 1, max_len) .. "\n…(truncated)"
+	if err ~= nil then
+		if type(err) == "table" and type(err.message) == "string" and err.message ~= "" then
+			return err.message
+		end
+		return tostring(err)
+	end
+	return fallback
+end
+
+local function path_within_root(path: string, root: string): boolean
+	local norm_path = if path == "/" then "/" else (string.gsub(path, "/+$", ""))
+	local norm_root = if root == "/" then "/" else (string.gsub(root, "/+$", ""))
+	if norm_root == "" or norm_path == "" then
+		return false
+	end
+	if norm_root == "/" then
+		return string.sub(norm_path, 1, 1) == "/"
+	end
+	return norm_path == norm_root or string.sub(norm_path, 1, #norm_root + 1) == norm_root .. "/"
 end
 
 local function list_pending_waiting_threads(api: PluginApi): { any }
@@ -63,6 +84,10 @@ end
 
 function M.register(api: PluginApi, flows: PluginFlows)
 	local km = api.keymap
+
+	local function trim_text(text: string, max_len: number): string
+		return api.truncate_utf8(text, max_len, "\n…(truncated)")
+	end
 
 	-- 1. Request-ID-verified Answer / Approve from any Tern tab (`<leader> A`)
 	km.register_handler("approve_pending", function(cx: any)
@@ -203,18 +228,19 @@ function M.register(api: PluginApi, flows: PluginFlows)
 			return false
 		end
 		aw:next(function(res: any, err: any, c2: any)
-			if err or type(res) ~= "table" or res.error then
+			local data = if type(res) == "table" and type(res.ok) == "table" then res.ok else nil
+			if err or type(res) ~= "table" or res.error or not data then
 				if c2 then
-					c2:toast("warning", "T3 Code", tostring(res and res.error or err or "No browser snapshot available"))
+					c2:toast("warning", "T3 Code", format_browser_error(res, err, "No browser snapshot available"))
 				end
 				return
 			end
-			local url = tostring(res.url or "")
-			local title = tostring(res.title or "Tern Browser")
-			local snap_text = if type(res.snapshot) == "string"
-				then res.snapshot
-				elseif type(res.text) == "string" then res.text
-				else tern.json.encode(res)
+			local url = tostring(data.url or "")
+			local title = tostring(data.title or "Tern Browser")
+			local snap_text = if type(data.snapshot) == "string"
+				then data.snapshot
+				elseif type(data.text) == "string" then data.text
+				else tern.json.encode(data)
 			local payload = string.format(
 				"Browser page context from Tern Browser:\n- Title: %s\n- URL: %s\n\n```text\n%s\n```",
 				title,
@@ -334,8 +360,39 @@ function M.register(api: PluginApi, flows: PluginFlows)
 		local function resolve_target_context(target_cx: any): (string?, string?, string?)
 			local tid = api.find_active_thread_id(target_cx)
 			local meta = if tid then api.find_thread_meta(tid) else nil
-			local cwd = (if type(info.cwd) == "string" and info.cwd ~= "" then info.cwd else nil)
-				or (if meta then api.thread_local_cwd(meta) else nil)
+			local block_cwd = if type(info.cwd) == "string" and info.cwd ~= "" then info.cwd else nil
+			if block_cwd ~= nil then
+				local matches_active = false
+				if type(meta) == "table" and meta.isRemote ~= true then
+					local active_cwd = api.thread_local_cwd(meta)
+					if active_cwd and path_within_root(block_cwd, active_cwd) then
+						matches_active = true
+					elseif type(meta.projectId) == "string" then
+						local projects = api.get_status().projects
+						if type(projects) == "table" then
+							for _, p in ipairs(projects) do
+								if
+									type(p) == "table"
+									and p.id == meta.projectId
+									and p.isRemote ~= true
+									and type(p.workspaceRoot) == "string"
+									and path_within_root(block_cwd, p.workspaceRoot)
+								then
+									matches_active = true
+									break
+								end
+							end
+						end
+					end
+				end
+				if matches_active and type(meta) == "table" then
+					local project_id = if type(meta.projectId) == "string" then meta.projectId else nil
+					return block_cwd, project_id, api.thread_env_id(meta)
+				end
+				-- Block cwd belongs to a different project/repo: let statusStream resolve by cwd
+				return block_cwd, nil, nil
+			end
+			local cwd = if meta then api.thread_local_cwd(meta) else nil
 			local project_id = if type(meta) == "table" and type(meta.projectId) == "string"
 				then meta.projectId
 				else nil
@@ -548,7 +605,7 @@ function M.register(api: PluginApi, flows: PluginFlows)
 		if type(meta) == "table" then
 			if type(meta.prUrls) == "table" then
 				for _, u in ipairs(meta.prUrls) do
-					if type(u) == "string" and u ~= "" then
+					if type(u) == "string" and string.match(u, "^https?://") ~= nil then
 						local pr_num = string.match(u, "/pull/(%d+)")
 						table.insert(items, {
 							label = if pr_num then ("Open linked PR #" .. pr_num) else "Open linked PR",
@@ -562,7 +619,7 @@ function M.register(api: PluginApi, flows: PluginFlows)
 			end
 			if type(meta.issueUrls) == "table" then
 				for _, u in ipairs(meta.issueUrls) do
-					if type(u) == "string" and u ~= "" then
+					if type(u) == "string" and string.match(u, "^https?://") ~= nil then
 						local iss_num = string.match(u, "/issues/(%d+)")
 						table.insert(items, {
 							label = if iss_num then ("Open linked Issue #" .. iss_num) else "Open linked Issue",
@@ -606,7 +663,11 @@ function M.register(api: PluginApi, flows: PluginFlows)
 				return
 			end
 			if type(choice.open_url) == "string" then
-				c2:open(choice.open_url, "beside")
+				if string.match(choice.open_url, "^https?://") ~= nil then
+					c2:open(choice.open_url, "beside")
+				else
+					c2:toast("warning", "T3 Code", "Refused to open non-HTTP URL")
+				end
 				return
 			end
 			if type(choice.tern_cmd) == "string" then
@@ -715,12 +776,17 @@ function M.register(api: PluginApi, flows: PluginFlows)
 					local cards = if type(lane.cards) == "table" then lane.cards else {}
 					for _, card in ipairs(cards) do
 						if not card.done then
+							local card_title = if type(card.text) == "string" and card.text ~= ""
+								then card.text
+								elseif type(card.title) == "string" and card.title ~= "" then card.title
+								else "Untitled card"
 							table.insert(card_items, {
-								label = tostring(card.title or "Untitled card"),
+								label = card_title,
 								detail = lane_title,
 								group = lane_title,
 								icon = "check",
 								card = card,
+								cardTitle = card_title,
 								lane = lane_title,
 							})
 						end
@@ -740,8 +806,9 @@ function M.register(api: PluginApi, flows: PluginFlows)
 						return
 					end
 					local card = picked.card
+					local card_title = tostring(picked.cardTitle or card.text or card.title or "")
 					local lines: { string } = {
-						"Work on board task: **" .. tostring(card.title or "") .. "** (lane: " .. tostring(picked.lane) .. ", board: `" .. tostring(board_path) .. "`)",
+						"Work on board task: **" .. card_title .. "** (lane: " .. tostring(picked.lane) .. ", board: `" .. tostring(board_path) .. "`)",
 					}
 					if type(card.notes) == "string" and card.notes ~= "" then
 						table.insert(lines, "\nNotes:\n" .. trim_text(card.notes, 2000))
@@ -794,14 +861,21 @@ function M.register(api: PluginApi, flows: PluginFlows)
 			return
 		end
 		cx:toast("info", "T3 Code", "Click an element in Tern Browser (Esc cancels)…")
-		cx.browser:call({ op = "pick", block = bpanes[1].pane }):next(function(res: any, err: any, _c2: any)
-			if err or type(res) ~= "table" or res.cancelled or not res.picked then
+		cx.browser:call({ op = "pick", block = bpanes[1].pane }):next(function(res: any, err: any, c2: any)
+			if err or (type(res) == "table" and res.error) then
+				if c2 then
+					c2:toast("warning", "T3 Code", format_browser_error(res, err, "Failed to pick browser element"))
+				end
 				return
 			end
-			local p = res.picked
+			local data = if type(res) == "table" and type(res.ok) == "table" then res.ok else nil
+			if not data or data.cancelled or type(data.picked) ~= "table" then
+				return
+			end
+			local p = data.picked
 			local payload = string.format(
 				"Picked UI element from Tern Browser (%s):\n- Tag: `<%s>` (role: `%s`)\n- Selector: `%s`\n- Text: %s",
-				tostring(res.url or ""),
+				tostring(data.url or ""),
 				tostring(p.tag or ""),
 				tostring(p.role or ""),
 				tostring(p.selector or ""),
@@ -828,16 +902,16 @@ function M.register(api: PluginApi, flows: PluginFlows)
 		end
 		local parked = 0
 		for _, p in ipairs(panes) do
-			local pid = if type(p) == "table" then p.pane else nil
+			local pid = if type(p) == "table" and p.parked ~= true then p.pane else nil
 			if type(pid) == "number" then
 				local tid = api.get_thread_for_pane(pid)
 				if tid then
 					local meta = api.find_thread_meta(tid)
 					if meta and meta.settled == true then
-						local pok = pcall(function()
-							cx.layout:park(pid)
+						local pok, parked_ok = pcall(function()
+							return cx.layout:park(pid)
 						end)
-						if pok then
+						if pok and parked_ok == true then
 							parked += 1
 						end
 					end

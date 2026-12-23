@@ -1,6 +1,14 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { T3Backend } from "./backend.ts";
 import type {
   AuthClientPresentationMetadata,
@@ -42,6 +50,7 @@ export interface SavedEnvironmentEntry {
   readonly tokenStorage?: TokenStorageKind;
   readonly sshHost?: string;
   readonly source: "manual" | "peer-link";
+  readonly syncedFromEnvironmentId?: string;
   readonly enabled: boolean;
   readonly addedAt: string;
 }
@@ -93,10 +102,14 @@ export function loadSavedEnvironments(
         typeof entry === "object" &&
         typeof entry.id === "string" &&
         entry.id.length > 0 &&
+        typeof entry.label === "string" &&
+        entry.label.length > 0 &&
         typeof entry.httpBaseUrl === "string" &&
         entry.httpBaseUrl.length > 0 &&
         typeof entry.wsBaseUrl === "string" &&
         entry.wsBaseUrl.length > 0 &&
+        (entry.sshHost === undefined ||
+          (typeof entry.sshHost === "string" && !entry.sshHost.trim().startsWith("-"))) &&
         ((typeof entry.bearerToken === "string" && entry.bearerToken.length > 0) ||
           entry.tokenStorage === "keychain" ||
           entry.tokenStorage === "dbus-secret-service"),
@@ -118,14 +131,26 @@ export function saveSavedEnvironments(
     version: 1,
     environments: entries,
   };
-  writeFileSync(configPath, `${JSON.stringify(payload, null, 2)}\n`, {
-    encoding: "utf8",
-    mode: 0o600,
-  });
+  const tmpPath = join(dir, `.${basename(configPath)}.${process.pid}.${crypto.randomUUID()}.tmp`);
   try {
-    chmodSync(configPath, 0o600);
-  } catch {
-    // Best-effort permission hardening
+    writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+      flag: "wx",
+    });
+    try {
+      chmodSync(tmpPath, 0o600);
+    } catch {
+      // Best-effort permission hardening
+    }
+    renameSync(tmpPath, configPath);
+  } catch (err) {
+    try {
+      unlinkSync(tmpPath);
+    } catch {
+      // Ignore temp file cleanup errors
+    }
+    throw err;
   }
 }
 
@@ -352,9 +377,14 @@ export async function pairAndSaveRemoteEnvironment(input: {
   readonly label?: string;
   readonly sshHost?: string;
   readonly source?: "manual" | "peer-link";
+  readonly syncedFromEnvironmentId?: string;
   readonly configPath?: string;
   readonly secretStore?: SecretStore;
 }): Promise<PairedEnvironmentResult> {
+  const explicitSsh = input.sshHost?.trim();
+  if (explicitSsh && explicitSsh.startsWith("-")) {
+    throw new Error(`Invalid SSH host "${explicitSsh}": must not start with "-".`);
+  }
   const candidates = [input.url, ...(input.alternateUrls ?? [])]
     .map((u) => u.trim())
     .filter((u) => u.length > 0);
@@ -390,8 +420,9 @@ export async function pairAndSaveRemoteEnvironment(input: {
           return undefined;
         }
       })();
-      const inferredSsh =
-        input.sshHost?.trim() || (hostName && !isLoopbackUrl(httpBaseUrl) ? hostName : undefined);
+      const candidateSsh =
+        explicitSsh || (hostName && !isLoopbackUrl(httpBaseUrl) ? hostName : undefined);
+      const inferredSsh = candidateSsh && !candidateSsh.startsWith("-") ? candidateSsh : undefined;
 
       return await saveEnvironmentWithSecret(
         {
@@ -401,6 +432,9 @@ export async function pairAndSaveRemoteEnvironment(input: {
           wsBaseUrl,
           ...(inferredSsh ? { sshHost: inferredSsh } : {}),
           source: input.source ?? "manual",
+          ...(input.syncedFromEnvironmentId
+            ? { syncedFromEnvironmentId: input.syncedFromEnvironmentId }
+            : {}),
           enabled: true,
           addedAt: new Date().toISOString(),
         },
@@ -485,6 +519,7 @@ export async function resolveEnvironmentEndpoint(options: {
     const localOrigin = readLocalServerOrigin(options.baseDir);
     if (localOrigin) {
       const localEp = await discoverT3Server({
+        url: localOrigin,
         baseDir: options.baseDir,
         label: options.label,
       });
@@ -570,14 +605,20 @@ export async function discoverAllEnvironments(options?: {
   const seenUrls = new Set<string>();
 
   try {
-    const localEp = await discoverT3Server({ baseDir: options?.baseDir });
-    seenUrls.add(localEp.httpBaseUrl);
-    results.push({
-      id: "local",
-      label: "local",
-      isLocal: true,
-      endpoint: localEp,
-    });
+    const localOrigin = readLocalServerOrigin(options?.baseDir);
+    if (localOrigin) {
+      const localEp = await discoverT3Server({
+        url: localOrigin,
+        baseDir: options?.baseDir,
+      });
+      seenUrls.add(localEp.httpBaseUrl);
+      results.push({
+        id: "local",
+        label: "local",
+        isLocal: true,
+        endpoint: localEp,
+      });
+    }
   } catch {
     // Local server may not be running (pure remote workstation)
   }
@@ -655,8 +696,15 @@ export async function syncPeerLinkedEnvironments(
   const removed: SavedEnvironmentEntry[] = [];
   const skipped: { readonly id: string; readonly label: string; readonly reason: string }[] = [];
 
+  const sourceEnvId = String(backend.descriptor.environmentId);
   for (const entry of saved) {
     if (entry.source !== "peer-link") continue;
+    if (
+      entry.syncedFromEnvironmentId !== undefined &&
+      entry.syncedFromEnvironmentId !== sourceEnvId
+    ) {
+      continue;
+    }
     if (activePeerIds.has(entry.id)) continue;
     const res = await removeSavedEnvironmentAsync(entry.id, {
       configPath: options?.configPath,
@@ -699,6 +747,7 @@ export async function syncPeerLinkedEnvironments(
         pairingCode: pairing.credential,
         label: pairing.label || link.label,
         source: "peer-link",
+        syncedFromEnvironmentId: sourceEnvId,
         configPath: options?.configPath,
         secretStore: options?.secretStore,
       });

@@ -1,6 +1,15 @@
-import { chmodSync, existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 export interface T3ServerEndpoint {
   readonly httpBaseUrl: string;
@@ -42,8 +51,56 @@ export function defaultLocalTokenCachePath(): string {
   if (runtimeDir && runtimeDir.length > 0 && existsSync(runtimeDir)) {
     return join(runtimeDir, "t3-tern-local-auth.json");
   }
-  const uid = typeof process.getuid === "function" ? process.getuid() : "user";
-  return join(tmpdir(), `t3-tern-local-auth-${uid}.json`);
+  if (process.platform === "win32") {
+    return join(tmpdir(), "t3-tern-local-auth.json");
+  }
+  const cacheHome = process.env.XDG_CACHE_HOME;
+  const cacheBase = cacheHome && cacheHome.length > 0 ? cacheHome : join(homedir(), ".cache");
+  return join(cacheBase, "t3-tern", "local-auth.json");
+}
+
+function checkSafeCacheFile(cachePath: string): "missing" | "valid" | "unsafe" {
+  let st: ReturnType<typeof lstatSync>;
+  try {
+    st = lstatSync(cachePath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return "missing";
+    return "unsafe";
+  }
+  if (!st.isFile() || st.isSymbolicLink()) return "unsafe";
+  if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
+    return "unsafe";
+  }
+  return "valid";
+}
+
+function writeCacheFileAtomically(cachePath: string, content: string): void {
+  const dir = dirname(cachePath);
+  if (!existsSync(dir)) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    try {
+      chmodSync(dir, 0o700);
+    } catch {
+      // Best-effort directory permission hardening
+    }
+  }
+  const tmpPath = join(dir, `.${basename(cachePath)}.${process.pid}.${crypto.randomUUID()}.tmp`);
+  try {
+    writeFileSync(tmpPath, content, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    try {
+      chmodSync(tmpPath, 0o600);
+    } catch {
+      // Best-effort permission hardening
+    }
+    renameSync(tmpPath, cachePath);
+  } catch (err) {
+    try {
+      unlinkSync(tmpPath);
+    } catch {
+      // Ignore temp file cleanup errors
+    }
+    throw err;
+  }
 }
 
 function readLocalServerRuntime(baseDir?: string): {
@@ -76,7 +133,7 @@ export function readCachedLocalToken(
   nowMs = Date.now(),
 ): string | null {
   if (process.env.T3_TERN_NO_TOKEN_CACHE === "1") return null;
-  if (!existsSync(cachePath)) return null;
+  if (checkSafeCacheFile(cachePath) !== "valid") return null;
   try {
     const data = JSON.parse(readFileSync(cachePath, "utf8")) as LocalTokenCacheFile;
     const entry = data[httpBaseUrl];
@@ -98,8 +155,10 @@ export function writeCachedLocalToken(
 ): void {
   if (process.env.T3_TERN_NO_TOKEN_CACHE === "1") return;
   try {
+    const status = checkSafeCacheFile(cachePath);
+    if (status === "unsafe") return;
     let data: LocalTokenCacheFile = {};
-    if (existsSync(cachePath)) {
+    if (status === "valid") {
       try {
         const parsed = JSON.parse(readFileSync(cachePath, "utf8")) as LocalTokenCacheFile;
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
@@ -114,12 +173,7 @@ export function writeCachedLocalToken(
       pid,
       expiresAtMs: nowMs + LOCAL_TOKEN_CACHE_TTL_MS,
     };
-    writeFileSync(cachePath, `${JSON.stringify(data)}\n`, { encoding: "utf8", mode: 0o600 });
-    try {
-      chmodSync(cachePath, 0o600);
-    } catch {
-      // Best-effort permission hardening
-    }
+    writeCacheFileAtomically(cachePath, `${JSON.stringify(data)}\n`);
   } catch {
     // Cache is strictly best-effort
   }
@@ -129,7 +183,7 @@ export function invalidateCachedLocalToken(
   httpBaseUrl: string,
   cachePath = defaultLocalTokenCachePath(),
 ): void {
-  if (!existsSync(cachePath)) return;
+  if (checkSafeCacheFile(cachePath) !== "valid") return;
   try {
     const parsed = JSON.parse(readFileSync(cachePath, "utf8")) as LocalTokenCacheFile;
     if (parsed && typeof parsed === "object" && httpBaseUrl in parsed) {
@@ -137,7 +191,7 @@ export function invalidateCachedLocalToken(
       if (Object.keys(parsed).length === 0) {
         unlinkSync(cachePath);
       } else {
-        writeFileSync(cachePath, `${JSON.stringify(parsed)}\n`, { encoding: "utf8", mode: 0o600 });
+        writeCacheFileAtomically(cachePath, `${JSON.stringify(parsed)}\n`);
       }
     }
   } catch {
