@@ -211,6 +211,34 @@ export const THREAD_SURFACE_CSS = `
 [data-role="t3.composer.trigger"]:hover {
   background: var(--fill-2);
 }
+[data-role="t3.composer.prov"],
+[data-role="t3.composer.prov-marked"] {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  flex: none;
+}
+[data-role="t3.composer.prov-marked"] {
+  margin-right: 6px;
+}
+[data-role="t3.composer.pmark"] {
+  position: absolute;
+  right: -6px;
+  bottom: -3px;
+  padding: 0.5px 2.5px;
+  border-radius: 3px;
+  font-size: 7.5px;
+  line-height: 1.15;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  background: var(--bg-1);
+  color: var(--t1);
+  border: 1px solid var(--l2);
+  pointer-events: none;
+}
 [data-role="t3.composer.send"] {
   flex: none;
   gap: 6px !important;
@@ -278,6 +306,8 @@ export interface ThreadComposerDockProps {
   readonly runtimeMode: RuntimeMode;
   readonly modelLabel: string;
   readonly modelIcon?: string;
+  readonly providerMark?: string;
+  readonly providerLabel?: string;
   readonly effortControl: ResolvedEffortControl | null;
   readonly fastModeControl: ResolvedFastModeControl | null;
   readonly isRemoteEnv: boolean;
@@ -344,6 +374,8 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
     runtimeMode,
     modelLabel,
     modelIcon,
+    providerMark,
+    providerLabel,
     effortControl,
     fastModeControl,
     isRemoteEnv,
@@ -628,10 +660,25 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
                       role="t3.composer.trigger"
                       gap="xs"
                       align="center"
-                      title={`Model, effort, speed & permissions (${actionHint("model")})`}
+                      title={
+                        providerLabel
+                          ? `${providerLabel} · ${modelLabel} — model, effort, speed & permissions (${actionHint("model")})`
+                          : `Model, effort, speed & permissions (${actionHint("model")})`
+                      }
                       onClick={() => props.onOpenModelPicker()}
                     >
-                      <icon key="mic" name={modelIcon ?? "sparkles"} />
+                      <row
+                        key="mprov"
+                        role={providerMark ? "t3.composer.prov-marked" : "t3.composer.prov"}
+                        align="center"
+                      >
+                        <icon key="mic" name={modelIcon ?? "sparkles"} />
+                        {providerMark ? (
+                          <text key="pmark" role="t3.composer.pmark" wrap="none">
+                            {providerMark}
+                          </text>
+                        ) : null}
+                      </row>
                       <text key="mlbl" role="t3.composer.model_lbl">
                         {modelLabel}
                       </text>

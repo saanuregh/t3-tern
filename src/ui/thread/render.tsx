@@ -172,11 +172,22 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
   const activeProvider = liveServerConfig?.providers.find(
     (p) => p.instanceId === currentSel?.instanceId,
   );
-  const modelIcon = currentSel
+  const sameDriverCount = activeProvider
+    ? (liveServerConfig?.providers.filter((p) => p.enabled && p.driver === activeProvider.driver)
+        .length ?? 0)
+    : 0;
+  const providerVisual = currentSel
     ? resolveProviderVisual(activeProvider?.driver ?? currentSel.instanceId, {
+        badgeLabel: activeProvider?.badgeLabel,
+        displayName: activeProvider?.displayName,
         model: currentSel.model,
-      }).icon
-    : "sparkles";
+        multipleOfDriver: sameDriverCount > 1,
+      })
+    : { icon: "sparkles", mark: "" };
+  const modelIcon = providerVisual.icon;
+  const providerMark = providerVisual.mark || undefined;
+  const providerLabel =
+    activeProvider?.displayName ?? activeProvider?.badgeLabel ?? activeProvider?.driver;
   const branchLabel = isDraft
     ? (draftBranch ?? resolvedGitBranch ?? "main")
     : (thread?.branch ?? shellThread?.branch ?? resolvedGitBranch ?? undefined);
@@ -473,6 +484,8 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
       runtimeMode,
       modelLabel,
       modelIcon,
+      providerMark,
+      providerLabel,
       effortControl,
       fastModeControl,
       isRemoteEnv,

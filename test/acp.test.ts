@@ -224,6 +224,33 @@ describe("ACP v1 translation helpers", () => {
       type: "select",
       currentValue: "200k",
     });
+
+    // Multi-account providers of the same driver append short badge marks (e.g. CL / CP)
+    const multiCfg: ServerConfig = {
+      ...mockServerConfig,
+      providers: [
+        ...mockServerConfig.providers,
+        {
+          ...mockServerConfig.providers[0]!,
+          instanceId: "prov_claude_personal",
+          displayName: "Claude Personal",
+        },
+      ],
+    };
+    const multiOpts = buildConfigOptions({
+      serverConfig: multiCfg,
+      projects: mockShellSnapshot.projects,
+      modelSelection: { instanceId: "prov_claude_personal", model: "claude-sonnet-4-5" },
+      interactionMode: "default",
+      runtimeMode: "auto-accept-edits",
+      projectId: "proj_a",
+      workspaceMode: "root",
+      isPreThread: false,
+    });
+    const modelOpt = multiOpts.find((o) => o.id === "model");
+    expect(modelOpt && modelOpt.type === "select").toBe(true);
+    expect(JSON.stringify(modelOpt)).toContain("Claude Sonnet 4.5 · CP");
+    expect(JSON.stringify(modelOpt)).toContain("Claude Sonnet 4.5 · CL");
   });
 
   test("buildQuotaStatus and buildAuthStatus map provider metadata for Tern 1.0.1", () => {

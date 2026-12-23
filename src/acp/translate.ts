@@ -20,6 +20,7 @@ import type {
   ThreadTokenUsageSnapshot,
 } from "../t3/contracts.ts";
 import { planUsageWindows } from "../t3/helpers.ts";
+import { resolveProviderVisual } from "../t3/inbox.ts";
 import {
   resolveEffortControl,
   resolveExtraModelOptions,
@@ -171,9 +172,15 @@ export interface BuildConfigOptionsInput {
 export function buildConfigOptions(input: BuildConfigOptionsInput): readonly AcpConfigOption[] {
   const out: AcpConfigOption[] = [];
 
-  // 1. Model (grouped by provider)
+  // 1. Model (grouped by provider; append short provider mark like CL/CP when multiple accounts share a driver)
   const models = extractAvailableModels(input.serverConfig);
   if (models.length > 0) {
+    const driverCounts = new Map<string, number>();
+    for (const p of input.serverConfig.providers) {
+      if (!p.enabled) continue;
+      driverCounts.set(p.driver, (driverCounts.get(p.driver) ?? 0) + 1);
+    }
+    const providerById = new Map(input.serverConfig.providers.map((p) => [p.instanceId, p]));
     const groupsMap = new Map<string, { name: string; options: AcpConfigOptionChoice[] }>();
     for (const m of models) {
       let grp = groupsMap.get(m.providerInstanceId);
@@ -181,9 +188,20 @@ export function buildConfigOptions(input: BuildConfigOptionsInput): readonly Acp
         grp = { name: m.providerLabel, options: [] };
         groupsMap.set(m.providerInstanceId, grp);
       }
+      const prov = providerById.get(m.providerInstanceId);
+      const multipleOfDriver = (driverCounts.get(m.driver) ?? 0) > 1;
+      const mark =
+        multipleOfDriver && prov
+          ? resolveProviderVisual(prov.driver, {
+              badgeLabel: prov.badgeLabel,
+              displayName: prov.displayName,
+              model: m.model,
+              multipleOfDriver: true,
+            }).mark
+          : "";
       grp.options.push({
         value: encodeModelValue({ instanceId: m.providerInstanceId, model: m.model }),
-        name: m.name,
+        name: mark ? `${m.name} · ${mark}` : m.name,
         ...(m.ready ? {} : { description: "Not ready" }),
       });
     }
