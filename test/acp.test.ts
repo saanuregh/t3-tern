@@ -1336,7 +1336,7 @@ describe("T3AcpServer end-to-end JSON-RPC stdio round-trips", () => {
       const init = (await h.rpc("initialize", { protocolVersion: 1 })).result as {
         agentInfo: { version: string };
       };
-      expect(init.agentInfo.version).toBe("0.2.1");
+      expect(init.agentInfo.version).toBe("0.3.0");
 
       const created = (await h.rpc("session/new", { cwd: "/home/dev/t3-tern" })).result as {
         sessionId: string;
