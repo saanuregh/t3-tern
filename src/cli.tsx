@@ -26,6 +26,7 @@ import {
 } from "./t3/environments.ts";
 import { getDefaultSecretStore } from "./t3/secretStore.ts";
 import { createT3DriftTracker } from "./t3/health.ts";
+import { runAcpStdioServer } from "./acp/server.ts";
 import { runLimitsTab } from "./ui/tabs/limitsTab.tsx";
 import { runSchedulesTab } from "./ui/tabs/schedulesTab.tsx";
 import { runThreadPane } from "./ui/thread/pane.tsx";
@@ -36,6 +37,7 @@ export { computeReconnectDelayMs };
 type CliCommand =
   | "chat"
   | "new"
+  | "acp"
   | "workflows"
   | "limits"
   | "schedules"
@@ -98,6 +100,7 @@ const BOOL_FLAGS: Readonly<Record<string, "includeSettled" | "direct" | "persist
 
 const COMMAND_ALIASES: Readonly<Record<string, CliCommand>> = {
   new: "new",
+  acp: "acp",
   workflows: "workflows",
   wf: "workflows",
   limits: "limits",
@@ -195,6 +198,7 @@ Usage:
   t3-tern workflows               Open the T3 Code Workflows tab (questions, runs, definitions)
   t3-tern limits                  Open the T3 Code Limits & Usage tab (provider quotas, spend)
   t3-tern schedules               Open the T3 Code Scheduled Tasks tab (cron/interval/webhook)
+  t3-tern acp                     Run streaming ACP v1 stdio server for Tern's native Agent pane
   t3-tern keys                    Print all global and Thread Tab keyboard shortcuts
   t3-tern env ls                  List local, saved remote, and peer-linked T3 Code hosts
   t3-tern env add <url>           Pair & save a remote host (--pair <code> or --token <tok>)
@@ -792,7 +796,9 @@ async function main(): Promise<void> {
   });
 
   try {
-    if (args.command === "check") {
+    if (args.command === "acp") {
+      await runAcpStdioServer(client);
+    } else if (args.command === "check") {
       await runCheck(client, args.threadId);
     } else if (args.command === "ls") {
       await runList(client, args.includeSettled);

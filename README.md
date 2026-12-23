@@ -72,6 +72,9 @@ t3-tern --env prod-vps ls
 # Send a message / review note to a thread (used by the Tern plugin)
 t3-tern send latest "Please review this diff"
 
+# Streaming ACP v1 stdio server for Tern's built-in Agent pane (`agents.custom`)
+t3-tern acp [--env <id|label>]
+
 # Manage the shared local Unix-socket mux daemon
 t3-tern daemon status
 t3-tern daemon restart
@@ -80,6 +83,27 @@ t3-tern daemon restart
 ### Shared Local Connection Mux
 
 By default, `t3-tern` auto-starts a lightweight local Unix-socket daemon (`t3-tern daemon`) so all open Tern thread tabs, the sidebar, and the footer widgets share **one** WebSocket connection and shell cache per T3 Code server (including remote hosts). The daemon embeds a build fingerprint so clients automatically restart a stale daemon after an upgrade, and open `MuxT3Client` tabs auto-reconnect with subscription replay (showing a pinned reconnecting banner in the composer dock) if the daemon or upstream socket ever drops. Set `T3_TERN_DEBUG=1` to write rolling diagnostics to `~/.cache/t3-tern/mux.log`, or pass `--direct` to bypass the mux.
+
+### Tern Built-In Agent Pane (`t3-tern acp`)
+
+To also use T3 Code inside Tern's native Agent pane (`tern acp t3`), add a custom agent entry to Tern's `settings.json` (`~/.config/tern/settings.json` or `~/Library/Application Support/Tern/settings.json`):
+
+```json
+{
+  "agents": {
+    "custom": [
+      {
+        "id": "t3",
+        "name": "T3 Code",
+        "command": "t3-tern",
+        "args": ["acp"]
+      }
+    ]
+  }
+}
+```
+
+`t3-tern acp` speaks ACP v1 over stdio with zero extra dependencies, sharing the local mux daemon connection for incremental text/thought/tool streaming, `session/cancel`, `session/list|load|resume|fork|close|delete`, native Tern `model`/`thought_level`/`mode` composer chips, `session/request_permission` approvals, mid-turn `_session/steering`, and `quota/status` meters.
 
 ### Multi-Host, Peer Sync & OS Secret Store
 
