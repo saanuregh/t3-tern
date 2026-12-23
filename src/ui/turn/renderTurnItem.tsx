@@ -178,6 +178,7 @@ export interface TurnItemRenderCallbacks {
   readonly onOpenThreadLink?: (threadId: ThreadId) => void;
   readonly onAnnotatedImage?: (event: AnnotatedImageEvent) => void;
   readonly onImplementPlan?: (markdown: string) => void;
+  readonly onSavePlan?: (markdown: string) => void;
   readonly onSendPlanComments?: (
     sourceItemId: string,
     markdown: string,

@@ -163,8 +163,9 @@ export function renderWorktreeSetupCard(input: {
   readonly snapshot: WorktreeSetupSnapshot;
   readonly cancelling: boolean;
   readonly onCancel?: () => void;
+  readonly onRetry?: () => void;
 }): JSX.Element {
-  const { snapshot, cancelling, onCancel } = input;
+  const { snapshot, cancelling, onCancel, onRetry } = input;
   const isRunning = snapshot.phase === "running";
   const isFailed = snapshot.phase === "failed";
   const isCancelled = snapshot.phase === "cancelled";
@@ -253,6 +254,13 @@ export function renderWorktreeSetupCard(input: {
               {cancelling ? "Cancelling…" : "Cancel setup"}
             </button>
           </row>
+        ) : (isFailed || isCancelled) && onRetry ? (
+          <row key="wt_bar" gap="xs" align="center">
+            <spacer key="sp" grow={1} />
+            <button key="wt_retry" size="sm" variant="primary" icon="repeat" onClick={onRetry}>
+              Retry setup
+            </button>
+          </row>
         ) : null}
       </col>
     </card>
@@ -306,6 +314,7 @@ export function renderThreadMainBlocks(input: {
   readonly worktreeSetup?: WorktreeSetupSnapshot | null;
   readonly cancellingWorktreeSetup?: boolean;
   readonly onCancelWorktreeSetup?: () => void;
+  readonly onRetryWorktreeSetup?: () => void;
   readonly hasEarlierHistory: boolean;
   readonly loadingEarlierHistory: boolean;
   readonly onOpenThreadPicker: () => void;
@@ -378,6 +387,7 @@ export function renderThreadMainBlocks(input: {
           snapshot: input.worktreeSetup,
           cancelling: Boolean(input.cancellingWorktreeSetup),
           onCancel: input.onCancelWorktreeSetup,
+          onRetry: input.onRetryWorktreeSetup,
         })
       : null;
 

@@ -19,6 +19,7 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   ThreadId,
   WS_METHODS,
+  type AgentToolsListResult,
   type AssetCreateUrlResult,
   type AssetResource,
   type AuthClientPresentationMetadata,
@@ -45,10 +46,12 @@ import {
   type PeerLinkClientPairingResult,
   type PeerLinkSummary,
   type ProjectEntry,
+  type ProjectId,
   type ProjectReadFileResult,
   type ProviderApprovalDecision,
   type ProviderInteractionMode,
   type ProviderUserInputAnswers,
+  type PullRequestListResult,
   type ReviewDiffPreviewSource,
   type RunId,
   type RuntimeMode,
@@ -59,6 +62,7 @@ import {
   type ScheduledTaskUpsertInput,
   type ServerConfig,
   type ServerConfigStreamEvent,
+  type ThreadToolOverrides,
   type TurnItemId,
   type UsageSummary,
   type UsageSummaryInput,
@@ -954,6 +958,22 @@ export class T3Client implements T3Backend {
     return this.#cmd("thread.archive", { threadId });
   }
 
+  unarchiveThread(threadId: ThreadId) {
+    return this.#cmd("thread.unarchive", { threadId });
+  }
+
+  deleteThread(threadId: ThreadId) {
+    return this.#cmd("thread.delete", { threadId });
+  }
+
+  setThreadAutoSettle(threadId: ThreadId, enabled: boolean) {
+    return this.#cmd("thread.auto-settle.set", { threadId, enabled });
+  }
+
+  setThreadToolOverrides(threadId: ThreadId, toolOverrides: ThreadToolOverrides) {
+    return this.#cmd("thread.tool-overrides.set", { threadId, toolOverrides });
+  }
+
   snoozeThread(threadId: ThreadId, snoozedUntil: string) {
     return this.#cmd("thread.snooze", { threadId, snoozedUntil });
   }
@@ -1016,6 +1036,68 @@ export class T3Client implements T3Backend {
 
   cancelQueuedRun(threadId: ThreadId, runId: RunId) {
     return this.#cmd("queued-run.cancel", { threadId, runId });
+  }
+
+  editQueuedRun(
+    threadId: ThreadId,
+    runId: RunId,
+    text: string,
+    options?: { readonly modelSelection?: ModelSelection },
+  ) {
+    return this.#cmd("queued-run.edit", {
+      threadId,
+      runId,
+      text,
+      ...(options?.modelSelection ? { modelSelection: options.modelSelection } : {}),
+    });
+  }
+
+  retryWorkspacePreparation(threadId: ThreadId, runId: RunId) {
+    return this.#cmd("prepared-run.retry", { threadId, runId });
+  }
+
+  watchPullRequest(
+    threadId: ThreadId,
+    pr: { readonly host: string; readonly repository: string; readonly number: number },
+    watching: boolean,
+  ) {
+    return this.#cmd("thread.pull-request.watch", {
+      threadId,
+      host: pr.host,
+      repository: pr.repository,
+      number: pr.number,
+      watching,
+    });
+  }
+
+  unlinkPullRequest(
+    threadId: ThreadId,
+    pr: { readonly host: string; readonly repository: string; readonly number: number },
+  ) {
+    return this.#cmd("thread.pull-request.unlink", {
+      threadId,
+      host: pr.host,
+      repository: pr.repository,
+      number: pr.number,
+    });
+  }
+
+  unlinkIssue(
+    threadId: ThreadId,
+    issue: {
+      readonly tracker: string;
+      readonly host: string;
+      readonly scope: string;
+      readonly key: string;
+    },
+  ) {
+    return this.#cmd("thread.issue.unlink", {
+      threadId,
+      tracker: issue.tracker,
+      host: issue.host,
+      scope: issue.scope,
+      key: issue.key,
+    });
   }
 
   getTurnDiff(threadId: ThreadId, fromTurnCount: number, toTurnCount: number) {
@@ -1275,6 +1357,37 @@ export class T3Client implements T3Backend {
         limit: Math.max(0, Math.min(50, Math.floor(limit))),
       },
     );
+  }
+
+  async getArchivedShellSnapshot(): Promise<OrchestrationV2ShellSnapshot> {
+    return await this.#socket.call<OrchestrationV2ShellSnapshot>(
+      ORCHESTRATION_V2_WS_METHODS.getArchivedShellSnapshot,
+      {},
+    );
+  }
+
+  async listPullRequests(input?: {
+    readonly state?: "open" | "closed" | "merged" | "all";
+    readonly projectId?: ProjectId;
+    readonly query?: string;
+    readonly limit?: number;
+  }): Promise<PullRequestListResult> {
+    return await this.#socket.call<PullRequestListResult>(WS_METHODS.pullRequestsList, {
+      state: input?.state ?? "open",
+      ...(input?.projectId ? { projectId: input.projectId } : {}),
+      ...(input?.query && input.query.trim().length > 0 ? { query: input.query.trim() } : {}),
+      limit: input?.limit ?? 20,
+    });
+  }
+
+  async listAgentTools(input?: {
+    readonly threadId?: ThreadId;
+    readonly projectId?: ProjectId;
+  }): Promise<AgentToolsListResult> {
+    return await this.#socket.call<AgentToolsListResult>(WS_METHODS.toolsList, {
+      ...(input?.threadId ? { threadId: input.threadId } : {}),
+      ...(input?.projectId ? { projectId: input.projectId } : {}),
+    });
   }
 
   async readProjectFile(cwd: string, relativePath: string): Promise<ProjectReadFileResult> {

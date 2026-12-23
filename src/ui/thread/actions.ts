@@ -38,6 +38,7 @@ export interface ThreadActionsDeps {
   readonly getCurrentModelSelection: () => ModelSelection | undefined;
   readonly clearMentions: () => void;
   readonly isCurrentThreadRunning: () => boolean;
+  readonly interceptSubmit?: (rawText: string) => Promise<boolean>;
   readonly selectThread: (threadId: ThreadId) => Promise<void>;
   readonly enterDraftMode: (opts?: { readonly projectId?: ProjectId | null }) => Promise<void>;
   readonly setModal: (next: ThreadModalKind) => void;
@@ -238,6 +239,10 @@ export function createThreadActions(deps: ThreadActionsDeps): ThreadActions {
     },
 
     async submitText(rawText, modeOverride) {
+      if (!modeOverride && deps.interceptSubmit) {
+        const handled = await deps.interceptSubmit(rawText);
+        if (handled) return true;
+      }
       if (isDraftActive(state)) {
         await actions.launchFromDraft(rawText);
         return state.lastError === null;

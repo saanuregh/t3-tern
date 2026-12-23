@@ -1,11 +1,12 @@
 import type { T3Backend } from "../../t3/backend.ts";
-import type { ModelSelection, ProjectEntry } from "../../t3/contracts.ts";
+import type { ModelSelection, ProjectEntry, PullRequestListEntry } from "../../t3/contracts.ts";
 import {
   applyMentionInsertion,
   buildMentionCandidates,
   findActiveMention,
   type ActiveMention,
   type MentionCandidate,
+  type PullRequestMentionItem,
 } from "../composer/mentions.ts";
 import { resolveProviderCommandsAndSkills } from "./helpers.tsx";
 import type { ThreadPaneState } from "./state.ts";
@@ -36,9 +37,53 @@ export function createThreadSearchController(deps: ThreadSearchDeps): ThreadSear
   let activeMention: ActiveMention | null = null;
   let dismissedTokenKey: string | null = null;
   let mentionFiles: readonly ProjectEntry[] = [];
+  let mentionPrs: readonly PullRequestListEntry[] = [];
   let mentionRequestSeq = 0;
 
   const mentionTokenKey = (m: ActiveMention): string => `${m.trigger}:${m.start}`;
+
+  const collectThreadPrHints = (): PullRequestMentionItem[] => {
+    const out: PullRequestMentionItem[] = [];
+    const seen = new Set<string>();
+    const add = (pr: {
+      readonly number: number;
+      readonly url?: string;
+      readonly repository?: string;
+      readonly snapshot?: { readonly title?: string; readonly state?: string } | null;
+    }) => {
+      const key = `${pr.repository ?? ""}#${pr.number}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push({
+        number: pr.number,
+        title: pr.snapshot?.title ?? `Pull request #${pr.number}`,
+        url: pr.url,
+        repository: pr.repository,
+        state: pr.snapshot?.state,
+      });
+    };
+    const activeId = deps.state.activeThreadId;
+    const shell =
+      activeId && deps.state.shellSnapshot
+        ? deps.state.shellSnapshot.threads.find((t) => t.id === activeId)
+        : null;
+    if (shell?.linkedPullRequest) add(shell.linkedPullRequest);
+    for (const pr of shell?.pullRequests ?? []) add(pr);
+    for (const pr of mentionPrs) {
+      const key = `${pr.repository}#${pr.number}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        number: pr.number,
+        title: pr.title,
+        url: pr.url,
+        repository: pr.repository,
+        headBranch: pr.headBranch,
+        state: pr.state,
+      });
+    }
+    return out;
+  };
 
   const ctrl: ThreadSearchController = {
     mentionSelectedIdx: 0,
@@ -77,6 +122,32 @@ export function createThreadSearchController(deps: ThreadSearchDeps): ThreadSear
       dismissedTokenKey = null;
       activeMention = next;
       ctrl.mentionSelectedIdx = 0;
+      if (next.trigger === "#") {
+        mentionFiles = [];
+        if (deps.client.listPullRequests) {
+          const activeId = deps.state.activeThreadId;
+          const shell =
+            activeId && deps.state.shellSnapshot
+              ? deps.state.shellSnapshot.threads.find((t) => t.id === activeId)
+              : null;
+          const projectId = shell?.projectId ?? deps.state.draftProjectId ?? undefined;
+          const seq = ++mentionRequestSeq;
+          void deps.client
+            .listPullRequests({
+              state: "open",
+              ...(projectId ? { projectId } : {}),
+              ...(next.query.trim().length > 0 ? { query: next.query.trim() } : {}),
+              limit: 12,
+            })
+            .then((res) => {
+              if (seq !== mentionRequestSeq) return;
+              mentionPrs = res.entries ?? [];
+              deps.render();
+            })
+            .catch(() => {});
+        }
+        return;
+      }
       if (next.trigger !== "@") {
         mentionFiles = [];
         return;
@@ -111,6 +182,7 @@ export function createThreadSearchController(deps: ThreadSearchDeps): ThreadSear
         models: deps.state.availableModels,
         slashCommands,
         skills,
+        pullRequests: activeMention.trigger === "#" ? collectThreadPrHints() : undefined,
         limit: activeMention.trigger === "/" ? 20 : 12,
       });
     },

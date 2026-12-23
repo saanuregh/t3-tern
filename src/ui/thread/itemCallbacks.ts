@@ -54,6 +54,7 @@ export interface BuildTurnItemCallbacksInput {
     remote: import("../../t3/contracts.ts").OrchestrationV2RemoteTaskChild,
   ) => void;
   readonly openFileViewerSheet: (filePath: string, line?: number) => void;
+  readonly onSavePlan?: (markdown: string) => void;
   readonly loadDiffs: (tab?: DiffSourceTab) => Promise<void>;
   readonly forkCurrentThread: (runId?: RunId) => Promise<void>;
   readonly editAndRewindPrompt?: (text: string, prevRunId?: RunId) => Promise<void>;
@@ -272,6 +273,7 @@ export function buildTurnItemCallbacks(
         }
       })();
     },
+    onSavePlan: input.onSavePlan,
     onSendPlanComments: (sourceItemId, _markdown, comments) => {
       if (!activeThreadId || comments.length === 0) return;
       const tid = activeThreadId;

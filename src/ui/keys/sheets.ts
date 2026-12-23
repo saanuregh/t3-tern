@@ -34,7 +34,13 @@ export type ThreadModalKind =
   | "attach-file"
   | "file-view"
   | "branch"
-  | "secret";
+  | "secret"
+  | "context"
+  | "rename"
+  | "save-plan"
+  | "confirm"
+  | "find"
+  | "archived";
 
 export interface PaletteItem {
   readonly id: string;
@@ -74,7 +80,7 @@ export interface ModalKeyUiSlice {
   agentsFilter: SubagentFilterTab;
   agentsSelectedId: string | undefined;
   agentsExpandedId: string | null;
-  prefsPage: "thread" | "connection";
+  prefsPage: "thread" | "tools" | "connection";
   prefsFocusRowId: string | undefined;
 }
 
@@ -806,6 +812,36 @@ export const SHEET_SPECS: Readonly<Record<Exclude<ThreadModalKind, "none">, Shee
       ctx.render();
       return true;
     },
+  },
+
+  context: {
+    footerHint: "Esc close",
+    onKey: () => true,
+  },
+
+  rename: {
+    footerHint: "Enter rename · Esc cancel",
+    onKey: () => true,
+  },
+
+  "save-plan": {
+    footerHint: "Enter save · Esc cancel",
+    onKey: () => true,
+  },
+
+  confirm: {
+    footerHint: "Esc cancel",
+    onKey: () => true,
+  },
+
+  find: {
+    footerHint: "Enter next match · Esc close",
+    onKey: () => true,
+  },
+
+  archived: {
+    footerHint: "Enter unarchive · Esc close",
+    onKey: () => true,
   },
 };
 

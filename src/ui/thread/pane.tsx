@@ -49,7 +49,9 @@ import {
   writeOsc7501,
 } from "../tern/ternBlocks.ts";
 import { createRenderScheduler, TurnItemRenderCache } from "../turn/cache.ts";
+import { resolveActivePlanFollowUp } from "../composer/banners.tsx";
 import { createThreadActions } from "./actions.ts";
+import { createThreadQuickFlows } from "./quickFlows.ts";
 import { createThreadAssetManager, writeOsc52Copy } from "./assets.ts";
 import { createCommandOutputManager } from "./commandOutput.ts";
 import { THREAD_SURFACE_CSS, type ComposerToastNotice } from "./composer.tsx";
@@ -63,6 +65,7 @@ import {
   dispatchSheetPaste,
   dispatchThreadGlobalKey,
   dispatchThreadModalKey,
+  type PaletteItem,
   type ThreadModalKeyContext,
   type ThreadModalKind,
 } from "./keys.ts";
@@ -175,6 +178,9 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     resolvedGitBranchCwd: null,
     promptSuggestion: null,
     dismissedPromptSuggestionRunIds: new Set(),
+    dismissedPlanFollowUpIds: new Set(),
+    dismissedBannerKeys: new Set(),
+    editingQueuedRun: null,
     manuallyMarkedUnread: false,
     assetsVersion: 0,
     draftMode: Boolean(options.initialDraft && !options.initialThreadId),
@@ -822,6 +828,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     state.activeThreadId = threadId;
     state.draftMode = false;
     state.draftLaunching = false;
+    state.editingQueuedRun = null;
     state.threadState = null;
     state.activeModal = "none";
     // Reset OSC 7501 state when switching threads so the newly selected thread isn't falsely marked done
@@ -1014,6 +1021,20 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     },
   });
 
+  const quickFlows = createThreadQuickFlows({
+    client,
+    state,
+    getCurrentCwd,
+    getCurrentModelSelection,
+    isCurrentThreadRunning,
+    selectThread: (id) => selectThread(id),
+    openNewThreadDialog,
+    setModal,
+    focusEditor,
+    render: () => render(),
+    notify: (msg, opts) => notify(msg, opts?.tone ? { tone: opts.tone } : undefined),
+  });
+
   const actions = createThreadActions({
     client,
     pinned: options.pinned,
@@ -1024,6 +1045,83 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     getCurrentModelSelection,
     clearMentions: () => search.clearMentions(),
     isCurrentThreadRunning,
+    interceptSubmit: async (rawText) => {
+      if (state.editingQueuedRun) {
+        return await quickFlows.saveEditedQueuedRun(rawText);
+      }
+      const trimmed = rawText.trim();
+      // Empty submit while an unimplemented proposed plan banner is active implements it
+      if (trimmed.length === 0 && assets.pendingAttachments.length === 0 && state.activeThreadId) {
+        const curAsk = askAndPalette.getCurrentPendingAsk();
+        const plan = resolveActivePlanFollowUp({
+          projection: state.threadState?.projection ?? null,
+          running: isCurrentThreadRunning(),
+          draftMode: isDraftActive(state),
+          hasPendingRequests: curAsk !== null && curAsk.kind !== "plan",
+          editingQueued: false,
+          dismissedPlanItemIds: state.dismissedPlanFollowUpIds,
+        });
+        if (plan) {
+          state.dismissedPlanFollowUpIds.add(plan.itemId);
+          const tid = state.activeThreadId;
+          const mode =
+            state.threadState?.projection?.thread.interactionMode ??
+            activeShellThread()?.interactionMode ??
+            "default";
+          if (mode === "plan") {
+            await client.setInteractionMode(tid, "default").catch(() => {});
+          }
+          await client.sendMessage(tid, "Implement the plan.", { dispatchMode: "auto" });
+          return true;
+        }
+      }
+      // Inline slash commands with optional arguments
+      if (/^\/rename(?:\s+|$)/i.test(trimmed)) {
+        const nextTitle = trimmed.replace(/^\/rename\s*/i, "").trim();
+        clearDraft(draft);
+        search.clearMentions();
+        render();
+        await quickFlows.renameDirect(nextTitle);
+        return true;
+      }
+      if (/^\/find(?:\s+|$)/i.test(trimmed)) {
+        const query = trimmed.replace(/^\/find\s*/i, "").trim();
+        clearDraft(draft);
+        search.clearMentions();
+        render();
+        quickFlows.openFindInThread(query);
+        return true;
+      }
+      if (/^\/compact$/i.test(trimmed)) {
+        clearDraft(draft);
+        search.clearMentions();
+        render();
+        await quickFlows.compactCurrentThread();
+        return true;
+      }
+      if (/^\/default$/i.test(trimmed)) {
+        clearDraft(draft);
+        search.clearMentions();
+        render();
+        actionHandlers.defaultMode();
+        return true;
+      }
+      if (/^\/usage$/i.test(trimmed)) {
+        clearDraft(draft);
+        search.clearMentions();
+        render();
+        quickFlows.openContextModal();
+        return true;
+      }
+      if (/^\/archived$/i.test(trimmed)) {
+        clearDraft(draft);
+        search.clearMentions();
+        render();
+        quickFlows.openArchivedThreads();
+        return true;
+      }
+      return false;
+    },
     selectThread: (id) => selectThread(id),
     enterDraftMode,
     setModal,
@@ -1078,20 +1176,29 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
   const openThreadHub = (): void => {
     const projectsById = new Map((state.shellSnapshot?.projects ?? []).map((p) => [p.id, p.title]));
     const threads = sortThreadsForPicker(state.shellSnapshot?.threads ?? []).slice(0, 80);
-    askAndPalette.openRowActions(
-      threads.map((t) => {
-        const badge = threadStatusBadge(t);
-        const proj = projectsById.get(t.projectId) ?? "No project";
-        return {
-          id: `thread:${t.id}`,
-          label: t.title,
-          detail: `${proj} · ${badge.text}`,
-          group: t.settledAt ? "Settled" : t.pendingRuntimeRequest ? "Needs you" : "Active",
-          run: () => void selectThread(t.id),
-        };
-      }),
-      "Switch thread in current tab",
-    );
+    const rows: PaletteItem[] = threads.map((t) => {
+      const badge = threadStatusBadge(t);
+      const proj = projectsById.get(t.projectId) ?? "No project";
+      return {
+        id: `thread:${t.id}`,
+        label: t.title,
+        detail: `${proj} · ${badge.text}`,
+        group: t.settledAt ? "Settled" : t.pendingRuntimeRequest ? "Needs you" : "Active",
+        run: () => {
+          void selectThread(t.id);
+        },
+      };
+    });
+    rows.push({
+      id: "thread:__archived__",
+      label: "Browse archived threads…",
+      detail: "View, unarchive, or permanently delete archived threads",
+      group: "Archived",
+      run: () => {
+        quickFlows.openArchivedThreads();
+      },
+    });
+    askAndPalette.openRowActions(rows, "Switch thread in current tab");
   };
 
   const openTernReview = (): void => {
@@ -1114,6 +1221,21 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     newThread: () => openNewThreadDialog(),
     model: () => openModelPicker(),
     plan: () => void actions.togglePlanMode(),
+    defaultMode: () => {
+      if (isDraftActive(state)) {
+        state.draftInteractionMode = "default";
+        notify("Switched to Default mode");
+        render();
+        return;
+      }
+      if (!state.activeThreadId) return;
+      void client
+        .setInteractionMode(state.activeThreadId, "default")
+        .then(() => notify("Switched to Default mode"))
+        .catch(handleStreamError);
+    },
+    compact: () => void quickFlows.compactCurrentThread(),
+    contextUsage: () => quickFlows.openContextModal(),
     runtime: () => openRuntimePicker(),
     toggleFast: () => void actions.toggleFastMode(),
     attachFile: () => void workspaceSheets.openFilePickerForAttach(),
@@ -1259,6 +1381,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     stop: () => void actions.stopActiveRun(),
     prefs: () => {
       ui.prefsFocusRowId = undefined;
+      quickFlows.loadAgentTools();
       setModal("prefs");
     },
     settle: () => void actions.toggleSettleThread(),
@@ -1314,6 +1437,8 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
       void client.markThreadUnread(state.activeThreadId).catch(handleStreamError);
     },
     fork: () => void actions.forkCurrentThread(),
+    rename: () => quickFlows.openRenameModal(),
+    findInThread: () => quickFlows.openFindInThread(),
     archive: () => {
       const tid = state.activeThreadId;
       if (!tid) return;
@@ -1341,6 +1466,8 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
         "Confirm archive",
       );
     },
+    archivedThreads: () => quickFlows.openArchivedThreads(),
+    deleteThread: () => quickFlows.requestDeleteThread(),
     undoTriage: () => {
       if (!client.undoLastTriage) {
         notify("Undo triage requires the shared daemon");
@@ -1482,6 +1609,9 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
       workspaceSheets,
       search,
       actions,
+      quickFlows,
+      stashedCount: promptStash.list().length,
+      onOpenStash: () => actionHandlers.popStash(),
       ensureDraftDefaults,
       getDraftProject,
       getCurrentCwd,
@@ -1717,6 +1847,8 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
             render();
           }
         },
+        isEditingQueuedRun: () => Boolean(state.editingQueuedRun),
+        cancelQueuedEdit: () => quickFlows.cancelEditQueuedRun(),
         isCurrentThreadRunning,
         isDraftMode: () => isDraftActive(state),
         pendingAsk: currentPendingAsk,

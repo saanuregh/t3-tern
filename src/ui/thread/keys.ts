@@ -36,6 +36,8 @@ export interface ThreadGlobalKeyContext {
   readonly promptSuggestion: OrchestrationV2PromptSuggestion;
   readonly acceptPromptSuggestion: (text: string) => void;
   readonly dismissPromptSuggestion?: () => void;
+  readonly isEditingQueuedRun?: () => boolean;
+  readonly cancelQueuedEdit?: () => void;
   readonly isCurrentThreadRunning: () => boolean;
   readonly isDraftMode: () => boolean;
   readonly pendingAsk?: PendingAsk | null;
@@ -61,6 +63,7 @@ export function dispatchThreadGlobalKey(key: Key, ctx: ThreadGlobalKeyContext): 
     draftText: ctx.draft.text,
     hasActiveMention: Boolean(ctx.activeMention && ctx.mentionCandidates.length > 0),
     hasPromptSuggestion: Boolean(ctx.promptSuggestion?.text),
+    isEditingQueuedRun: ctx.isEditingQueuedRun?.() ?? false,
     isRunning: ctx.isCurrentThreadRunning(),
     isDraftMode: ctx.isDraftMode(),
     pendingAsk: ctx.pendingAsk ?? null,
@@ -118,6 +121,10 @@ export function dispatchThreadGlobalKey(key: Key, ctx: ThreadGlobalKeyContext): 
 
     case "dismiss-suggestion":
       ctx.dismissPromptSuggestion?.();
+      return;
+
+    case "cancel-queued-edit":
+      ctx.cancelQueuedEdit?.();
       return;
 
     case "submit":

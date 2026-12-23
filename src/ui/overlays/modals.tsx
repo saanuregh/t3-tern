@@ -520,7 +520,7 @@ const PROJECT_LIST_NODE_ID = "layer.proj_picker.pp_body.pp_sc.pp_list";
 
 export function renderMentionPopup(input: {
   readonly anchorEditorId: string;
-  readonly trigger?: "@" | "/" | "$";
+  readonly trigger?: "@" | "/" | "$" | "#";
   readonly query: string;
   readonly candidates: readonly MentionCandidate[];
   readonly selectedIndex: number;
@@ -579,9 +579,11 @@ export function renderMentionPopup(input: {
                   ? "terminal"
                   : candidate.kind === "skill"
                     ? "bolt"
-                    : candidate.detail === "folder"
-                      ? "folder"
-                      : "file"
+                    : candidate.kind === "pr"
+                      ? "pr"
+                      : candidate.detail === "folder"
+                        ? "folder"
+                        : "file"
             }
           />
         ))}

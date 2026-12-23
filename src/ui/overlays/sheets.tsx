@@ -1,6 +1,11 @@
 /** @jsxImportSource @stencil-hq/tern */
 import type { EditEvent, JSX } from "@stencil-hq/tern";
-import type { ProjectReadFileResult, VcsRef } from "../../t3/contracts.ts";
+import type {
+  ProjectReadFileResult,
+  ThreadIssueLink,
+  ThreadPullRequestLink,
+  VcsRef,
+} from "../../t3/contracts.ts";
 import { applyNativeEdit, createDraft } from "../composer/draft.ts";
 import { withTspProps } from "../tern/tspProps.ts";
 import { extractListItemKey, listItemNodeId } from "./modals.tsx";
@@ -146,6 +151,11 @@ export function renderBranchAndPrSheet(input: {
   readonly prReference: string;
   readonly prMode: "worktree" | "local";
   readonly prPreparing: boolean;
+  readonly linkedPullRequests?: readonly ThreadPullRequestLink[];
+  readonly linkedIssues?: readonly ThreadIssueLink[];
+  readonly onToggleWatchPr?: (pr: ThreadPullRequestLink, watching: boolean) => void;
+  readonly onUnlinkPr?: (pr: ThreadPullRequestLink) => void;
+  readonly onUnlinkIssue?: (issue: ThreadIssueLink) => void;
   readonly error: string | null;
   readonly onTab: (tab: "branches" | "pr") => void;
   readonly onSelectRef: (refName: string) => void;
@@ -304,6 +314,80 @@ export function renderBranchAndPrSheet(input: {
           </col>
         ) : (
           <col key="bp_pr" gap="sm">
+            {input.linkedPullRequests && input.linkedPullRequests.length > 0 ? (
+              <col key="bp_linked_prs" gap="xs">
+                {input.linkedPullRequests.map((pr) => {
+                  const watching = Boolean(pr.watch);
+                  return (
+                    <card
+                      key={`lpr_${pr.repository}_${pr.number}`}
+                      head={`#${pr.number}${pr.snapshot?.title ? ` · ${pr.snapshot.title}` : ""}`}
+                      meta={pr.repository}
+                      icon="pr"
+                    >
+                      <row key="lpr_row" gap="xs" align="center" wrap>
+                        {pr.snapshot?.state ? (
+                          <badge key="lpr_st" tone="muted">
+                            {pr.snapshot.state}
+                          </badge>
+                        ) : null}
+                        {watching ? (
+                          <badge key="lpr_w" tone="accent">
+                            watching
+                          </badge>
+                        ) : null}
+                        <spacer key="lpr_sp" grow={1} />
+                        {input.onToggleWatchPr ? (
+                          <button
+                            key="lpr_watch"
+                            size="sm"
+                            variant="quiet"
+                            icon={watching ? "eye-off" : "eye"}
+                            onClick={() => input.onToggleWatchPr?.(pr, !watching)}
+                          >
+                            {watching ? "Stop watching" : "Watch"}
+                          </button>
+                        ) : null}
+                        {input.onUnlinkPr ? (
+                          <button
+                            key="lpr_unlink"
+                            size="sm"
+                            variant="quiet"
+                            icon="x"
+                            onClick={() => input.onUnlinkPr?.(pr)}
+                          >
+                            Unlink
+                          </button>
+                        ) : null}
+                      </row>
+                    </card>
+                  );
+                })}
+              </col>
+            ) : null}
+            {input.linkedIssues && input.linkedIssues.length > 0 ? (
+              <col key="bp_linked_iss" gap="xs">
+                {input.linkedIssues.map((iss) => (
+                  <row key={`liss_${iss.displayKey}`} gap="xs" align="center">
+                    <icon key="li_ic" name="link" tone="muted" />
+                    <text key="li_tx" truncate="end" grow={1}>
+                      {`${iss.displayKey}${iss.title ? ` · ${iss.title}` : ""}`}
+                    </text>
+                    {input.onUnlinkIssue ? (
+                      <button
+                        key="li_un"
+                        size="sm"
+                        variant="quiet"
+                        icon="x"
+                        onClick={() => input.onUnlinkIssue?.(iss)}
+                      >
+                        Unlink
+                      </button>
+                    ) : null}
+                  </row>
+                ))}
+              </col>
+            ) : null}
             <field
               key="bp_pr_field"
               label="Pull Request URL or #number"

@@ -74,6 +74,8 @@ export const WS_METHODS = {
   vcsListRefs: "vcs.listRefs",
   vcsSwitchRef: "vcs.switchRef",
   gitPreparePullRequestThread: "git.preparePullRequestThread",
+  pullRequestsList: "pullRequests.list",
+  toolsList: "tools.list",
   reviewGetDiffPreview: "review.getDiffPreview",
   subscribeServerConfig: "subscribeServerConfig",
   serverRefreshProviders: "server.refreshProviders",
@@ -106,6 +108,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getFullThreadDiff: "orchestration.getFullThreadDiff",
   searchThreads: "orchestration.searchThreads",
   searchThread: "orchestration.searchThread",
+  getArchivedShellSnapshot: "orchestration.getArchivedShellSnapshot",
   getOlderSettledThreads: "orchestration.getOlderSettledThreads",
   forceStopThread: "orchestration.forceStopThread",
   launchThread: "orchestration.launchThread",
@@ -442,10 +445,69 @@ export interface WorktreeSetupSnapshot {
 }
 
 export interface ThreadIssueLink {
+  readonly tracker?: string;
   readonly host: string;
+  readonly scope?: string;
+  readonly key?: string;
   readonly displayKey: string;
   readonly title: string;
   readonly url: string;
+  readonly [key: string]: unknown;
+}
+
+export interface ThreadToolOverrides {
+  readonly mcpServers?: Readonly<Record<string, boolean>>;
+  readonly skills?: Readonly<Record<string, boolean>>;
+}
+
+export interface AgentMcpServerEntry {
+  readonly name: string;
+  readonly summary: string;
+  readonly definedBy: "settings" | "project" | string;
+  readonly settingsEnabled: boolean;
+  readonly enabled: boolean;
+}
+
+export interface AgentSkillToolEntry {
+  readonly name: string;
+  readonly description?: string;
+  readonly providers: readonly ProviderInstanceId[];
+  readonly settingsEnabled: boolean;
+  readonly enabled: boolean;
+}
+
+export interface AgentToolsListResult {
+  readonly mcpServers: readonly AgentMcpServerEntry[];
+  readonly skills: readonly AgentSkillToolEntry[];
+}
+
+export interface PullRequestListEntry {
+  readonly host: string;
+  readonly projectId: ProjectId;
+  readonly projectTitle?: string;
+  readonly repository: string;
+  readonly number: number;
+  readonly title: string;
+  readonly url: string;
+  readonly headBranch?: string;
+  readonly baseBranch?: string;
+  readonly state?: string;
+  readonly isDraft?: boolean;
+  readonly checksState?: string;
+  readonly reviewDecision?: string;
+  readonly [key: string]: unknown;
+}
+
+export interface PullRequestListResult {
+  readonly entries: readonly PullRequestListEntry[];
+  readonly truncated?: boolean;
+  readonly [key: string]: unknown;
+}
+
+export interface ThreadLimitRecoveryState {
+  readonly status?: string;
+  readonly reason?: string;
+  readonly resetsAt?: IsoDateTime | null;
   readonly [key: string]: unknown;
 }
 
@@ -502,6 +564,9 @@ export interface OrchestrationV2ThreadShell {
   readonly settledOverride: string | null;
   readonly snoozedUntil: IsoDateTime | null;
   readonly pinnedAt?: IsoDateTime | null;
+  readonly autoSettleDisabledAt?: IsoDateTime | null;
+  readonly limitRecovery?: ThreadLimitRecoveryState | null;
+  readonly toolOverrides?: ThreadToolOverrides | null;
   readonly lastVisitedAt?: IsoDateTime | null;
   readonly hasActionableProposedPlan?: boolean;
   readonly latestVisibleMessage?: {

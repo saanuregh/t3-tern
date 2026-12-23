@@ -497,15 +497,21 @@ describe("Thread Tab keymap invariants & safety", () => {
     // Every modal kind has a registered SheetSpec
     expect(Object.keys(SHEET_SPECS).sort()).toEqual([
       "agents",
+      "archived",
       "attach-file",
       "branch",
+      "confirm",
+      "context",
       "diffs",
       "file-view",
+      "find",
       "models",
       "palette",
       "prefs",
       "projects",
+      "rename",
       "runtime",
+      "save-plan",
       "secret",
       "tape",
     ]);

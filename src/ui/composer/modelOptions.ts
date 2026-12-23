@@ -11,6 +11,7 @@ import {
   type RuntimeMode,
   type SelectProviderOptionDescriptor,
   type ServerConfig,
+  type ThreadTokenUsageSnapshot,
 } from "../../t3/contracts.ts";
 import {
   deriveLatestContextWindowSnapshot,
@@ -28,6 +29,38 @@ function formatCompactTokens(tokens: number): string {
   }
   if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}k`;
   return String(tokens);
+}
+
+export function deriveContextUsageSnapshot(
+  projection: OrchestrationV2ThreadProjection | null,
+): ThreadTokenUsageSnapshot | null {
+  if (!projection) return null;
+  try {
+    const rawProviderThread =
+      projection.providerThreads.find((pt) => pt.id === projection.thread.activeProviderThreadId) ??
+      projection.providerThreads.at(-1) ??
+      null;
+
+    const activeProviderThread = rawProviderThread
+      ? {
+          ...rawProviderThread,
+          updatedAt: formatIsoTimestamp(rawProviderThread.updatedAt),
+        }
+      : null;
+
+    const turns = keptProviderTurns(projection);
+    const liveUsage = latestProviderTurnTokenUsage(turns, projection, activeProviderThread);
+    if (liveUsage && typeof liveUsage.usedTokens === "number") {
+      return liveUsage;
+    }
+    const rawPtUsage = activeProviderThread?.contextUsage;
+    if (rawPtUsage && typeof rawPtUsage.usedTokens === "number") {
+      return rawPtUsage;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 export function deriveContextMeterProps(projection: OrchestrationV2ThreadProjection | null): {

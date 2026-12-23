@@ -12,6 +12,13 @@ import {
 } from "../../t3/contracts.ts";
 import { applyNativeEdit, undoDraft } from "../composer/draft.ts";
 import {
+  renderEditingQueuedBanner,
+  renderPlanFollowUpBanner,
+  renderProviderOrLimitBanner,
+  resolveActivePlanFollowUp,
+  resolveProviderAndLimitBanner,
+} from "../composer/banners.tsx";
+import {
   deriveContextMeterProps,
   resolveComposerProviderQualifier,
   resolveEffortControl,
@@ -36,6 +43,7 @@ import { derivePendingAsk } from "../keys/ask.ts";
 import type { PaletteItem, SecretFieldDescriptor } from "../keys/sheets.ts";
 import type { ThreadModalKind } from "./keys.ts";
 import { renderThreadOverlayLayer } from "./overlays.tsx";
+import type { ThreadQuickFlowsController } from "./quickFlows.ts";
 import type { ThreadSearchController } from "./search.ts";
 import { isDraftActive, type ThreadPaneState, type ThreadPickerUiState } from "./state.ts";
 import type { WorkspaceSheetsController } from "./workspaceSheets.ts";
@@ -57,6 +65,9 @@ export interface RenderThreadSurfaceInput {
   readonly workspaceSheets: WorkspaceSheetsController;
   readonly search: ThreadSearchController;
   readonly actions: ThreadActions;
+  readonly quickFlows?: ThreadQuickFlowsController;
+  readonly stashedCount?: number;
+  readonly onOpenStash?: () => void;
   readonly ensureDraftDefaults: () => void;
   readonly getDraftProject: () => OrchestrationV2ShellSnapshot["projects"][number] | undefined;
   readonly getCurrentCwd: () => string | null;
@@ -250,6 +261,9 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
     selectThread: ctx.selectThread,
     openRemoteSubagent: ctx.openRemoteSubagent,
     openFileViewerSheet: (filePath, line) => workspaceSheets.openFileViewerSheet(filePath, line),
+    onSavePlan: ctx.quickFlows
+      ? (markdown) => ctx.quickFlows?.openSavePlanModal(markdown)
+      : undefined,
     loadDiffs: (tab) => workspaceSheets.loadDiffs(tab),
     forkCurrentThread: (runId) => actions.forkCurrentThread(runId),
     editAndRewindPrompt: (text, prevRunId) => actions.editAndRewindPrompt(text, prevRunId),
@@ -344,6 +358,10 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
     onCancelWorktreeSetup: client.cancelWorktreeSetup
       ? () => void ctx.cancelWorktreeSetup()
       : undefined,
+    onRetryWorktreeSetup:
+      client.retryWorkspacePreparation && ctx.quickFlows
+        ? () => void ctx.quickFlows?.retryWorktreeSetup()
+        : undefined,
     hasEarlierHistory: Boolean(
       threadState?.historyCursor && typeof client.getThreadHistoryPage === "function",
     ),
@@ -363,6 +381,15 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
   const providerCaps = resolveProviderCapabilities(liveServerConfig, currentSel);
   const extraModelOptions = resolveExtraModelOptions(liveServerConfig, currentSel);
 
+  const allPrs =
+    thread?.pullRequests && thread.pullRequests.length > 0
+      ? thread.pullRequests
+      : shellThread?.pullRequests && shellThread.pullRequests.length > 0
+        ? shellThread.pullRequests
+        : [];
+  const linkedIssues = (thread?.issues ?? shellThread?.issues ?? []).slice(0, 3);
+  const autoSettleEnabled = !shellThread?.autoSettleDisabledAt;
+
   const layerContent = renderThreadOverlayLayer(ctx, {
     projects,
     projectsById,
@@ -376,6 +403,9 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
     interactionMode,
     isSettled,
     isPinned: Boolean(shellThread?.pinnedAt),
+    autoSettleEnabled,
+    linkedPullRequests: allPrs,
+    linkedIssues,
     currentCwd,
     effortControl,
     fastModeControl,
@@ -392,12 +422,6 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
     activeRunObj?.startedAt ?? shellThread?.latestRunStartedAt ?? null,
   );
   const pendingBackgroundTasks = shellThread?.pendingBackgroundTasks ?? [];
-  const allPrs =
-    thread?.pullRequests && thread.pullRequests.length > 0
-      ? thread.pullRequests
-      : shellThread?.pullRequests && shellThread.pullRequests.length > 0
-        ? shellThread.pullRequests
-        : [];
   const activeWatchedPrs = allPrs.filter((pr) => Boolean(pr.watch && !pr.watch.stoppedAt));
   const primaryPr =
     activeWatchedPrs.find(
@@ -438,8 +462,75 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
     : isWorktree
       ? "Worktree"
       : "Local checkout";
-  const linkedIssues = (thread?.issues ?? shellThread?.issues ?? []).slice(0, 3);
   const primaryIssue = linkedIssues[0];
+  const activePlanFollowUp = resolveActivePlanFollowUp({
+    projection,
+    running,
+    draftMode: isDraft,
+    hasPendingRequests:
+      pendingRequestNodes.length > 0 || (pendingAsk !== null && pendingAsk.kind !== "plan"),
+    editingQueued: Boolean(state.editingQueuedRun),
+    dismissedPlanItemIds: state.dismissedPlanFollowUpIds,
+  });
+  const providerLimitBanner = resolveProviderAndLimitBanner({
+    serverConfig: liveServerConfig,
+    modelSelection: currentSel,
+    threadShell: shellThread ?? null,
+    dismissedKeys: state.dismissedBannerKeys,
+  });
+  const bannerNodes: import("@stencil-hq/tern").JSX.Element[] = [];
+  if (providerLimitBanner) {
+    bannerNodes.push(
+      renderProviderOrLimitBanner({
+        banner: providerLimitBanner,
+        onSwitchModel: () => ctx.openModelPicker(),
+        onDismiss: () => {
+          state.dismissedBannerKeys.add(providerLimitBanner.key);
+          ctx.render();
+        },
+      }),
+    );
+  }
+  if (state.editingQueuedRun && ctx.quickFlows) {
+    bannerNodes.push(
+      renderEditingQueuedBanner({
+        onCancel: () => ctx.quickFlows?.cancelEditQueuedRun(),
+      }),
+    );
+  } else if (activePlanFollowUp && activeThreadId) {
+    bannerNodes.push(
+      renderPlanFollowUpBanner({
+        plan: activePlanFollowUp,
+        draftEmpty: !hasDraftContent,
+        onImplement: () => {
+          state.dismissedPlanFollowUpIds.add(activePlanFollowUp.itemId);
+          void (async () => {
+            try {
+              if (interactionMode === "plan") {
+                await client.setInteractionMode(activeThreadId, "default");
+              }
+              await client.sendMessage(activeThreadId, "Implement the plan.", {
+                dispatchMode: "auto",
+              });
+            } catch (err) {
+              setError(err instanceof Error ? err.message : String(err));
+              ctx.render();
+            }
+          })();
+        },
+        onDismiss: () => {
+          state.dismissedPlanFollowUpIds.add(activePlanFollowUp.itemId);
+          ctx.render();
+        },
+      }),
+    );
+  }
+  const aboveComposerBanners =
+    bannerNodes.length > 0 ? (
+      <col key="above_banners" gap="xs">
+        {bannerNodes}
+      </col>
+    ) : null;
   const parentThreadId = (thread?.lineage?.parentThreadId ??
     shellThread?.lineage?.parentThreadId ??
     null) as ThreadId | null;
@@ -536,6 +627,12 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
         ctx.render();
       },
       lastToast: state.lastToast,
+      aboveComposerBanners,
+      editingQueuedRunId: state.editingQueuedRun?.runId ?? null,
+      hasActivePlanFollowUp: Boolean(activePlanFollowUp),
+      stashedCount: ctx.stashedCount,
+      onOpenStash: ctx.onOpenStash,
+      onOpenContextBreakdown: ctx.quickFlows ? () => ctx.quickFlows?.openContextModal() : undefined,
       onStopRun: () => void actions.stopActiveRun(),
       onPromoteQueuedToSteer: (queuedRunId, targetRunId) => {
         if (!activeThreadId) return;
@@ -544,8 +641,14 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
           ctx.render();
         });
       },
+      onEditQueuedRun: ctx.quickFlows
+        ? (queuedRunId, text) => ctx.quickFlows?.beginEditQueuedRun(queuedRunId, text)
+        : undefined,
       onCancelQueuedRun: (queuedRunId) => {
         if (!activeThreadId) return;
+        if (state.editingQueuedRun?.runId === queuedRunId) {
+          ctx.quickFlows?.cancelEditQueuedRun();
+        }
         void client.cancelQueuedRun(activeThreadId, queuedRunId).catch((err) => {
           setError(err instanceof Error ? err.message : String(err));
           ctx.render();
@@ -611,14 +714,24 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
       onToggleFastMode: () => void actions.toggleFastMode(),
       onOpenModelPicker: () => ctx.openModelPicker(),
       onOpenThreadPicker: () => ctx.openThreadHub(),
-      onOpenPrefs: () => ctx.setModal("prefs"),
+      onOpenPrefs: () => {
+        ctx.quickFlows?.loadAgentTools();
+        ctx.setModal("prefs");
+      },
       onOpenConnectionPrefs: () => {
         ui.prefsPage = "connection";
         ui.prefsFocusRowId = undefined;
+        ctx.quickFlows?.loadAgentTools();
         ctx.setModal("prefs");
       },
       onToggleSettle: () => void actions.toggleSettleThread(),
       onTogglePin: () => void actions.togglePinThread(),
+      autoSettleEnabled,
+      onToggleAutoSettle: ctx.quickFlows
+        ? () => void ctx.quickFlows?.toggleAutoSettle()
+        : undefined,
+      onRenameThread: ctx.quickFlows ? () => ctx.quickFlows?.openRenameModal() : undefined,
+      onFindInThread: ctx.quickFlows ? () => ctx.quickFlows?.openFindInThread() : undefined,
       onForkThread: () => void actions.forkCurrentThread(),
       onMarkUnread: () => {
         if (!activeThreadId) return;
@@ -636,6 +749,7 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
           ctx.render();
         });
       },
+      onDeleteThread: ctx.quickFlows ? () => ctx.quickFlows?.requestDeleteThread() : undefined,
       onNewThread: () => ctx.openNewThreadDialog(),
       onOpenShell: (cwd) => ctx.openThreadShell(cwd),
       onOpenBranchSheet: () => workspaceSheets.openBranchSheet("branches"),

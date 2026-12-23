@@ -213,7 +213,11 @@ export interface DiffPanelCallbacks {
   readonly onRefresh: () => void;
   readonly onSelectFile: (path: string) => void;
   readonly onRequestRevert: (checkpointId: CheckpointId | null) => void;
-  readonly onConfirmRevert: (scopeId: CheckpointScopeId, checkpointId: CheckpointId) => void;
+  readonly onConfirmRevert: (
+    scopeId: CheckpointScopeId,
+    checkpointId: CheckpointId,
+    restoreFiles?: boolean,
+  ) => void;
   readonly onOpenInEditor?: (path: string) => void;
   readonly onAskAboutFile?: (path: string) => void;
   readonly onOpenTernReview?: () => void;
@@ -323,10 +327,20 @@ export function renderDiffPanelBody(input: {
                     {confirming ? (
                       <buttons key="confirm_btns">
                         <button
+                          key="do_rev_chat"
+                          size="sm"
+                          variant="default"
+                          title="Roll back conversation to this turn without modifying files on disk"
+                          onClick={() => callbacks.onConfirmRevert(cp.scopeId, cp.id, false)}
+                        >
+                          Rewind chat only
+                        </button>
+                        <button
                           key="do_rev"
                           size="sm"
                           variant="danger"
-                          onClick={() => callbacks.onConfirmRevert(cp.scopeId, cp.id)}
+                          title="Roll back conversation AND restore files to this checkpoint"
+                          onClick={() => callbacks.onConfirmRevert(cp.scopeId, cp.id, true)}
                         >
                           Revert files & chat
                         </button>

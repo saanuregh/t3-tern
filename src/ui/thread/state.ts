@@ -6,6 +6,7 @@ import type {
   OrchestrationV2ThreadHistoryPage,
   ProjectId,
   ProviderInteractionMode,
+  RunId,
   RuntimeMode,
   RuntimeRequestId,
   ServerConfig,
@@ -25,7 +26,7 @@ import type { ThreadModalKind } from "./keys.ts";
 export interface ThreadPickerUiState {
   paletteQuery: string;
   paletteSelectedId: string | undefined;
-  prefsPage: "thread" | "connection";
+  prefsPage: "thread" | "tools" | "connection";
   prefsFocusRowId: string | undefined;
   agentsFilter: SubagentFilterTab;
   agentsSelectedId: string | undefined;
@@ -65,6 +66,13 @@ export interface ThreadPaneState {
   resolvedGitBranchCwd: string | null;
   promptSuggestion: OrchestrationV2PromptSuggestion;
   readonly dismissedPromptSuggestionRunIds: Set<string>;
+  readonly dismissedPlanFollowUpIds: Set<string>;
+  readonly dismissedBannerKeys: Set<string>;
+  editingQueuedRun: {
+    readonly runId: RunId;
+    readonly originalText: string;
+    readonly prevDraftText: string;
+  } | null;
   manuallyMarkedUnread: boolean;
   assetsVersion: number;
   draftMode: boolean;

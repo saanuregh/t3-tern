@@ -999,7 +999,7 @@ describe("native model picker, project picker, and composer dock", () => {
     ctrl.refreshMentions();
     expect(ctrl.getActiveMention()).toBeNull();
 
-    // Moving past the token (space) resets dismissal so a new trigger opens normally
+    // Moving past the token (space) resets dismissal; `/` is gated to prompt position 0 while `@` opens mid-message
     state.draft.text = "/com ";
     state.draft.cursor = 5;
     ctrl.refreshMentions();
@@ -1007,6 +1007,11 @@ describe("native model picker, project picker, and composer dock", () => {
     state.draft.text = "/com /m";
     state.draft.cursor = 7;
     ctrl.refreshMentions();
+    expect(ctrl.getActiveMention()).toBeNull();
+    state.draft.text = "/com @m";
+    state.draft.cursor = 7;
+    ctrl.refreshMentions();
+    expect(ctrl.getActiveMention()?.trigger).toBe("@");
     expect(ctrl.getActiveMention()?.query).toBe("m");
   });
 

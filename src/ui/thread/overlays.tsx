@@ -9,6 +9,11 @@ import type {
   RuntimeMode,
   ThreadId,
 } from "../../t3/contracts.ts";
+import {
+  providerSupportsManualCompaction,
+  renderContextBreakdownModal,
+} from "../composer/contextSheet.tsx";
+import { deriveContextUsageSnapshot } from "../composer/modelOptions.ts";
 import type { MentionCandidate } from "../composer/mentions.ts";
 import {
   renderOmpWorkTapeOverlay,
@@ -30,6 +35,13 @@ import {
   renderUnifiedModelOverlay,
 } from "../overlays/modals.tsx";
 import { renderThreadPrefs } from "../overlays/prefsModal.tsx";
+import {
+  renderArchivedThreadsModal,
+  renderConfirmActionModal,
+  renderRenameThreadModal,
+  renderSavePlanModal,
+  renderThreadSearchSheet,
+} from "../overlays/quickModals.tsx";
 import { openPathInTern, openRemoteFileViaSsh } from "../tern/ternBlocks.ts";
 import { writeOsc52Copy } from "./assets.ts";
 import type { RenderThreadSurfaceInput } from "./render.tsx";
@@ -47,6 +59,9 @@ export interface ThreadOverlayDerived {
   readonly interactionMode: ProviderInteractionMode;
   readonly isSettled: boolean;
   readonly isPinned: boolean;
+  readonly autoSettleEnabled: boolean;
+  readonly linkedPullRequests?: readonly import("../../t3/contracts.ts").ThreadPullRequestLink[];
+  readonly linkedIssues?: readonly import("../../t3/contracts.ts").ThreadIssueLink[];
   readonly currentCwd: string | null;
   readonly effortControl: ResolvedEffortControl | null;
   readonly fastModeControl: ResolvedFastModeControl | null;
@@ -216,12 +231,19 @@ export function renderThreadOverlayLayer(
               diffState.confirmRevertId = cpId;
               ctx.render();
             },
-            onConfirmRevert: (scopeId: CheckpointScopeId, checkpointId: CheckpointId) => {
+            onConfirmRevert: (
+              scopeId: CheckpointScopeId,
+              checkpointId: CheckpointId,
+              restoreFiles = true,
+            ) => {
               if (!activeThreadId) return;
               void client
-                .revertCheckpoint(activeThreadId, scopeId, checkpointId, true)
+                .revertCheckpoint(activeThreadId, scopeId, checkpointId, restoreFiles)
                 .then(() => {
                   diffState.confirmRevertId = null;
+                  ctx.notify(
+                    restoreFiles ? "Reverted files & conversation" : "Rewound conversation only",
+                  );
                   void workspaceSheets.loadDiffs(diffState.tab);
                 })
                 .catch((err) => {
@@ -264,12 +286,15 @@ export function renderThreadOverlayLayer(
           draftEditorMode: state.draftEditorMode,
           isSettled: d.isSettled,
           isPinned: d.isPinned,
+          autoSettleEnabled: d.autoSettleEnabled,
+          agentTools: ctx.quickFlows?.getAgentTools() ?? null,
           hasWorktree: d.currentCwd !== null,
           page: ui.prefsPage,
           focusRowId: ui.prefsFocusRowId,
           onPage: (page) => {
             ui.prefsPage = page;
             ui.prefsFocusRowId = undefined;
+            if (page === "tools") ctx.quickFlows?.loadAgentTools();
             ctx.render();
           },
           callbacks: {
@@ -282,7 +307,24 @@ export function renderThreadOverlayLayer(
             onChangeDraftEditorMode: ctx.setDraftEditorMode,
             onOpenModelPicker: ctx.openModelPicker,
             onToggleSettle: () => void actions.toggleSettleThread(),
+            onToggleAutoSettle: ctx.quickFlows
+              ? (enabled) => void ctx.quickFlows?.toggleAutoSettle(enabled)
+              : undefined,
+            onToggleMcpServer: ctx.quickFlows
+              ? (name, enabled) => void ctx.quickFlows?.toggleMcpServer(name, enabled)
+              : undefined,
+            onToggleSkill: ctx.quickFlows
+              ? (name, enabled) => void ctx.quickFlows?.toggleSkill(name, enabled)
+              : undefined,
             onTogglePin: () => void actions.togglePinThread(),
+            onRenameThread:
+              activeThreadId && ctx.quickFlows
+                ? () => ctx.quickFlows?.openRenameModal()
+                : undefined,
+            onFindInThread:
+              activeThreadId && ctx.quickFlows
+                ? () => ctx.quickFlows?.openFindInThread()
+                : undefined,
             onForkThread: () => {
               onClose();
               void actions.forkCurrentThread();
@@ -300,6 +342,13 @@ export function renderThreadOverlayLayer(
               if (!activeThreadId) return;
               runPref(client.archiveThread(activeThreadId));
             },
+            onOpenArchived: ctx.quickFlows
+              ? () => ctx.quickFlows?.openArchivedThreads()
+              : undefined,
+            onDeleteThread:
+              activeThreadId && ctx.quickFlows
+                ? () => ctx.quickFlows?.requestDeleteThread()
+                : undefined,
             onNewThread: ctx.openNewThreadDialog,
             onOpenShell: () => {
               if (d.currentCwd) {
@@ -434,6 +483,15 @@ export function renderThreadOverlayLayer(
           prReference: workspaceSheets.prReference,
           prMode: workspaceSheets.prMode,
           prPreparing: workspaceSheets.isPrPreparing(),
+          linkedPullRequests: d.linkedPullRequests,
+          linkedIssues: d.linkedIssues,
+          onToggleWatchPr: ctx.quickFlows
+            ? (pr, watching) => void ctx.quickFlows?.toggleWatchPr(pr, watching)
+            : undefined,
+          onUnlinkPr: ctx.quickFlows ? (pr) => void ctx.quickFlows?.unlinkPr(pr) : undefined,
+          onUnlinkIssue: ctx.quickFlows
+            ? (iss) => void ctx.quickFlows?.unlinkIssue(iss)
+            : undefined,
           error: workspaceSheets.getBranchError(),
           onTab: (tab) => {
             workspaceSheets.branchSheetTab = tab;
@@ -470,6 +528,122 @@ export function renderThreadOverlayLayer(
           onClose,
         }),
       );
+
+    case "context": {
+      return wrap(
+        renderContextBreakdownModal({
+          modelLabel: d.modelLabel,
+          usage: deriveContextUsageSnapshot(d.projection),
+          supportsManualCompaction: providerSupportsManualCompaction(
+            state.liveServerConfig,
+            ctx.getCurrentModelSelection(),
+          ),
+          running: ctx.isCurrentThreadRunning(),
+          onCompactNow: () => void ctx.quickFlows?.compactCurrentThread(),
+          onClose,
+        }),
+      );
+    }
+
+    case "rename":
+      return ctx.quickFlows
+        ? wrap(
+            renderRenameThreadModal({
+              currentTitle: d.threadTitle,
+              draftTitle: ctx.quickFlows.renameDraft,
+              saving: ctx.quickFlows.renameSaving,
+              error: ctx.quickFlows.renameError,
+              onChange: (next) => {
+                ctx.quickFlows!.renameDraft = next;
+                ctx.quickFlows!.renameError = null;
+                ctx.render();
+              },
+              onSubmit: () => void ctx.quickFlows?.submitRename(),
+              onClose,
+            }),
+          )
+        : undefined;
+
+    case "save-plan":
+      return ctx.quickFlows
+        ? wrap(
+            renderSavePlanModal({
+              pathText: ctx.quickFlows.savePlanPath,
+              cwd: d.currentCwd ?? process.cwd(),
+              saving: ctx.quickFlows.savePlanSaving,
+              error: ctx.quickFlows.savePlanError,
+              onChange: (next) => {
+                ctx.quickFlows!.savePlanPath = next;
+                ctx.quickFlows!.savePlanError = null;
+                ctx.render();
+              },
+              onSubmit: () => void ctx.quickFlows?.submitSavePlan(),
+              onClose,
+            }),
+          )
+        : undefined;
+
+    case "confirm": {
+      const pending = ctx.quickFlows?.getConfirmAction();
+      if (!pending) return undefined;
+      return wrap(
+        renderConfirmActionModal({
+          title: pending.title,
+          body: pending.body,
+          confirmLabel: pending.confirmLabel,
+          danger: pending.danger,
+          busy: ctx.quickFlows?.confirmBusy,
+          onConfirm: () => void ctx.quickFlows?.runConfirmAction(),
+          onCancel: () => ctx.quickFlows?.cancelConfirmAction(),
+        }),
+      );
+    }
+
+    case "find":
+      return ctx.quickFlows
+        ? wrap(
+            renderThreadSearchSheet({
+              query: ctx.quickFlows.searchQuery,
+              loading: ctx.quickFlows.searchLoading,
+              error: ctx.quickFlows.searchError,
+              result: ctx.quickFlows.searchResult,
+              selectedIndex: ctx.quickFlows.searchSelectedIndex,
+              onChangeQuery: (next) => ctx.quickFlows?.setFindQuery(next),
+              onStep: (delta) => ctx.quickFlows?.stepFindMatch(delta),
+              onSelectIndex: (idx) => ctx.quickFlows?.selectFindIndex(idx),
+              onCopySnippet: (snippet) => {
+                writeOsc52Copy(snippet);
+                ctx.notify("Copied matching snippet");
+              },
+              onClose,
+            }),
+          )
+        : undefined;
+
+    case "archived":
+      return ctx.quickFlows
+        ? wrap(
+            renderArchivedThreadsModal({
+              threads: ctx.quickFlows.getArchivedSnapshot()?.threads ?? [],
+              projects: ctx.quickFlows.getArchivedSnapshot()?.projects ?? d.projects,
+              query: ctx.quickFlows.archivedQuery,
+              selectedId: ctx.quickFlows.archivedSelectedId,
+              loading: ctx.quickFlows.archivedLoading,
+              error: ctx.quickFlows.archivedError,
+              onChangeQuery: (next) => {
+                ctx.quickFlows!.archivedQuery = next;
+                ctx.render();
+              },
+              onSelect: (id) => {
+                ctx.quickFlows!.archivedSelectedId = id;
+                ctx.render();
+              },
+              onUnarchive: (thread) => void ctx.quickFlows?.unarchiveAndOpen(thread),
+              onRequestDelete: (thread) => ctx.quickFlows?.requestDeleteThread(thread),
+              onClose,
+            }),
+          )
+        : undefined;
 
     case "none": {
       const activeMention = search.getActiveMention();

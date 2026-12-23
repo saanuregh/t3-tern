@@ -3,7 +3,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const MUX_PROTOCOL_VERSION = 8 as const;
+export const MUX_PROTOCOL_VERSION = 9 as const;
 
 export const MUX_CALL_METHODS = [
   "sendMessage",
@@ -23,6 +23,10 @@ export const MUX_CALL_METHODS = [
   "settleThread",
   "unsettleThread",
   "archiveThread",
+  "unarchiveThread",
+  "deleteThread",
+  "setThreadAutoSettle",
+  "setThreadToolOverrides",
   "snoozeThread",
   "unsnoozeThread",
   "visitThread",
@@ -35,6 +39,11 @@ export const MUX_CALL_METHODS = [
   "forkThread",
   "promoteQueuedToSteer",
   "cancelQueuedRun",
+  "editQueuedRun",
+  "retryWorkspacePreparation",
+  "watchPullRequest",
+  "unlinkPullRequest",
+  "unlinkIssue",
   "getTurnDiff",
   "getFullThreadDiff",
   "getReviewDiffPreview",
@@ -57,6 +66,9 @@ export const MUX_CALL_METHODS = [
   "searchThreads",
   "searchThread",
   "getOlderSettledThreads",
+  "getArchivedShellSnapshot",
+  "listPullRequests",
+  "listAgentTools",
   "getThreadHistoryPage",
   "readProjectFile",
   "listVcsRefs",

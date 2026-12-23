@@ -66,6 +66,21 @@ export const THREAD_SURFACE_CSS = `
   color: var(--warn, var(--t3));
 }
 /* ---------- Floating pending approval / question card above the composer (matches Tern native ACP) */
+[data-role="t3.composer.banner"] {
+  width: min(736px, calc(100% - 32px));
+  margin: 0 auto 6px auto;
+  padding: 6px 10px 6px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--l2);
+  background: var(--sf-composer-bg, light-dark(rgb(255 255 255 / 88%), rgb(40 44 52 / 72%)));
+  font-size: 12.5px;
+}
+.sf-width-wide [data-role="t3.composer.banner"] {
+  width: min(856px, calc(100% - 32px));
+}
+.sf-width-full [data-role="t3.composer.banner"] {
+  width: calc(100% - 32px);
+}
 [data-role="t3.ask.dock"] {
   width: min(736px, calc(100% - 32px));
   margin: 0 auto 8px auto;
@@ -748,7 +763,14 @@ export interface ThreadComposerDockProps {
   readonly onDismissError?: () => void;
   readonly lastToast: ComposerToastNotice | null;
   readonly onStopRun: () => void;
+  readonly aboveComposerBanners?: JSX.Element | null;
+  readonly editingQueuedRunId?: RunId | null;
+  readonly hasActivePlanFollowUp?: boolean;
+  readonly stashedCount?: number;
+  readonly onOpenStash?: () => void;
+  readonly onOpenContextBreakdown?: () => void;
   readonly onPromoteQueuedToSteer: (queuedRunId: RunId, targetRunId: RunId) => void;
+  readonly onEditQueuedRun?: (queuedRunId: RunId, text: string) => void;
   readonly onCancelQueuedRun: (queuedRunId: RunId) => void;
   readonly onOpenAgentsSheet: () => void;
   readonly onOpenChildThread: (childId: ThreadId) => void;
@@ -774,10 +796,15 @@ export interface ThreadComposerDockProps {
   readonly onOpenConnectionPrefs?: () => void;
   readonly onToggleSettle?: () => void;
   readonly onTogglePin?: () => void;
+  readonly onToggleAutoSettle?: () => void;
+  readonly autoSettleEnabled?: boolean;
+  readonly onRenameThread?: () => void;
+  readonly onFindInThread?: () => void;
   readonly onForkThread?: () => void;
   readonly onMarkUnread?: () => void;
   readonly onSnooze?: () => void;
   readonly onArchive?: () => void;
+  readonly onDeleteThread?: () => void;
   readonly onNewThread?: () => void;
   readonly onOpenShell: (cwd: string) => void;
   readonly onOpenBranchSheet: () => void;
@@ -797,12 +824,17 @@ export function buildComposerOptionsMenuItems(input: {
   readonly hasCwd: boolean;
   readonly isSettled?: boolean;
   readonly isPinned?: boolean;
+  readonly autoSettleEnabled?: boolean;
   readonly hasToggleSettle?: boolean;
   readonly hasTogglePin?: boolean;
+  readonly hasToggleAutoSettle?: boolean;
+  readonly hasRenameThread?: boolean;
+  readonly hasFindInThread?: boolean;
   readonly hasForkThread?: boolean;
   readonly hasMarkUnread?: boolean;
   readonly hasSnooze?: boolean;
   readonly hasArchive?: boolean;
+  readonly hasDeleteThread?: boolean;
   readonly hasNewThread?: boolean;
 }): MenuEntry[] {
   const allowedModes =
@@ -874,6 +906,12 @@ export function buildComposerOptionsMenuItems(input: {
       });
     }
     const moreItems: MenuEntry[] = [];
+    if (input.hasRenameThread) {
+      moreItems.push({ id: "rename", label: "Rename thread…", icon: "pencil" });
+    }
+    if (input.hasFindInThread) {
+      moreItems.push({ id: "find", label: "Find in thread…", icon: "search" });
+    }
     if (input.hasForkThread) {
       moreItems.push({ id: "fork", label: "Fork thread…", icon: "git-branch" });
     }
@@ -882,6 +920,13 @@ export function buildComposerOptionsMenuItems(input: {
     }
     if (input.hasSnooze) {
       moreItems.push({ id: "snooze", label: "Snooze…", icon: "clock" });
+    }
+    if (input.hasToggleAutoSettle) {
+      moreItems.push({
+        id: "auto_settle",
+        label: "Auto-settle thread",
+        checked: input.autoSettleEnabled !== false,
+      });
     }
     moreItems.push({
       id: "shell",
@@ -897,6 +942,14 @@ export function buildComposerOptionsMenuItems(input: {
       label: "Server & preferences…",
       icon: "server",
     });
+    if (input.hasDeleteThread) {
+      moreItems.push("-", {
+        id: "delete_thread",
+        label: "Delete thread…",
+        icon: "trash",
+        danger: true,
+      });
+    }
     items.push({
       id: "more_thread",
       label: "More actions",
@@ -1192,7 +1245,10 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
               key="foot_ctx"
               side="right"
               priority={1}
-              title={`Context window: ${ctxMeter.label}${ctxMeter.total ? ` / ${ctxMeter.total}` : ""}`}
+              title={`Context window: ${ctxMeter.label}${ctxMeter.total ? ` / ${ctxMeter.total}` : ""} — click for breakdown & /compact`}
+              onClick={
+                props.onOpenContextBreakdown ? () => props.onOpenContextBreakdown?.() : undefined
+              }
             >
               {ctxMeter.label}
             </seg>
@@ -1236,9 +1292,13 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
 
       {activityRow}
 
+      {props.aboveComposerBanners ?? null}
+
       {renderOmpQueuedRunsRow({
         projection,
+        editingQueuedRunId: props.editingQueuedRunId,
         onPromoteToSteer: (q, t) => props.onPromoteQueuedToSteer(q, t),
+        onEditQueuedRun: props.onEditQueuedRun,
         onCancelQueuedRun: (q) => props.onCancelQueuedRun(q),
       })}
 
@@ -1461,12 +1521,17 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
                         hasCwd: currentCwd !== null,
                         isSettled: props.isSettled,
                         isPinned: props.isPinned,
+                        autoSettleEnabled: props.autoSettleEnabled,
                         hasToggleSettle: Boolean(props.onToggleSettle),
                         hasTogglePin: Boolean(props.onTogglePin),
+                        hasToggleAutoSettle: Boolean(props.onToggleAutoSettle),
+                        hasRenameThread: Boolean(props.onRenameThread),
+                        hasFindInThread: Boolean(props.onFindInThread),
                         hasForkThread: Boolean(props.onForkThread),
                         hasMarkUnread: Boolean(props.onMarkUnread),
                         hasSnooze: Boolean(props.onSnooze),
                         hasArchive: Boolean(props.onArchive),
+                        hasDeleteThread: Boolean(props.onDeleteThread),
                         hasNewThread: Boolean(props.onNewThread),
                       })}
                       onAction={{
@@ -1491,6 +1556,9 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
                         "editor:external": () => props.onChangeDraftEditorMode?.("external"),
                         settle: () => props.onToggleSettle?.(),
                         pin: () => props.onTogglePin?.(),
+                        auto_settle: () => props.onToggleAutoSettle?.(),
+                        rename: () => props.onRenameThread?.(),
+                        find: () => props.onFindInThread?.(),
                         fork: () => props.onForkThread?.(),
                         unread: () => props.onMarkUnread?.(),
                         snooze: () => props.onSnooze?.(),
@@ -1499,12 +1567,25 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
                         },
                         new_thread: () => props.onNewThread?.(),
                         archive: () => props.onArchive?.(),
+                        delete_thread: () => props.onDeleteThread?.(),
                         connection: () =>
                           props.onOpenConnectionPrefs
                             ? props.onOpenConnectionPrefs()
                             : props.onOpenPrefs(),
                       }}
                     />
+                    {props.stashedCount && props.stashedCount > 0 && props.onOpenStash ? (
+                      <button
+                        key="stash_pill"
+                        size="sm"
+                        variant="quiet"
+                        icon="stash"
+                        title={`Prompt stash (${props.stashedCount} saved) — click or run /stashes`}
+                        onClick={() => props.onOpenStash?.()}
+                      >
+                        {String(props.stashedCount)}
+                      </button>
+                    ) : null}
                     {interactionMode === "plan" ? (
                       <button
                         key="plan_pill"
@@ -1640,18 +1721,25 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
                         <button
                           key="send_btn"
                           size="sm"
-                          variant={hasDraftContent ? "primary" : "default"}
-                          icon="arrow-up"
+                          variant={
+                            hasDraftContent || props.hasActivePlanFollowUp ? "primary" : "default"
+                          }
+                          icon={props.editingQueuedRunId ? "check" : "arrow-up"}
                           busy={props.draftLaunching}
                           disabled={
-                            !hasDraftContent || props.draftLaunching
+                            (!hasDraftContent && !props.hasActivePlanFollowUp) ||
+                            props.draftLaunching
                               ? "Type a message to send"
                               : undefined
                           }
                           title={
-                            props.draftMode
-                              ? "Start thread (Enter) · Start in background (Ctrl+Enter)"
-                              : "Send message (Enter)"
+                            props.editingQueuedRunId
+                              ? "Save queued message (Enter)"
+                              : !hasDraftContent && props.hasActivePlanFollowUp
+                                ? "Implement proposed plan (Enter)"
+                                : props.draftMode
+                                  ? "Start thread (Enter) · Start in background (Ctrl+Enter)"
+                                  : "Send message (Enter)"
                           }
                           onClick={() => props.onSendDraft(draft.text)}
                         />

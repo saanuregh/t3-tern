@@ -446,13 +446,43 @@ export function renderOmpActivityRow(input: {
   );
 }
 
+export function extractQueuedRunText(
+  projection: OrchestrationV2ThreadProjection,
+  run: OrchestrationV2ThreadProjection["runs"][number],
+): string {
+  const previewRaw = run as {
+    readonly promptText?: unknown;
+    readonly summary?: unknown;
+    readonly userMessageId?: unknown;
+  };
+  if (typeof previewRaw.promptText === "string" && previewRaw.promptText.trim().length > 0) {
+    return previewRaw.promptText.trim();
+  }
+  for (let i = projection.visibleTurnItems.length - 1; i >= 0; i -= 1) {
+    const it = projection.visibleTurnItems[i]!.item;
+    if (
+      it.type === "user_message" &&
+      (it.runId === run.id ||
+        (typeof previewRaw.userMessageId === "string" && it.messageId === previewRaw.userMessageId))
+    ) {
+      if (it.text.trim().length > 0) return it.text.trim();
+    }
+  }
+  if (typeof previewRaw.summary === "string" && previewRaw.summary.trim().length > 0) {
+    return previewRaw.summary.trim();
+  }
+  return "";
+}
+
 export function renderOmpQueuedRunsRow(
   input:
     | OrchestrationV2ThreadProjection
     | null
     | {
         readonly projection: OrchestrationV2ThreadProjection | null;
+        readonly editingQueuedRunId?: RunId | null;
         readonly onPromoteToSteer?: (queuedRunId: RunId, targetRunId: RunId) => void;
+        readonly onEditQueuedRun?: (queuedRunId: RunId, text: string) => void;
         readonly onCancelQueuedRun?: (queuedRunId: RunId) => void;
       },
 ): JSX.Element | null {
@@ -460,7 +490,9 @@ export function renderOmpQueuedRunsRow(
   const projection: OrchestrationV2ThreadProjection | null = isWrapper
     ? input.projection
     : (input as OrchestrationV2ThreadProjection | null);
+  const editingQueuedRunId = isWrapper ? (input.editingQueuedRunId ?? null) : null;
   const onPromoteToSteer = isWrapper ? input.onPromoteToSteer : undefined;
+  const onEditQueuedRun = isWrapper ? input.onEditQueuedRun : undefined;
   const onCancelQueuedRun = isWrapper ? input.onCancelQueuedRun : undefined;
   if (!projection) return null;
   const queued = projection.runs.filter((run) => run.status === "queued");
@@ -474,13 +506,9 @@ export function renderOmpQueuedRunsRow(
       run.status === "waiting",
   );
   const first = queued[0]!;
-  const previewRaw = first as { readonly promptText?: unknown; readonly summary?: unknown };
-  const preview =
-    typeof previewRaw.promptText === "string" && previewRaw.promptText.trim().length > 0
-      ? previewRaw.promptText.trim().slice(0, 72)
-      : typeof previewRaw.summary === "string" && previewRaw.summary.trim().length > 0
-        ? previewRaw.summary.trim().slice(0, 72)
-        : "Waiting for active turn to finish";
+  const fullText = extractQueuedRunText(projection, first);
+  const preview = fullText.length > 0 ? fullText.slice(0, 72) : "Waiting for active turn to finish";
+  const isEditingThis = editingQueuedRunId === first.id;
 
   return (
     <row key="queue_row" role="omp.queue" gap="xs" align="center">
@@ -491,6 +519,18 @@ export function renderOmpQueuedRunsRow(
         {preview}
       </text>
       <spacer key="q_sp" grow={1} />
+      {onEditQueuedRun && !isEditingThis ? (
+        <button
+          key="q_edit"
+          size="sm"
+          variant="quiet"
+          icon="edit"
+          title="Edit queued message in composer"
+          onClick={() => onEditQueuedRun(first.id, fullText)}
+        >
+          Edit
+        </button>
+      ) : null}
       {activeRun && onPromoteToSteer ? (
         <button
           key="q_steer"

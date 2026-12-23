@@ -7,6 +7,7 @@ export interface ResolveThreadKeyState {
   readonly draftText: string;
   readonly hasActiveMention: boolean;
   readonly hasPromptSuggestion: boolean;
+  readonly isEditingQueuedRun?: boolean;
   readonly isRunning: boolean;
   readonly isDraftMode: boolean;
   readonly pendingAsk: PendingAsk | null;
@@ -25,6 +26,7 @@ export type ThreadKeyIntent =
   | { readonly kind: "action"; readonly id: ThreadActionId }
   | { readonly kind: "accept-suggestion" }
   | { readonly kind: "dismiss-suggestion" }
+  | { readonly kind: "cancel-queued-edit" }
   | { readonly kind: "submit"; readonly mode: "auto" | "steer" | "queue" | "next" | "new" }
   | { readonly kind: "history"; readonly step: -1 | 1 }
   | { readonly kind: "edit" }
@@ -67,6 +69,18 @@ export function resolveThreadKey(key: Key, state: ResolveThreadKeyState): Thread
     if (act.chord && matchesChord(key, act.chord)) {
       return { kind: "action", id: act.id };
     }
+  }
+
+  // 3b. Escape cancels editing a queued message
+  if (
+    state.isEditingQueuedRun &&
+    key.name === "escape" &&
+    !key.shift &&
+    !key.ctrl &&
+    !key.alt &&
+    !key.meta
+  ) {
+    return { kind: "cancel-queued-edit" };
   }
 
   // 4. Ghost prompt suggestion: Tab or Right Arrow accepts; Escape dismisses (matching T3 Code)

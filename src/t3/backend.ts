@@ -1,4 +1,5 @@
 import type {
+  AgentToolsListResult,
   AssetCreateUrlResult,
   AssetResource,
   CheckpointId,
@@ -25,6 +26,7 @@ import type {
   ProviderApprovalDecision,
   ProviderInteractionMode,
   ProviderUserInputAnswers,
+  PullRequestListResult,
   ReviewDiffPreviewSource,
   RunId,
   RuntimeMode,
@@ -35,6 +37,7 @@ import type {
   ScheduledTaskUpsertInput,
   ServerConfig,
   ThreadId,
+  ThreadToolOverrides,
   TurnItemId,
   UsageSummary,
   UsageSummaryInput,
@@ -291,6 +294,16 @@ export interface T3Backend {
   settleThread(threadId: ThreadId): Promise<{ readonly sequence: number }>;
   unsettleThread(threadId: ThreadId): Promise<{ readonly sequence: number }>;
   archiveThread(threadId: ThreadId): Promise<{ readonly sequence: number }>;
+  unarchiveThread?(threadId: ThreadId): Promise<{ readonly sequence: number }>;
+  deleteThread?(threadId: ThreadId): Promise<{ readonly sequence: number }>;
+  setThreadAutoSettle?(
+    threadId: ThreadId,
+    enabled: boolean,
+  ): Promise<{ readonly sequence: number }>;
+  setThreadToolOverrides?(
+    threadId: ThreadId,
+    toolOverrides: ThreadToolOverrides,
+  ): Promise<{ readonly sequence: number }>;
   snoozeThread(threadId: ThreadId, snoozedUntilIso: string): Promise<{ readonly sequence: number }>;
   unsnoozeThread(threadId: ThreadId): Promise<{ readonly sequence: number }>;
   visitThread(
@@ -313,6 +326,34 @@ export interface T3Backend {
     targetRunId: RunId,
   ): Promise<{ readonly sequence: number }>;
   cancelQueuedRun(threadId: ThreadId, runId: RunId): Promise<{ readonly sequence: number }>;
+  editQueuedRun?(
+    threadId: ThreadId,
+    runId: RunId,
+    text: string,
+    options?: { readonly modelSelection?: ModelSelection },
+  ): Promise<{ readonly sequence: number }>;
+  retryWorkspacePreparation?(
+    threadId: ThreadId,
+    runId: RunId,
+  ): Promise<{ readonly sequence: number }>;
+  watchPullRequest?(
+    threadId: ThreadId,
+    pr: { readonly host: string; readonly repository: string; readonly number: number },
+    watching: boolean,
+  ): Promise<{ readonly sequence: number }>;
+  unlinkPullRequest?(
+    threadId: ThreadId,
+    pr: { readonly host: string; readonly repository: string; readonly number: number },
+  ): Promise<{ readonly sequence: number }>;
+  unlinkIssue?(
+    threadId: ThreadId,
+    issue: {
+      readonly tracker: string;
+      readonly host: string;
+      readonly scope: string;
+      readonly key: string;
+    },
+  ): Promise<{ readonly sequence: number }>;
 
   getTurnDiff(
     threadId: ThreadId,
@@ -381,6 +422,20 @@ export interface T3Backend {
     before: { readonly settledAt: string; readonly threadId?: ThreadId },
     limit?: number,
   ): Promise<OrchestrationV2OlderSettledThreadsPage>;
+
+  getArchivedShellSnapshot?(): Promise<OrchestrationV2ShellSnapshot>;
+
+  listPullRequests?(input?: {
+    readonly state?: "open" | "closed" | "merged" | "all";
+    readonly projectId?: ProjectId;
+    readonly query?: string;
+    readonly limit?: number;
+  }): Promise<PullRequestListResult>;
+
+  listAgentTools?(input?: {
+    readonly threadId?: ThreadId;
+    readonly projectId?: ProjectId;
+  }): Promise<AgentToolsListResult>;
 
   getThreadHistoryPage?(
     threadId: ThreadId,

@@ -398,10 +398,61 @@ export function renderInteractiveTurnItem(
       const comments = cb.planComments?.get(row.sourceItemId) ?? [];
       const useDoc = cb.supportsDocNode === true;
       const isPrimaryPlan = cb.primaryPendingAskId === `plan:${row.sourceItemId}`;
+      const lineCount = item.markdown.split("\n").length;
+      const isLongPlan = lineCount > 18;
+      const collapseKey = `plan_collapse:${row.sourceItemId}`;
+      const isCollapsed = isLongPlan && (cb.collapsedOverrides.get(collapseKey) ?? false);
+      const previewMarkdown = isCollapsed
+        ? `${item.markdown.split("\n").slice(0, 12).join("\n")}\n\n_… ${lineCount - 12} more lines_`
+        : item.markdown;
       return (
-        <card key={key} head="Proposed plan" tone="accent">
+        <card
+          key={key}
+          head="Proposed plan"
+          tone="accent"
+          end={
+            <buttons key="ptools" size="sm">
+              {cb.onCopyText ? (
+                <button
+                  key="copy_plan"
+                  size="sm"
+                  variant="quiet"
+                  icon="copy"
+                  title="Copy plan markdown"
+                  onClick={() => cb.onCopyText?.(item.markdown)}
+                >
+                  Copy
+                </button>
+              ) : null}
+              {cb.onSavePlan ? (
+                <button
+                  key="save_plan"
+                  size="sm"
+                  variant="quiet"
+                  icon="save"
+                  title="Save plan to a file in the workspace"
+                  onClick={() => cb.onSavePlan?.(item.markdown)}
+                >
+                  Save…
+                </button>
+              ) : null}
+              {isLongPlan ? (
+                <button
+                  key="fold_plan"
+                  size="sm"
+                  variant="quiet"
+                  icon={isCollapsed ? "chev" : "chev-up"}
+                  title={isCollapsed ? "Expand full plan" : "Collapse long plan"}
+                  onClick={() => cb.onToggleCollapse(collapseKey, !isCollapsed)}
+                >
+                  {isCollapsed ? "Expand" : "Collapse"}
+                </button>
+              ) : null}
+            </buttons>
+          }
+        >
           <col key="pc" gap="sm">
-            {useDoc ? (
+            {useDoc && !isCollapsed ? (
               node(
                 "doc" as never,
                 {
@@ -418,7 +469,7 @@ export function renderInteractiveTurnItem(
                 } as never,
               )
             ) : (
-              <md key="md">{item.markdown}</md>
+              <md key="md">{previewMarkdown}</md>
             )}
             {cb.onImplementPlan || (comments.length > 0 && cb.onSendPlanComments) ? (
               <row key="pbar" gap="sm" align="center" wrap>
@@ -456,7 +507,7 @@ export function renderInteractiveTurnItem(
                     </button>
                   ) : null}
                 </buttons>
-                {useDoc && comments.length === 0 ? (
+                {useDoc && !isCollapsed && comments.length === 0 ? (
                   <text key="phint" tone="muted">
                     Select text to add margin comments
                   </text>

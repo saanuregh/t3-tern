@@ -8,7 +8,7 @@ import type { ModelChoice } from "../../t3/backend.ts";
 import { buildBuiltinSlashCommands, type ThreadActionId } from "../keys/threadActions.ts";
 import type { DraftState } from "./draft.ts";
 
-export type ComposerTriggerKind = "@" | "/" | "$";
+export type ComposerTriggerKind = "@" | "/" | "$" | "#";
 
 export interface ActiveMention {
   readonly trigger: ComposerTriggerKind;
@@ -17,9 +17,18 @@ export interface ActiveMention {
   readonly query: string;
 }
 
+export interface PullRequestMentionItem {
+  readonly number: number;
+  readonly title: string;
+  readonly url?: string;
+  readonly repository?: string;
+  readonly headBranch?: string;
+  readonly state?: string;
+}
+
 export interface MentionCandidate {
   readonly id: string;
-  readonly kind: "file" | "model" | "command" | "skill";
+  readonly kind: "file" | "model" | "command" | "skill" | "pr";
   readonly label: string;
   readonly detail: string;
   readonly insertText: string;
@@ -56,10 +65,11 @@ export function findActiveMention(text: string, cursor: number): ActiveMention |
   const safeCursor = Math.max(0, Math.min(cursor, text.length));
   const before = text.slice(0, safeCursor);
 
-  // `/` slash command at start of input or after whitespace
-  const slashMatch = /(^|\s)\/([^\s/]*)$/.exec(before);
+  // `/` slash command ONLY at start of prompt (optional leading whitespace) so file paths
+  // and URLs mid-message never pop up the command menu.
+  const slashMatch = /^\s*\/([^\s/]*)$/.exec(before);
   if (slashMatch) {
-    const query = slashMatch[2] ?? "";
+    const query = slashMatch[1] ?? "";
     const start = safeCursor - query.length - 1;
     return { trigger: "/", start, end: safeCursor, query };
   }
@@ -70,6 +80,14 @@ export function findActiveMention(text: string, cursor: number): ActiveMention |
     const query = skillMatch[2] ?? "";
     const start = safeCursor - query.length - 1;
     return { trigger: "$", start, end: safeCursor, query };
+  }
+
+  // `#` pull request mention at start of input or after whitespace/punctuation
+  const prMatch = /(^|[\s([{"'])#([^\s#]*)$/.exec(before);
+  if (prMatch) {
+    const query = prMatch[2] ?? "";
+    const start = safeCursor - query.length - 1;
+    return { trigger: "#", start, end: safeCursor, query };
   }
 
   // `@` file or model mention (ignores email addresses)
@@ -92,6 +110,7 @@ export function buildMentionCandidates(input: {
   readonly models: readonly ModelChoice[];
   readonly slashCommands?: readonly ServerProviderSlashCommand[];
   readonly skills?: readonly ServerProviderSkill[];
+  readonly pullRequests?: readonly PullRequestMentionItem[];
   readonly limit?: number;
 }): MentionCandidate[] {
   const trigger = input.trigger ?? "@";
@@ -180,6 +199,32 @@ export function buildMentionCandidates(input: {
           label: `$${name}`,
           detail: cmd.description ?? "skill",
           insertText: `$${name} `,
+        },
+      });
+    }
+    if (q.length > 0) scored.sort((a, b) => b.score - a.score);
+    return scored.slice(0, max).map((s) => s.item);
+  }
+
+  if (trigger === "#") {
+    const seen = new Set<string>();
+    const scored: { readonly score: number; readonly item: MentionCandidate }[] = [];
+    for (const pr of input.pullRequests ?? []) {
+      const key = `${pr.repository ?? ""}#${pr.number}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const hay = `#${pr.number} ${pr.number} ${pr.title} ${pr.headBranch ?? ""} ${pr.repository ?? ""}`;
+      const score = scoreFuzzyMatch(hay, q);
+      if (score <= 0) continue;
+      const detailParts = [pr.title, pr.headBranch].filter((p): p is string => Boolean(p?.trim()));
+      scored.push({
+        score,
+        item: {
+          id: `pr:${key}`,
+          kind: "pr",
+          label: `#${pr.number}`,
+          detail: detailParts.join(" · ") || pr.repository || "pull request",
+          insertText: pr.url ? `${pr.url} ` : `#${pr.number} `,
         },
       });
     }
