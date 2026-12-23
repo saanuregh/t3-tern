@@ -100,7 +100,6 @@ export function createThreadActions(deps: ThreadActionsDeps): ThreadActions {
       state.draftModelSelection = nextSel;
       opts.onApplied?.();
       if (opts.closeModal) deps.setModal("none");
-      deps.notify(opts.message);
       deps.render();
       return;
     }
@@ -113,7 +112,6 @@ export function createThreadActions(deps: ThreadActionsDeps): ThreadActions {
       await client.setModelSelection(tid, nextSel);
       opts.onApplied?.();
       if (opts.closeModal) deps.setModal("none");
-      deps.notify(opts.message);
     } catch (err) {
       setError(err);
       if (opts.closeModal) deps.setModal("none");
@@ -250,7 +248,6 @@ export function createThreadActions(deps: ThreadActionsDeps): ThreadActions {
           ...(attachmentsToSend.length > 0 ? { attachments: attachmentsToSend } : {}),
         });
         pushPromptHistory(text);
-        if (dispatchMode === "queue") deps.notify("Queued for next turn");
         return true;
       } catch (err) {
         if (state.draft.text.length === 0) {
@@ -356,7 +353,6 @@ export function createThreadActions(deps: ThreadActionsDeps): ThreadActions {
       if (!tid) return;
       try {
         const res = await client.forkThread(tid, runId ? { runId } : undefined);
-        deps.notify("Forked thread");
         await deps.selectThread(res.threadId);
       } catch (err) {
         setError(err);
@@ -382,7 +378,6 @@ export function createThreadActions(deps: ThreadActionsDeps): ThreadActions {
       }
       if (isDraftActive(state)) {
         state.draftInteractionMode = state.draftInteractionMode === "plan" ? "default" : "plan";
-        deps.notify(`Interaction mode: ${state.draftInteractionMode}`);
         deps.render();
         return;
       }
@@ -392,7 +387,6 @@ export function createThreadActions(deps: ThreadActionsDeps): ThreadActions {
       const next = current === "plan" ? "default" : "plan";
       try {
         await client.setInteractionMode(tid, next);
-        deps.notify(`Interaction mode: ${next}`);
       } catch (err) {
         setError(err);
         deps.render();
@@ -415,9 +409,8 @@ export function createThreadActions(deps: ThreadActionsDeps): ThreadActions {
       const activeRunId = activeRun?.id ?? tid;
       try {
         if (stopRequestedRunId === activeRunId && client.forceStopThread) {
-          const res = await client.forceStopThread(tid, activeRun?.id);
+          await client.forceStopThread(tid, activeRun?.id);
           stopRequestedRunId = null;
-          deps.notify(`Force stopped (${res.outcome})`);
         } else {
           await client.stopThread(tid);
           stopRequestedRunId = activeRunId;
@@ -493,7 +486,6 @@ export function createThreadActions(deps: ThreadActionsDeps): ThreadActions {
       if (isDraftActive(state)) {
         state.draftRuntimeMode = mode;
         deps.setModal("none");
-        deps.notify(`Runtime mode: ${mode}`);
         deps.render();
         return;
       }
@@ -505,7 +497,6 @@ export function createThreadActions(deps: ThreadActionsDeps): ThreadActions {
       try {
         await client.setRuntimeMode(tid, mode);
         deps.setModal("none");
-        deps.notify(`Runtime mode: ${mode}`);
       } catch (err) {
         setError(err);
         deps.setModal("none");

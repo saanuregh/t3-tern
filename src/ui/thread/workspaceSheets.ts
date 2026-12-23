@@ -258,7 +258,6 @@ export function createWorkspaceSheetsController(
       if (isDraftActive(deps.state)) {
         deps.state.draftBranch = refName;
         deps.setModal("none");
-        deps.notify(`Branch: ${refName}`);
         return;
       }
       const cwd = deps.getCurrentCwd();
@@ -271,7 +270,6 @@ export function createWorkspaceSheetsController(
         deps.state.resolvedGitBranch = res.refName ?? refName;
         deps.state.resolvedGitBranchCwd = cwd;
         deps.setModal("none");
-        deps.notify(`Switched branch to ${res.refName ?? refName}`);
       } catch (err) {
         branchError = err instanceof Error ? err.message : String(err);
       } finally {
@@ -327,7 +325,6 @@ export function createWorkspaceSheetsController(
         ctrl.prReference = "";
         prPreparing = false;
         deps.setModal("none");
-        deps.notify(`Prepared PR #${pr.number} (${prepared.branch})`);
         await deps.selectThread(createdId);
       } catch (err) {
         branchError = err instanceof Error ? err.message : String(err);

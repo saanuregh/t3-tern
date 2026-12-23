@@ -217,7 +217,6 @@ export function renderThreadOverlayLayer(
                 .revertCheckpoint(activeThreadId, scopeId, checkpointId, true)
                 .then(() => {
                   diffState.confirmRevertId = null;
-                  ctx.notify("Reverted to checkpoint");
                   void workspaceSheets.loadDiffs(diffState.tab);
                 })
                 .catch((err) => {
@@ -237,11 +236,10 @@ export function renderThreadOverlayLayer(
     }
 
     case "prefs": {
-      const runPref = (work: Promise<unknown>, okMsg: string) => {
+      const runPref = (work: Promise<unknown>) => {
         void work
           .then(() => {
             onClose();
-            ctx.notify(okMsg);
           })
           .catch((err) => {
             setError(err);
@@ -285,7 +283,7 @@ export function renderThreadOverlayLayer(
             onMarkUnread: () => {
               if (!activeThreadId) return;
               state.manuallyMarkedUnread = true;
-              runPref(client.markThreadUnread(activeThreadId), "Marked unread");
+              runPref(client.markThreadUnread(activeThreadId));
             },
             onSnooze1h: () => {
               if (!activeThreadId) return;
@@ -294,12 +292,11 @@ export function renderThreadOverlayLayer(
                   activeThreadId,
                   new Date(Date.now() + 60 * 60_000).toISOString(),
                 ),
-                "Snoozed 1 hour",
               );
             },
             onArchive: () => {
               if (!activeThreadId) return;
-              runPref(client.archiveThread(activeThreadId), "Archived thread");
+              runPref(client.archiveThread(activeThreadId));
             },
             onNewThread: ctx.openNewThreadDialog,
             onOpenShell: () => {
@@ -332,13 +329,10 @@ export function renderThreadOverlayLayer(
           onOpenChildThread: (childId) => void ctx.selectThread(childId),
           onOpenRemoteChild: ctx.openRemoteSubagent,
           onStopChildThread: (childId) => {
-            void client
-              .stopThread(childId)
-              .then(() => ctx.notify("Stopped subagent"))
-              .catch((err) => {
-                setError(err);
-                ctx.render();
-              });
+            void client.stopThread(childId).catch((err) => {
+              setError(err);
+              ctx.render();
+            });
           },
           onOpenTimeline: () => ctx.setModal("tape"),
           onClose,
@@ -405,7 +399,6 @@ export function renderThreadOverlayLayer(
                       placement: "beside",
                     });
                     onClose();
-                    ctx.notify(`Opened ${viewPath} on ${remoteSshHost} via SSH`);
                   }
                 }
               : undefined,

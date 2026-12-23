@@ -758,7 +758,6 @@ end
 local function step_sidebar_thread(cx: any, delta: number)
 	local list = sidebar_jump_list()
 	if #list == 0 then
-		cx:toast("info", "T3 Code", "No active threads in sidebar")
 		return
 	end
 	local cur = find_active_thread_id(cx)
@@ -777,7 +776,6 @@ end
 
 local function step_recent_history(cx: any, delta: number)
 	if #recent_thread_history < 2 then
-		cx:toast("info", "T3 Code", "No recent thread history")
 		return
 	end
 	local idx = recent_history_idx + delta
@@ -793,7 +791,6 @@ local function step_recent_history(cx: any, delta: number)
 		end
 		idx = idx + delta
 	end
-	cx:toast("info", "T3 Code", if delta < 0 then "At oldest recent thread" else "At newest recent thread")
 end
 
 -- ---------------------------------------------------------------------------
@@ -946,9 +943,6 @@ local function start_window_stream()
 				toast_from_stream("error", tostring(msg.error or "Failed to send"))
 				return
 			elseif msg.event == "approval_sent" then
-				local dec = tostring(msg.decision or "accept")
-				local lbl = tostring(msg.title or msg.threadId or "thread")
-				toast_from_stream("success", string.format("Approval (%s): %s", dec, lbl))
 				return
 			elseif msg.event == "approval_error" then
 				toast_from_stream("error", tostring(msg.error or "Failed to send approval"))
@@ -1074,18 +1068,18 @@ end
 -- Sidebar & Popover Panel Events & Mounting
 -- ---------------------------------------------------------------------------
 
-local THREAD_ACTION_CMDS: { [string]: { cmd: string, toast: string, hours: number? } } = {
-	settle = { cmd = "settle", toast = "Thread settled" },
-	unsettle = { cmd = "unsettle", toast = "Moved thread to Inbox" },
-	snooze1h = { cmd = "snooze", toast = "Snoozed 1 hour", hours = 1 },
-	snoozeinf = { cmd = "snooze", toast = "Snoozed indefinitely" },
-	unsnooze = { cmd = "unsnooze", toast = "Thread unsnoozed" },
-	stop = { cmd = "stop", toast = "Stop requested" },
-	archive = { cmd = "archive", toast = "Thread archived" },
-	pin = { cmd = "pin", toast = "Thread pinned" },
-	unpin = { cmd = "unpin", toast = "Thread unpinned" },
-	mark_unread = { cmd = "mark_unread", toast = "Marked unread" },
-	fork = { cmd = "fork", toast = "Forking thread…" },
+local THREAD_ACTION_CMDS: { [string]: { cmd: string, hours: number? } } = {
+	settle = { cmd = "settle" },
+	unsettle = { cmd = "unsettle" },
+	snooze1h = { cmd = "snooze", hours = 1 },
+	snoozeinf = { cmd = "snooze" },
+	unsnooze = { cmd = "unsnooze" },
+	stop = { cmd = "stop" },
+	archive = { cmd = "archive" },
+	pin = { cmd = "pin" },
+	unpin = { cmd = "unpin" },
+	mark_unread = { cmd = "mark_unread" },
+	fork = { cmd = "fork" },
 }
 
 local function handle_panel_event(ev: any, cx: any)
@@ -1162,7 +1156,6 @@ local function handle_panel_event(ev: any, cx: any)
 			end
 		elseif action == "reconnect-host" then
 			send_stream_cmd({ cmd = "env_reconnect", environmentId = if value ~= "" then value else nil })
-			if cx then cx:toast("info", "T3 Code", "Reconnecting to host…") end
 		end
 		return
 	end
@@ -1205,9 +1198,6 @@ local function handle_panel_event(ev: any, cx: any)
 				payload.hours = spec.hours
 			end
 			send_stream_cmd(payload)
-			if cx then
-				cx:toast("info", "T3 Code", spec.toast)
-			end
 		end
 	end
 end

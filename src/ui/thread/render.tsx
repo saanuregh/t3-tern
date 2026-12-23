@@ -488,35 +488,26 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
       onStopRun: () => void actions.stopActiveRun(),
       onPromoteQueuedToSteer: (queuedRunId, targetRunId) => {
         if (!activeThreadId) return;
-        void client
-          .promoteQueuedToSteer(activeThreadId, queuedRunId, targetRunId)
-          .then(() => ctx.notify("Promoted queued message to steer"))
-          .catch((err) => {
-            setError(err instanceof Error ? err.message : String(err));
-            ctx.render();
-          });
+        void client.promoteQueuedToSteer(activeThreadId, queuedRunId, targetRunId).catch((err) => {
+          setError(err instanceof Error ? err.message : String(err));
+          ctx.render();
+        });
       },
       onCancelQueuedRun: (queuedRunId) => {
         if (!activeThreadId) return;
-        void client
-          .cancelQueuedRun(activeThreadId, queuedRunId)
-          .then(() => ctx.notify("Cancelled queued message"))
-          .catch((err) => {
-            setError(err instanceof Error ? err.message : String(err));
-            ctx.render();
-          });
+        void client.cancelQueuedRun(activeThreadId, queuedRunId).catch((err) => {
+          setError(err instanceof Error ? err.message : String(err));
+          ctx.render();
+        });
       },
       onOpenAgentsSheet: () => ctx.openAgentsSheet(),
       onOpenChildThread: (childId) => void ctx.selectThread(childId),
       onOpenRemoteChild: ctx.openRemoteSubagent,
       onStopChildThread: (childId) => {
-        void client
-          .stopThread(childId)
-          .then(() => ctx.notify("Stopped subagent"))
-          .catch((err) => {
-            setError(err instanceof Error ? err.message : String(err));
-            ctx.render();
-          });
+        void client.stopThread(childId).catch((err) => {
+          setError(err instanceof Error ? err.message : String(err));
+          ctx.render();
+        });
       },
       onSelectParentThread: (parentId) => void ctx.selectThread(parentId),
       onRemovePendingAttachment: (id) => {

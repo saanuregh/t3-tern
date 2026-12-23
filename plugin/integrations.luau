@@ -78,7 +78,6 @@ function M.register(api: PluginApi, flows: PluginFlows)
 			-- Questions, secrets, plans, or requests missing an id open the thread tab directly
 			if not req or req.kind ~= "approval" or type(req.id) ~= "string" or req.id == "" then
 				api.open_thread_from_meta(cur_cx, target)
-				cur_cx:toast("info", "T3 Code", string.format("Opened “%s” — answer with Ctrl+1…9", title))
 				return
 			end
 
@@ -446,15 +445,7 @@ function M.register(api: PluginApi, flows: PluginFlows)
 					environmentId = env_id,
 					prompt = review_prompt,
 				})
-				if sent then
-					c2:toast(
-						"info",
-						"T3 Code",
-						if choice.mode == "pr_review"
-							then "Preparing worktree thread to review PR…"
-							else "Preparing worktree thread for PR…"
-					)
-				else
+				if not sent then
 					c2:toast("error", "T3 Code", "Status stream offline")
 				end
 				return
@@ -475,9 +466,7 @@ function M.register(api: PluginApi, flows: PluginFlows)
 					workspaceMode = "worktree",
 					prompt = table.concat(parts, "\n\n"),
 				})
-				if sent then
-					c2:toast("info", "T3 Code", "Starting worktree thread for issue #" .. tostring(issue_num) .. "…")
-				else
+				if not sent then
 					c2:toast("error", "T3 Code", "Status stream offline")
 				end
 				return
@@ -498,9 +487,7 @@ function M.register(api: PluginApi, flows: PluginFlows)
 					workspaceMode = "worktree",
 					prompt = table.concat(parts, "\n\n"),
 				})
-				if sent then
-					c2:toast("info", "T3 Code", "Starting worktree thread for CI run…")
-				else
+				if not sent then
 					c2:toast("error", "T3 Code", "Status stream offline")
 				end
 			end
@@ -775,9 +762,7 @@ function M.register(api: PluginApi, flows: PluginFlows)
 						workspaceMode = "worktree",
 						prompt = table.concat(lines, "\n"),
 					})
-					if sent then
-						c3:toast("info", "T3 Code", "Starting worktree thread for card…")
-					else
+					if not sent then
 						c3:toast("error", "T3 Code", "Status stream offline")
 					end
 				end)
@@ -894,10 +879,8 @@ function M.register(api: PluginApi, flows: PluginFlows)
 		{ id = "reset_sidebar_width", delta = nil },
 	}
 	for _, spec in ipairs(width_specs) do
-		km.register_handler(spec.id, function(cx: any)
-			local w = api.adjust_sidebar_width(spec.delta)
-			local msg = if spec.delta == nil then string.format("Sidebar width reset (%dpx)", w) else string.format("Sidebar width: %dpx", w)
-			cx:toast("info", "T3 Code", msg)
+		km.register_handler(spec.id, function(_cx: any)
+			api.adjust_sidebar_width(spec.delta)
 		end)
 	end
 end

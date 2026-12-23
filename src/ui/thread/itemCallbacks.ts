@@ -119,13 +119,10 @@ export function buildTurnItemCallbacks(
     },
     onApprovalDecision: (requestId: RuntimeRequestId, decision: ProviderApprovalDecision) => {
       if (!activeThreadId) return;
-      void client
-        .respondApproval(activeThreadId, requestId, decision)
-        .then(() => input.notify(`Approval: ${decision}`))
-        .catch((err) => {
-          input.setError(err instanceof Error ? err.message : String(err));
-          input.render();
-        });
+      void client.respondApproval(activeThreadId, requestId, decision).catch((err) => {
+        input.setError(err instanceof Error ? err.message : String(err));
+        input.render();
+      });
     },
     onQuestionChange: (requestId, questionId, value) => {
       const existing = questionDrafts.get(requestId) ?? {};
@@ -154,7 +151,6 @@ export function buildTurnItemCallbacks(
           questionDrafts.delete(requestId);
           input.questionAttachments?.delete(requestId);
           questionSteps.delete(requestId);
-          input.notify("Submitted answers");
         })
         .catch((err) => {
           input.setError(err instanceof Error ? err.message : String(err));
@@ -169,7 +165,6 @@ export function buildTurnItemCallbacks(
           questionDrafts.delete(requestId);
           input.questionAttachments?.delete(requestId);
           questionSteps.delete(requestId);
-          input.notify("Dismissed question");
         })
         .catch((err) => {
           input.setError(err instanceof Error ? err.message : String(err));
@@ -187,7 +182,6 @@ export function buildTurnItemCallbacks(
         .answerSecretRequest(activeThreadId, turnItemId, answer)
         .then(() => {
           secretDrafts.delete(turnItemId);
-          input.notify(answer.type === "save" ? "Secret saved" : "Secret request declined");
         })
         .catch((err) => {
           input.setError(err instanceof Error ? err.message : String(err));
@@ -196,32 +190,25 @@ export function buildTurnItemCallbacks(
     },
     onAnswerFeedbackRequest: (turnItemId, answer) => {
       if (!activeThreadId || !client.answerFeedbackRequest) return;
-      void client
-        .answerFeedbackRequest(activeThreadId, turnItemId, answer)
-        .then(() => input.notify(answer === "send" ? "Feedback sent" : "Feedback declined"))
-        .catch((err) => {
-          input.setError(err instanceof Error ? err.message : String(err));
-          input.render();
-        });
+      void client.answerFeedbackRequest(activeThreadId, turnItemId, answer).catch((err) => {
+        input.setError(err instanceof Error ? err.message : String(err));
+        input.render();
+      });
     },
     onHandoffDecision: (turnItemId, action, environmentId, projectId) => {
       if (!activeThreadId) return;
       if (action === "start" && environmentId && client.startThreadHandoff) {
         void client
           .startThreadHandoff(activeThreadId, environmentId, projectId ?? undefined, turnItemId)
-          .then(() => input.notify("Started thread handoff"))
           .catch((err) => {
             input.setError(err instanceof Error ? err.message : String(err));
             input.render();
           });
       } else if (action === "cancel" && client.cancelThreadHandoff) {
-        void client
-          .cancelThreadHandoff(activeThreadId, turnItemId)
-          .then(() => input.notify("Cancelled thread handoff"))
-          .catch((err) => {
-            input.setError(err instanceof Error ? err.message : String(err));
-            input.render();
-          });
+        void client.cancelThreadHandoff(activeThreadId, turnItemId).catch((err) => {
+          input.setError(err instanceof Error ? err.message : String(err));
+          input.render();
+        });
       }
     },
     onLinkDecision: (turnItemId, action, environmentId) => {
@@ -230,15 +217,10 @@ export function buildTurnItemCallbacks(
         action === "use-existing" && environmentId
           ? ({ type: "use-existing", environmentId } as const)
           : ({ type: "decline" } as const);
-      void client
-        .answerLinkRequest(activeThreadId, turnItemId, answer)
-        .then(() =>
-          input.notify(action === "use-existing" ? "Linked environment" : "Declined link request"),
-        )
-        .catch((err) => {
-          input.setError(err instanceof Error ? err.message : String(err));
-          input.render();
-        });
+      void client.answerLinkRequest(activeThreadId, turnItemId, answer).catch((err) => {
+        input.setError(err instanceof Error ? err.message : String(err));
+        input.render();
+      });
     },
     onOpenSubagentThread: (childId) => {
       void input.selectThread(childId);
@@ -261,12 +243,10 @@ export function buildTurnItemCallbacks(
           line: opts?.line,
           placement: opts?.placement ?? "beside",
         });
-        input.notify(`Opened ${filePath} on ${remoteSshHost}`);
       } else {
         diffState.selectedFile = filePath;
         input.setModal("diffs");
         void input.loadDiffs("working-tree");
-        input.notify(`Remote file — opened diff sheet (${filePath})`);
       }
     },
     onOpenUrl: (url, how) => {
@@ -283,7 +263,6 @@ export function buildTurnItemCallbacks(
           await client.sendMessage(tid, "Implement the plan.", {
             dispatchMode: "auto",
           });
-          input.notify("Started implementing plan");
         } catch (err) {
           input.setError(err instanceof Error ? err.message : String(err));
           input.render();
@@ -298,11 +277,6 @@ export function buildTurnItemCallbacks(
       input.render();
       void client
         .sendMessage(tid, prompt, { dispatchMode: running ? "steer" : "auto" })
-        .then(() =>
-          input.notify(
-            `Sent ${comments.length} plan review comment${comments.length === 1 ? "" : "s"}`,
-          ),
-        )
         .catch((err) => {
           input.setError(err instanceof Error ? err.message : String(err));
           input.render();

@@ -178,7 +178,6 @@ export function createPaneAskAndPalette(deps: PaneAskAndPaletteDeps): PaneAskAnd
       .answerSecretRequest(tid, item.id, payload)
       .then(() => {
         state.secretDrafts.delete(item.id);
-        deps.notify("Secret saved");
       })
       .catch((err) => {
         deps.setError(err);
@@ -199,7 +198,6 @@ export function createPaneAskAndPalette(deps: PaneAskAndPaletteDeps): PaneAskAnd
       .answerSecretRequest(tid, item.id, { type: "decline" })
       .then(() => {
         state.secretDrafts.delete(item.id);
-        deps.notify("Secret request declined");
       })
       .catch((err) => {
         deps.setError(err);
@@ -235,7 +233,6 @@ export function createPaneAskAndPalette(deps: PaneAskAndPaletteDeps): PaneAskAnd
         state.questionDrafts.delete(requestId);
         questionStepIndex.delete(requestId);
         state.questionAttachments?.delete(requestId);
-        deps.notify("Submitted answer");
       })
       .catch((err) => {
         deps.setError(err);
@@ -289,13 +286,10 @@ export function createPaneAskAndPalette(deps: PaneAskAndPaletteDeps): PaneAskAnd
     if (ask.kind === "approval") {
       const decision = (opt.value ?? "accept") as ProviderApprovalDecision;
       const reqId = (ask.requestId ?? ask.id) as RuntimeRequestId;
-      void client
-        .respondApproval(tid, reqId, decision)
-        .then(() => deps.notify(`Approval: ${opt.label}`))
-        .catch((err) => {
-          deps.setError(err);
-          deps.render();
-        });
+      void client.respondApproval(tid, reqId, decision).catch((err) => {
+        deps.setError(err);
+        deps.render();
+      });
       return;
     }
 
@@ -305,7 +299,6 @@ export function createPaneAskAndPalette(deps: PaneAskAndPaletteDeps): PaneAskAnd
       } else if (opt.value === "decline" && ask.secretItem) {
         void client
           .answerSecretRequest(tid, ask.secretItem.id, { type: "decline" })
-          .then(() => deps.notify("Secret request declined"))
           .catch((err) => {
             deps.setError(err);
             deps.render();
@@ -326,7 +319,6 @@ export function createPaneAskAndPalette(deps: PaneAskAndPaletteDeps): PaneAskAnd
             .sendMessage(tid, prompt, {
               dispatchMode: deps.isCurrentThreadRunning() ? "steer" : "auto",
             })
-            .then(() => deps.notify(`Sent ${comments.length} plan review comment(s)`))
             .catch((err) => {
               deps.setError(err);
               deps.render();
@@ -343,7 +335,6 @@ export function createPaneAskAndPalette(deps: PaneAskAndPaletteDeps): PaneAskAnd
               await client.setInteractionMode(tid, "default");
             }
             await client.sendMessage(tid, "Implement the plan.", { dispatchMode: "auto" });
-            deps.notify("Started implementing plan");
           } catch (err) {
             deps.setError(err);
             deps.render();
@@ -474,13 +465,10 @@ export function createPaneAskAndPalette(deps: PaneAskAndPaletteDeps): PaneAskAnd
     const reqId = (ask.requestId ?? ask.id) as RuntimeRequestId;
     clearDraft(state.draft);
     deps.render();
-    void client
-      .respondApproval(tid, reqId, "decline", text)
-      .then(() => deps.notify("Declined with feedback"))
-      .catch((err) => {
-        deps.setError(err);
-        deps.render();
-      });
+    void client.respondApproval(tid, reqId, "decline", text).catch((err) => {
+      deps.setError(err);
+      deps.render();
+    });
   };
 
   const isActionAvailable = (id: ThreadActionId): boolean => {

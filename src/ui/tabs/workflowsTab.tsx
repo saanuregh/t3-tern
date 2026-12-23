@@ -467,7 +467,7 @@ export async function runWorkflowsTab(options: WorkflowsTabOptions): Promise<voi
                                     )
                                     .then(() => {
                                       freeTextDrafts.delete(activeQuestionEntry.key);
-                                      notify(`Answered: ${ch.label}`);
+                                      render();
                                     })
                                     .catch((err) => {
                                       lastError = err instanceof Error ? err.message : String(err);
@@ -492,7 +492,7 @@ export async function runWorkflowsTab(options: WorkflowsTabOptions): Promise<voi
                                 .answerWorkflow(activeQuestion.runId, activeQuestion.name, trimmed)
                                 .then(() => {
                                   freeTextDrafts.delete(activeQuestionEntry.key);
-                                  notify("Sent custom workflow answer");
+                                  render();
                                 })
                                 .catch((err) => {
                                   lastError = err instanceof Error ? err.message : String(err);
@@ -561,7 +561,6 @@ export async function runWorkflowsTab(options: WorkflowsTabOptions): Promise<voi
                                     multiHost ? qEnv.id : undefined,
                                   );
                                 }
-                                notify("Focused agent thread tab");
                               }}
                             >
                               Open agent thread
@@ -624,14 +623,11 @@ export async function runWorkflowsTab(options: WorkflowsTabOptions): Promise<voi
                                     onClick={() => {
                                       const rid = activeRun.runId;
                                       confirmCancelKey = null;
-                                      void rEnv.client
-                                        .cancelWorkflow(rid)
-                                        .then(() => notify("Cancelled workflow run"))
-                                        .catch((err) => {
-                                          lastError =
-                                            err instanceof Error ? err.message : String(err);
-                                          render();
-                                        });
+                                      void rEnv.client.cancelWorkflow(rid).catch((err) => {
+                                        lastError =
+                                          err instanceof Error ? err.message : String(err);
+                                        render();
+                                      });
                                     }}
                                   >
                                     Cancel run
@@ -660,7 +656,6 @@ export async function runWorkflowsTab(options: WorkflowsTabOptions): Promise<voi
                                   onClick={() => {
                                     void rEnv.client
                                       .resumeWorkflow(activeRun.runId)
-                                      .then(() => notify("Resumed workflow"))
                                       .catch((err) => {
                                         lastError =
                                           err instanceof Error ? err.message : String(err);
@@ -693,7 +688,6 @@ export async function runWorkflowsTab(options: WorkflowsTabOptions): Promise<voi
                                   variant="quiet"
                                   onClick={() => {
                                     openUrlInTern(activeRun.subject!.url!);
-                                    notify("Opened in Tern browser");
                                   }}
                                 >
                                   Open subject
@@ -798,7 +792,6 @@ export async function runWorkflowsTab(options: WorkflowsTabOptions): Promise<voi
       } else {
         openThreadTab(targetTid, repoDir, multiHost ? env.id : undefined);
       }
-      notify("Focused agent thread tab");
     };
 
     const submitCustomForQuestion = (activeQ: TaggedQuestion): boolean => {
@@ -810,7 +803,7 @@ export async function runWorkflowsTab(options: WorkflowsTabOptions): Promise<voi
           freeTextDrafts.delete(activeQ.key);
           customInputFocused = false;
           surface.focus(null);
-          notify("Sent custom workflow answer");
+          render();
         })
         .catch((err) => {
           lastError = err instanceof Error ? err.message : String(err);
@@ -907,13 +900,10 @@ export async function runWorkflowsTab(options: WorkflowsTabOptions): Promise<voi
           activeRun &&
           activeRun.run.status === "paused"
         ) {
-          void activeRun.env.client
-            .resumeWorkflow(activeRun.run.runId)
-            .then(() => notify(`Resumed ${activeRun.run.title}`))
-            .catch((err) => {
-              lastError = err instanceof Error ? err.message : String(err);
-              render();
-            });
+          void activeRun.env.client.resumeWorkflow(activeRun.run.runId).catch((err) => {
+            lastError = err instanceof Error ? err.message : String(err);
+            render();
+          });
           return;
         }
         if (
@@ -928,13 +918,10 @@ export async function runWorkflowsTab(options: WorkflowsTabOptions): Promise<voi
         ) {
           if (confirmCancelKey === activeRun.key) {
             confirmCancelKey = null;
-            void activeRun.env.client
-              .cancelWorkflow(activeRun.run.runId)
-              .then(() => notify(`Cancelled ${activeRun.run.title}`))
-              .catch((err) => {
-                lastError = err instanceof Error ? err.message : String(err);
-                render();
-              });
+            void activeRun.env.client.cancelWorkflow(activeRun.run.runId).catch((err) => {
+              lastError = err instanceof Error ? err.message : String(err);
+              render();
+            });
           } else {
             confirmCancelKey = activeRun.key;
             notify(`Press x again to cancel “${activeRun.run.title}” (Esc aborts)`);
@@ -982,7 +969,6 @@ export async function runWorkflowsTab(options: WorkflowsTabOptions): Promise<voi
           if (ch) {
             void activeQ.env.client
               .answerWorkflow(activeQ.question.runId, activeQ.question.name, ch.value)
-              .then(() => notify(`Answered: ${ch.label}`))
               .catch((err) => {
                 lastError = err instanceof Error ? err.message : String(err);
                 render();

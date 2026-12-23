@@ -219,9 +219,7 @@ function M.register(api: PluginApi): PluginFlows
 				else
 					payload.pairingCode = cred
 				end
-				if api.send_stream_cmd(payload) then
-					ncx2:toast("info", "T3 Code", "Connecting to " .. url .. "…")
-				else
+				if not api.send_stream_cmd(payload) then
 					ncx2:toast("error", "T3 Code", "Status stream offline")
 				end
 			end)
@@ -353,9 +351,6 @@ function M.register(api: PluginApi): PluginFlows
 				return
 			end
 			api.send_stream_cmd({ cmd = "rename", threadId = tid, title = trimmed })
-			if ncx then
-				ncx:toast("info", "T3 Code", string.format("Renamed to “%s”", trimmed))
-			end
 		end)
 	end
 
@@ -377,9 +372,6 @@ function M.register(api: PluginApi): PluginFlows
 		}):next(function(choice: any, _err: any, ncx: any)
 			if type(choice) == "table" and choice.confirm == true then
 				api.send_stream_cmd({ cmd = "archive", threadId = tid })
-				if ncx then
-					ncx:toast("info", "T3 Code", string.format("Archived “%s”", name))
-				end
 			end
 			if on_done and ncx then
 				on_done(ncx)
@@ -392,7 +384,6 @@ function M.register(api: PluginApi): PluginFlows
 		local is_snoozed = type(meta) == "table" and (meta.snoozedUntilMs ~= nil or meta.snoozeForever == true)
 		if is_snoozed then
 			api.send_stream_cmd({ cmd = "unsnooze", threadId = tid })
-			cx:toast("info", "T3 Code", string.format("Unsnoozed “%s”", name))
 			if on_done then
 				on_done(cx)
 			end
@@ -413,10 +404,8 @@ function M.register(api: PluginApi): PluginFlows
 			if type(choice) == "table" and ncx then
 				if choice.forever == true then
 					api.send_stream_cmd({ cmd = "snooze", threadId = tid })
-					ncx:toast("info", "T3 Code", string.format("Snoozed “%s” indefinitely", name))
 				elseif type(choice.hours) == "number" then
 					api.send_stream_cmd({ cmd = "snooze", threadId = tid, hours = choice.hours })
-					ncx:toast("info", "T3 Code", string.format("Snoozed “%s” (%s)", name, tostring(choice.label)))
 				end
 			end
 			if on_done and ncx then
@@ -545,7 +534,6 @@ function M.register(api: PluginApi): PluginFlows
 					return
 				elseif v ~= "" then
 					api.send_stream_cmd({ cmd = v, threadId = tid })
-					c2:toast("info", "T3 Code", string.format("%s · “%s”", tostring(vchoice.label), name))
 					run_triage_loop(c2)
 				end
 			end)
@@ -847,9 +835,7 @@ function M.register(api: PluginApi): PluginFlows
 	for jump_i = 1, 9 do
 		km.register_handler("jump_thread_" .. tostring(jump_i), function(cx)
 			local target = api.sidebar_jump_list()[jump_i]
-			if not api.open_thread_from_meta(cx, target) then
-				cx:toast("info", "T3 Code", string.format("Fewer than %d visible threads in sidebar", jump_i))
-			end
+			api.open_thread_from_meta(cx, target)
 		end)
 	end
 
@@ -876,27 +862,12 @@ function M.register(api: PluginApi): PluginFlows
 			return
 		end
 		api.open_waiting_target(cx, target)
-		if target.kind == "workflows" then
-			cx:toast("info", "T3 Code", string.format("Settled “%s” · opened Workflows", cur_name))
-		elseif type(target.thread) == "table" then
-			cx:toast(
-				"info",
-				"T3 Code",
-				string.format("Settled “%s” → “%s”", cur_name, thread_name(target.thread, ""))
-			)
-		end
 	end)
 
 	km.register_handler("settle_thread", function(cx)
 		with_active_thread(cx, function(tid, meta)
 			local is_on = type(meta) == "table" and meta.settled == true
-			local name = thread_name(meta, tid)
 			api.send_stream_cmd({ cmd = if is_on then "unsettle" else "settle", threadId = tid })
-			cx:toast(
-				"info",
-				"T3 Code",
-				if is_on then string.format("Moved “%s” back to Inbox", name) else string.format("Settled “%s”", name)
-			)
 		end)
 	end)
 
@@ -909,26 +880,14 @@ function M.register(api: PluginApi): PluginFlows
 	km.register_handler("pin_thread", function(cx)
 		with_active_thread(cx, function(tid, meta)
 			local is_on = type(meta) == "table" and meta.pinned == true
-			local name = thread_name(meta, tid)
 			api.send_stream_cmd({ cmd = if is_on then "unpin" else "pin", threadId = tid })
-			cx:toast(
-				"info",
-				"T3 Code",
-				if is_on then string.format("Unpinned “%s”", name) else string.format("Pinned “%s”", name)
-			)
 		end)
 	end)
 
 	km.register_handler("toggle_read_thread", function(cx)
 		with_active_thread(cx, function(tid, meta)
 			local is_on = type(meta) == "table" and meta.unread == true
-			local name = thread_name(meta, tid)
 			api.send_stream_cmd({ cmd = if is_on then "visit" else "mark_unread", threadId = tid })
-			cx:toast(
-				"info",
-				"T3 Code",
-				if is_on then string.format("Marked “%s” read", name) else string.format("Marked “%s” unread", name)
-			)
 		end)
 	end)
 
@@ -947,7 +906,6 @@ function M.register(api: PluginApi): PluginFlows
 			local name = thread_name(meta, tid)
 			if api.is_thread_focused(cx, tid) then
 				api.send_stream_cmd({ cmd = "stop", threadId = tid })
-				cx:toast("info", "T3 Code", string.format("Stop requested · “%s”", name))
 				return
 			end
 			-- Confirm when unfocused so you never stop the wrong background run
@@ -959,12 +917,9 @@ function M.register(api: PluginApi): PluginFlows
 					{ label = "Cancel", detail = "Keep run going", icon = "x", confirm = false },
 					{ label = string.format("Stop “%s”", name), detail = "Interrupt running turn", icon = "x", confirm = true },
 				},
-			}):next(function(choice: any, _err: any, ncx: any)
+			}):next(function(choice: any, _err: any, _ncx: any)
 				if type(choice) == "table" and choice.confirm == true then
 					api.send_stream_cmd({ cmd = "stop", threadId = tid })
-					if ncx then
-						ncx:toast("info", "T3 Code", string.format("Stop requested · “%s”", name))
-					end
 				end
 			end)
 		end)
@@ -1042,9 +997,7 @@ function M.register(api: PluginApi): PluginFlows
 	end)
 
 	km.register_handler("sync_peers", function(cx)
-		if api.send_stream_cmd({ cmd = "env_sync_peers" }) then
-			cx:toast("info", "T3 Code", "Syncing linked peer environments…")
-		else
+		if not api.send_stream_cmd({ cmd = "env_sync_peers" }) then
 			cx:toast("error", "T3 Code", "Status stream offline")
 		end
 	end)
@@ -1056,9 +1009,8 @@ function M.register(api: PluginApi): PluginFlows
 	end)
 
 	km.register_handler("fork_thread", function(cx)
-		with_active_thread(cx, function(tid, meta)
+		with_active_thread(cx, function(tid)
 			api.send_stream_cmd({ cmd = "fork", threadId = tid })
-			cx:toast("info", "T3 Code", string.format("Forking “%s”…", thread_name(meta, tid)))
 		end)
 	end)
 

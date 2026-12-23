@@ -225,9 +225,6 @@ function M.register(api: PluginApi, flows: PluginFlows)
 			return true
 		elseif ev.act == "refresh" then
 			api.send_stream_cmd({ cmd = "refresh_limits" })
-			if cx then
-				cx:toast("info", "T3 Code", "Refreshing provider limits…")
-			end
 			return true
 		end
 		return nil

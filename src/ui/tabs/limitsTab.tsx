@@ -383,13 +383,6 @@ export async function runLimitsTab(options: LimitsTabOptions): Promise<void> {
   let loadingLimits = false;
   let loadingUsage = true;
   let lastError: string | null = null;
-  let lastToast: { readonly id: number; readonly text: string } | null = null;
-  let toastSeq = 0;
-
-  const notify = (text: string): void => {
-    lastToast = { id: ++toastSeq, text };
-    render();
-  };
 
   const getActiveEnvs = (): readonly LimitsEnvClient[] =>
     selectedEnvId === "all" ? envClients : envClients.filter((e) => e.id === selectedEnvId);
@@ -439,7 +432,6 @@ export async function runLimitsTab(options: LimitsTabOptions): Promise<void> {
           ? failed.reason.message
           : String(failed.reason)
         : null;
-      if (fresh && !failed) notify("Refreshed provider limits");
     } finally {
       loadingLimits = false;
       render();
@@ -751,8 +743,8 @@ export async function runLimitsTab(options: LimitsTabOptions): Promise<void> {
         statusLabel: `T3 Code Limits & Usage · ${headerEnvLabel}`,
         hint: multiHost
           ? "r refresh · u left/used · h host · 1/2/3 range · q close"
-          : "r refresh · u left/used · 1/2/3 range · q / Ctrl+C close",
-        toast: lastToast,
+          : "r refresh · u left/used · q / Ctrl+C close",
+        toast: null,
       }),
     });
   };

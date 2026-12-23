@@ -447,7 +447,7 @@ export async function runSchedulesTab(options: SchedulesTabOptions): Promise<voi
         editor = null;
         selectedKey = `${cur.env.id}:${saved.id}`;
         surface.focus(null);
-        notify(cur.editingId ? `Updated “${saved.title}”` : `Created “${saved.title}”`);
+        render();
       })
       .catch((err) => {
         if (editor === cur) {
@@ -466,13 +466,10 @@ export async function runSchedulesTab(options: SchedulesTabOptions): Promise<voi
       return;
     }
     const next = !entry.task.enabled;
-    void fn
-      .call(entry.env.client, entry.task.id, next)
-      .then(() => notify(`${next ? "Enabled" : "Paused"} “${entry.task.title}”`))
-      .catch((err) => {
-        lastError = err instanceof Error ? err.message : String(err);
-        render();
-      });
+    void fn.call(entry.env.client, entry.task.id, next).catch((err) => {
+      lastError = err instanceof Error ? err.message : String(err);
+      render();
+    });
   };
 
   const triggerRunNow = (entry: TaggedSchedule): void => {
@@ -482,13 +479,10 @@ export async function runSchedulesTab(options: SchedulesTabOptions): Promise<voi
       render();
       return;
     }
-    void fn
-      .call(entry.env.client, entry.task.id)
-      .then(() => notify(`Triggered “${entry.task.title}”`))
-      .catch((err) => {
-        lastError = err instanceof Error ? err.message : String(err);
-        render();
-      });
+    void fn.call(entry.env.client, entry.task.id).catch((err) => {
+      lastError = err instanceof Error ? err.message : String(err);
+      render();
+    });
   };
 
   const deleteEntry = (entry: TaggedSchedule): void => {
@@ -499,13 +493,10 @@ export async function runSchedulesTab(options: SchedulesTabOptions): Promise<voi
       return;
     }
     confirmDeleteKey = null;
-    void fn
-      .call(entry.env.client, entry.task.id)
-      .then(() => notify(`Deleted “${entry.task.title}”`))
-      .catch((err) => {
-        lastError = err instanceof Error ? err.message : String(err);
-        render();
-      });
+    void fn.call(entry.env.client, entry.task.id).catch((err) => {
+      lastError = err instanceof Error ? err.message : String(err);
+      render();
+    });
   };
 
   const openBoundThread = (entry: TaggedSchedule): void => {
@@ -524,7 +515,6 @@ export async function runSchedulesTab(options: SchedulesTabOptions): Promise<voi
         environmentId: multiHost ? entry.env.id : undefined,
       });
     }
-    notify(`Opened thread for “${entry.task.title}”`);
   };
 
   const render = (): void => {

@@ -224,11 +224,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
   const setDraftEditorMode = (mode: DraftEditorMode): void => {
     state.draftEditorMode = mode;
     saveDraftEditorMode(mode);
-    notify(
-      mode === "tern"
-        ? "Draft editor: Tern File block"
-        : "Draft editor: External ($VISUAL / $EDITOR)",
-    );
+    render();
   };
 
   void client
@@ -297,16 +293,13 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     const existing = findSaved();
     if (existing) {
       openThreadInTern(remote.threadId, { environmentId: existing.id, placement: "beside" });
-      notify(`Opened remote subagent on ${existing.label}`);
       return;
     }
-    notify(`Checking peer link for ${remote.label}…`);
     void syncPeerLinkedEnvironments(client)
       .then(() => {
         const synced = findSaved();
         if (synced) {
           openThreadInTern(remote.threadId, { environmentId: synced.id, placement: "beside" });
-          notify(`Opened remote subagent on ${synced.label}`);
         } else {
           notify(
             `Remote host "${remote.label}" is not paired locally — pair it via t3-tern env add`,
@@ -499,19 +492,17 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
       }
     }
     syncLiveCommandOutputSubs();
-    notify(allToolsFolded ? "Folded all tool & reasoning blocks" : "Expanded all tool blocks");
+    render();
   };
 
   const openDiffFileInEditor = (relPath: string): void => {
     const cwd = getCurrentCwd();
     if (!isRemoteEnv) {
       openPathInTern(relPath, { cwd });
-      notify(`Opened ${relPath} in Tern`);
     } else if (client.readProjectFile && cwd) {
       workspaceSheets.openFileViewerSheet(relPath);
     } else if (remoteSshHost) {
       openRemoteFileViaSsh(remoteSshHost, relPath, { cwd, placement: "beside" });
-      notify(`Opened ${relPath} on ${remoteSshHost} via SSH`);
     } else {
       writeOsc52Copy(cwd ? `${cwd}/${relPath}` : relPath);
       notify("Copied remote path (set --ssh <host> to open via SSH)");
@@ -578,16 +569,10 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     }
     setModal("none");
     syncPaneCwd();
-    if (proj) notify(`Project: ${proj.title}`);
   };
 
   const toggleDraftWorkspaceMode = (): void => {
     state.draftWorkspaceMode = state.draftWorkspaceMode === "worktree" ? "root" : "worktree";
-    notify(
-      state.draftWorkspaceMode === "worktree"
-        ? "Workspace: New worktree"
-        : "Workspace: Local checkout",
-    );
     render();
   };
 
@@ -891,7 +876,6 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
       state.loadedDeferredPages = [...state.loadedDeferredPages, { cursor, page }];
       state.threadState = mergeDeferredHistoryPage(state.threadState, cursor, page);
       preloadImageAttachments();
-      notify(`Expanded ${page.items.length} folded step${page.items.length === 1 ? "" : "s"}`);
     } catch (err) {
       state.lastError = err instanceof Error ? err.message : String(err);
     } finally {
@@ -907,7 +891,6 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     render();
     try {
       await client.cancelWorktreeSetup(tid);
-      notify("Worktree setup cancellation requested");
     } catch (err) {
       state.lastError = err instanceof Error ? err.message : String(err);
     } finally {
@@ -932,7 +915,6 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
         page.hasMoreHistory ? page.nextCursor : null,
       );
       preloadImageAttachments();
-      notify(`Loaded ${page.items.length} earlier items`);
     } catch (err) {
       state.lastError = err instanceof Error ? err.message : String(err);
     } finally {
@@ -1077,7 +1059,6 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     editInEditor: () => {
       if (activeDraftEditor?.isOpen() && activeDraftEditor.mode === state.draftEditorMode) {
         if (activeDraftEditor.focus()) {
-          notify("Focused draft editor");
           return;
         }
       }
@@ -1098,9 +1079,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
         },
         onClosed: (saved) => {
           activeDraftEditor = null;
-          if (saved) {
-            notify("Synced draft from editor");
-          } else {
+          if (!saved) {
             notify("Editor closed (unsaved edits discarded)");
           }
           focusEditor();
@@ -1111,11 +1090,6 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
           render();
         },
       });
-      notify(
-        mode === "tern"
-          ? "Editing draft in Tern Editor (Cmd+S / Ctrl+S syncs live)"
-          : "Editing draft in $EDITOR (save to sync live)",
-      );
     },
     stashDraft: () => {
       const text = draft.text;
@@ -1222,10 +1196,9 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     snooze: () => {
       const tid = state.activeThreadId;
       if (!tid) return;
-      const runSnooze = (msFromNow: number, label: string) => {
+      const runSnooze = (msFromNow: number) => {
         void client
           .snoozeThread(tid, new Date(Date.now() + msFromNow).toISOString())
-          .then(() => notify(`Snoozed ${label}`))
           .catch(handleStreamError);
       };
       const tomorrow9 = new Date();
@@ -1238,29 +1211,28 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
             label: "1 hour",
             detail: "Wake in 60 minutes",
             group: "Snooze thread",
-            run: () => runSnooze(60 * 60_000, "1 hour"),
+            run: () => runSnooze(60 * 60_000),
           },
           {
             id: "snooze:3h",
             label: "3 hours",
             detail: "Wake in 3 hours",
             group: "Snooze thread",
-            run: () => runSnooze(3 * 60 * 60_000, "3 hours"),
+            run: () => runSnooze(3 * 60 * 60_000),
           },
           {
             id: "snooze:tomorrow",
             label: "Tomorrow 9:00 AM",
             detail: "Wake tomorrow morning",
             group: "Snooze thread",
-            run: () =>
-              runSnooze(Math.max(60_000, tomorrow9.getTime() - Date.now()), "until tomorrow"),
+            run: () => runSnooze(Math.max(60_000, tomorrow9.getTime() - Date.now())),
           },
           {
             id: "snooze:forever",
             label: "Until manually unsnoozed",
             detail: "Keep snoozed until you wake it",
             group: "Snooze thread",
-            run: () => runSnooze(10 * 365 * 24 * 60 * 60_000, "indefinitely"),
+            run: () => runSnooze(10 * 365 * 24 * 60 * 60_000),
           },
         ],
         "Snooze thread",
@@ -1269,10 +1241,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     markUnread: () => {
       if (!state.activeThreadId) return;
       state.manuallyMarkedUnread = true;
-      void client
-        .markThreadUnread(state.activeThreadId)
-        .then(() => notify("Marked unread"))
-        .catch(handleStreamError);
+      void client.markThreadUnread(state.activeThreadId).catch(handleStreamError);
     },
     fork: () => void actions.forkCurrentThread(),
     archive: () => {
@@ -1288,10 +1257,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
             detail: "Moves thread out of active lists",
             group: "Confirm archive",
             run: () => {
-              void client
-                .archiveThread(tid)
-                .then(() => notify(`Archived “${title}”`))
-                .catch(handleStreamError);
+              void client.archiveThread(tid).catch(handleStreamError);
             },
           },
           {
@@ -1343,7 +1309,6 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
         .revertCheckpoint(state.activeThreadId, scopeId, cpId, true)
         .then(() => {
           workspaceSheets.diffState.confirmRevertId = null;
-          notify("Reverted to checkpoint");
           void workspaceSheets.loadDiffs(workspaceSheets.diffState.tab);
         })
         .catch((err) => {
@@ -1367,7 +1332,6 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
           placement: "beside",
         });
         setModal("none");
-        notify(`Opened ${viewPath} on ${remoteSshHost} via SSH`);
       }
     },
     copyFileViewPath: () => {
@@ -1390,10 +1354,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     getSubagents: () => state.threadState?.projection?.subagents ?? [],
     openRemoteSubagent,
     stopChildThread: (childId) => {
-      void client
-        .stopThread(childId)
-        .then(() => notify("Stopped subagent"))
-        .catch(handleStreamError);
+      void client.stopThread(childId).catch(handleStreamError);
     },
     getPrefsRowIds: () => askAndPalette.getPrefsRowIds(),
     activatePrefsRow: (rowId, dir) => askAndPalette.activatePrefsRow(rowId, dir),
