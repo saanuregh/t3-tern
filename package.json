@@ -26,7 +26,8 @@
     "fmt": "bun fmt --no-script src/ test/",
     "fmt:check": "bun fmt --no-script --check src/ test/",
     "check": "bun run typecheck && bun run typecheck:luau && bun run lint && bun run test",
-    "test": "bun test ./test/"
+    "test": "bun test ./test/",
+    "test:e2e:tern": "bun scripts/e2e-tern.ts"
   },
   "dependencies": {
     "@stencil-hq/tern": "^0.2.0"
