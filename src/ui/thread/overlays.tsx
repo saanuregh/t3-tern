@@ -330,6 +330,7 @@ export function renderThreadOverlayLayer(
             ctx.render();
           },
           onOpenChildThread: (childId) => void ctx.selectThread(childId),
+          onOpenRemoteChild: ctx.openRemoteSubagent,
           onStopChildThread: (childId) => {
             void client
               .stopThread(childId)
@@ -349,6 +350,7 @@ export function renderThreadOverlayLayer(
         renderOmpWorkTapeOverlay({
           projection: d.projection,
           onOpenChildThread: (childId) => void ctx.selectThread(childId),
+          onOpenRemoteChild: ctx.openRemoteSubagent,
           onClose,
         }),
       );

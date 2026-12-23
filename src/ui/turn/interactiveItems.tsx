@@ -415,6 +415,7 @@ export function renderInteractiveTurnItem(
 
     case "subagent": {
       const childId = item.childThreadId;
+      const remote = item.remoteChild ?? null;
       const timing = ctx.computeToolTiming(item);
       const subModel =
         typeof (item as { readonly model?: unknown }).model === "string"
@@ -427,10 +428,12 @@ export function renderInteractiveTurnItem(
               ...(timing.took !== undefined ? { took: timing.took } : {}),
             }
           : undefined;
-      const cleanName = extractSubagentTitle(
+      const baseName = extractSubagentTitle(
         item.prompt,
         item.origin === "app_owned" ? "Subagent" : item.driver,
+        remote?.title,
       );
+      const cleanName = remote ? `${baseName} · ${remote.label}` : baseName;
       return (
         <agent
           key={key}
@@ -439,7 +442,13 @@ export function renderInteractiveTurnItem(
           status={ctx.mapAgentStatus(item.status)}
           model={subModel}
           stats={stats}
-          onClick={childId ? () => cb.onOpenSubagentThread(childId) : undefined}
+          onClick={
+            childId
+              ? () => cb.onOpenSubagentThread(childId)
+              : remote && cb.onOpenRemoteSubagent
+                ? () => cb.onOpenRemoteSubagent?.(remote)
+                : undefined
+          }
         >
           {item.result ? <md key="res">{ctx.truncateText(item.result, 2000)}</md> : null}
         </agent>

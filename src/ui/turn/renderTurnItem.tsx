@@ -152,6 +152,9 @@ export interface TurnItemRenderCallbacks {
     environmentId?: string | null,
   ) => void;
   readonly onOpenSubagentThread: (childThreadId: ThreadId) => void;
+  readonly onOpenRemoteSubagent?: (
+    remote: import("../../t3/contracts.ts").OrchestrationV2RemoteTaskChild,
+  ) => void;
   readonly onOpenFile?: (
     filePath: string,
     options?: { readonly line?: number; readonly placement?: TernBlockPlacement },

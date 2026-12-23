@@ -640,6 +640,15 @@ export interface OrchestrationV2RunAttempt {
   readonly [key: string]: unknown;
 }
 
+export interface OrchestrationV2RemoteTaskChild {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly label: string;
+  readonly title?: string;
+  readonly runId?: RunId;
+  readonly stoppedThere?: boolean;
+}
+
 export interface OrchestrationV2Subagent {
   readonly id: NodeId;
   readonly origin?: "app_owned" | "provider_native" | string;
@@ -652,6 +661,7 @@ export interface OrchestrationV2Subagent {
   readonly title?: string | null;
   readonly model?: string | null;
   readonly childThreadId: ThreadId | null;
+  readonly remoteChild?: OrchestrationV2RemoteTaskChild | null;
   readonly startedAt?: IsoDateTime | null;
   readonly completedAt?: IsoDateTime | null;
   readonly updatedAt?: IsoDateTime;
@@ -888,6 +898,7 @@ export type OrchestrationV2TurnItem =
       readonly result: string | null;
       readonly resultOmitted?: true;
       readonly childThreadId?: ThreadId | null;
+      readonly remoteChild?: OrchestrationV2RemoteTaskChild | null;
       readonly model?: string | null;
     })
   | (OrchestrationV2TurnItemBase & {

@@ -50,6 +50,9 @@ export interface BuildTurnItemCallbacksInput {
   readonly diffState: DiffPanelState;
   readonly syncLiveCommandOutputSubs: () => void;
   readonly selectThread: (threadId: ThreadId) => Promise<void>;
+  readonly openRemoteSubagent?: (
+    remote: import("../../t3/contracts.ts").OrchestrationV2RemoteTaskChild,
+  ) => void;
   readonly openFileViewerSheet: (filePath: string, line?: number) => void;
   readonly loadDiffs: (tab?: DiffSourceTab) => Promise<void>;
   readonly forkCurrentThread: (runId?: RunId) => Promise<void>;
@@ -240,6 +243,7 @@ export function buildTurnItemCallbacks(
     onOpenSubagentThread: (childId) => {
       void input.selectThread(childId);
     },
+    onOpenRemoteSubagent: input.openRemoteSubagent,
     onOpenFile: (filePath, opts) => {
       if (!isRemoteEnv) {
         openPathInTern(filePath, {

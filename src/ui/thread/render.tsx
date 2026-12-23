@@ -64,6 +64,9 @@ export interface RenderThreadSurfaceInput {
   readonly isCurrentThreadRunning: () => boolean;
   readonly syncLiveCommandOutputSubs: () => void;
   readonly selectThread: (threadId: ThreadId) => Promise<void>;
+  readonly openRemoteSubagent?: (
+    remote: import("../../t3/contracts.ts").OrchestrationV2RemoteTaskChild,
+  ) => void;
   readonly loadEarlierTurns: () => Promise<void>;
   readonly expandDeferredWork: (cursor: string) => Promise<void>;
   readonly cancelWorktreeSetup: () => Promise<void>;
@@ -232,6 +235,7 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
     diffState: workspaceSheets.diffState,
     syncLiveCommandOutputSubs: ctx.syncLiveCommandOutputSubs,
     selectThread: ctx.selectThread,
+    openRemoteSubagent: ctx.openRemoteSubagent,
     openFileViewerSheet: (filePath, line) => workspaceSheets.openFileViewerSheet(filePath, line),
     loadDiffs: (tab) => workspaceSheets.loadDiffs(tab),
     forkCurrentThread: (runId) => actions.forkCurrentThread(runId),
@@ -504,6 +508,7 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
       },
       onOpenAgentsSheet: () => ctx.openAgentsSheet(),
       onOpenChildThread: (childId) => void ctx.selectThread(childId),
+      onOpenRemoteChild: ctx.openRemoteSubagent,
       onStopChildThread: (childId) => {
         void client
           .stopThread(childId)

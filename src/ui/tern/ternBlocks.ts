@@ -504,3 +504,47 @@ export function openRemoteShellInTern(
   const args = buildTernRemoteShellArgs(sshHost, cwd, direction);
   return args ? spawnDetached(args) : false;
 }
+
+export function buildTernThreadOpenArgs(
+  threadId: string,
+  options: {
+    readonly environmentId?: string;
+    readonly placement?: "beside" | "down" | "tab";
+    readonly t3TernBin?: string;
+    readonly rawPaneId?: string;
+    readonly env?: Readonly<Record<string, string | undefined>>;
+  } = {},
+): string[] {
+  const ternBin = resolveTernBin(options.env);
+  const bin = options.t3TernBin ?? options.env?.T3_TERN_BIN?.trim() ?? "t3-tern";
+  const placement = options.placement ?? "beside";
+  const block = resolveTernBlockTarget(options.rawPaneId ?? options.env?.TERN_PANE);
+  const ternPrefix =
+    placement === "tab"
+      ? [ternBin, "new", "tab", "--"]
+      : placement === "down"
+        ? [ternBin, "split", block, "down", "--"]
+        : [ternBin, "split", block, "right", "--"];
+  const subargs = ["thread", threadId, "--pinned"];
+  if (options.environmentId) {
+    subargs.push("--env", options.environmentId);
+  }
+  return [...ternPrefix, bin, ...subargs];
+}
+
+/**
+ * Opens a T3 thread (e.g. a peer-linked remote delegated subagent) in a native Tern split/tab.
+ */
+export function openThreadInTern(
+  threadId: string,
+  options: {
+    readonly environmentId?: string;
+    readonly placement?: "beside" | "down" | "tab";
+  } = {},
+): boolean {
+  const args = buildTernThreadOpenArgs(threadId, {
+    ...options,
+    env: process.env,
+  });
+  return spawnDetached(args);
+}

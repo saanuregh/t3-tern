@@ -2,6 +2,7 @@
 import { node, type ActionEvent, type JSX } from "@stencil-hq/tern";
 import {
   toEpochMs,
+  type OrchestrationV2RemoteTaskChild,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
@@ -37,6 +38,7 @@ export interface FormattedSubagentRow {
   readonly isActive: boolean;
   readonly isFailed: boolean;
   readonly childThreadId: ThreadId | null;
+  readonly remoteChild: OrchestrationV2RemoteTaskChild | null;
   readonly startedMs: number | null;
   readonly elapsedMs: number | null;
 }
@@ -93,10 +95,11 @@ export function formatSubagentRows(
     })
     .map((sub) => {
       const childShell = sub.childThreadId ? childShellsById?.get(sub.childThreadId) : undefined;
+      const remoteChild = sub.remoteChild ?? null;
       const title = extractSubagentTitle(
         sub.prompt,
         sub.origin === "app_owned" ? "Subagent" : sub.driver,
-        childShell?.title,
+        childShell?.title ?? remoteChild?.title ?? sub.title,
       );
       const rawPreview = sub.result?.trim() || sub.prompt.trim();
       const previewLine = rawPreview
@@ -123,6 +126,7 @@ export function formatSubagentRows(
         isActive,
         isFailed,
         childThreadId: sub.childThreadId,
+        remoteChild,
         startedMs,
         elapsedMs,
       };
@@ -134,6 +138,7 @@ export function renderMinimalSubagentStrip(input: {
   readonly childShellsById?: ReadonlyMap<ThreadId, Pick<OrchestrationV2ThreadShell, "title">>;
   readonly onOpenSheet: () => void;
   readonly onOpenChildThread: (childThreadId: ThreadId) => void;
+  readonly onOpenRemoteChild?: (remote: OrchestrationV2RemoteTaskChild) => void;
   readonly onStopChildThread?: (childThreadId: ThreadId) => void;
 }): JSX.Element | null {
   const subagents = input.projection?.subagents ?? [];
@@ -163,11 +168,15 @@ export function renderMinimalSubagentStrip(input: {
           title={
             primaryActive.childThreadId
               ? `Open agent: ${primaryActive.title}`
-              : `Inspect agents (${total})`
+              : primaryActive.remoteChild
+                ? `Open remote agent on ${primaryActive.remoteChild.label}: ${primaryActive.title}`
+                : `Inspect agents (${total})`
           }
           onClick={() => {
             if (primaryActive.childThreadId) {
               input.onOpenChildThread(primaryActive.childThreadId);
+            } else if (primaryActive.remoteChild && input.onOpenRemoteChild) {
+              input.onOpenRemoteChild(primaryActive.remoteChild);
             } else {
               input.onOpenSheet();
             }
@@ -175,7 +184,9 @@ export function renderMinimalSubagentStrip(input: {
         >
           <spinner key="sp" style="dots" />
           <text key="ttl" role="t3.agents.title" truncate="end">
-            {primaryActive.title}
+            {primaryActive.remoteChild
+              ? `${primaryActive.title} · ${primaryActive.remoteChild.label}`
+              : primaryActive.title}
           </text>
           {primaryActive.elapsedMs !== null ? (
             <elapsed key="el" age={primaryActive.elapsedMs} format="short" />
@@ -273,6 +284,7 @@ export function renderSubagentsSheet(input: {
   readonly onFilter: (tab: SubagentFilterTab) => void;
   readonly onToggleExpand: (id: string) => void;
   readonly onOpenChildThread: (childThreadId: ThreadId) => void;
+  readonly onOpenRemoteChild?: (remote: OrchestrationV2RemoteTaskChild) => void;
   readonly onStopChildThread?: (childThreadId: ThreadId) => void;
   readonly onOpenTimeline?: () => void;
   readonly onClose: () => void;
@@ -401,6 +413,8 @@ export function renderSubagentsSheet(input: {
                       onClick={() => {
                         if (row.childThreadId) {
                           input.onOpenChildThread(row.childThreadId);
+                        } else if (row.remoteChild && input.onOpenRemoteChild) {
+                          input.onOpenRemoteChild(row.remoteChild);
                         } else {
                           input.onToggleExpand(row.id);
                         }
@@ -437,7 +451,9 @@ export function renderSubagentsSheet(input: {
                     </row>
                     <row key="meta" role="t3.agents.rmeta" gap="xs" align="center">
                       <text key="pv" role="t3.agents.rprev" grow={1} tone="muted" truncate="end">
-                        {row.preview ?? row.subagent.driver}
+                        {row.remoteChild
+                          ? `${row.remoteChild.label} · ${row.preview ?? row.subagent.driver}`
+                          : (row.preview ?? row.subagent.driver)}
                       </text>
                       {row.isActive && row.childThreadId && input.onStopChildThread ? (
                         <button
@@ -457,6 +473,15 @@ export function renderSubagentsSheet(input: {
                           icon="arrow-right"
                           title="Open subagent thread"
                           onClick={() => input.onOpenChildThread(row.childThreadId!)}
+                        />
+                      ) : row.remoteChild && input.onOpenRemoteChild ? (
+                        <button
+                          key="open"
+                          size="sm"
+                          variant="quiet"
+                          icon="server"
+                          title={`Open remote subagent on ${row.remoteChild.label}`}
+                          onClick={() => input.onOpenRemoteChild?.(row.remoteChild!)}
                         />
                       ) : null}
                     </row>
@@ -485,6 +510,7 @@ export function renderSubagentsSheet(input: {
 export function renderOmpWorkTapeOverlay(input: {
   readonly projection: OrchestrationV2ThreadProjection | null;
   readonly onOpenChildThread: (childThreadId: ThreadId) => void;
+  readonly onOpenRemoteChild?: (remote: OrchestrationV2RemoteTaskChild) => void;
   readonly onClose: () => void;
 }): JSX.Element | null {
   const subagents = input.projection?.subagents ?? [];
@@ -496,7 +522,7 @@ export function renderOmpWorkTapeOverlay(input: {
     const t0 = toEpochMs(sub.startedAt) ?? now - 5_000;
     const t1 = toEpochMs(sub.completedAt) ?? undefined;
     if (t0 < earliest) earliest = t0;
-    const ref = sub.childThreadId ?? sub.id;
+    const ref = sub.childThreadId ?? sub.remoteChild?.threadId ?? sub.id;
     const status = mapSubagentTrayStatus(sub.status);
     const spanState =
       sub.status === "failed"
@@ -511,7 +537,9 @@ export function renderOmpWorkTapeOverlay(input: {
       ...(t1 !== undefined ? { t1 } : {}),
       state: spanState,
       label: sub.prompt.slice(0, 100),
-      ...(sub.childThreadId ? { target: { kind: "agent", value: sub.childThreadId } } : {}),
+      ...(sub.childThreadId || sub.remoteChild
+        ? { target: { kind: "agent", value: sub.childThreadId ?? sub.remoteChild!.threadId } }
+        : {}),
     });
     return node(
       "col",
@@ -519,7 +547,11 @@ export function renderOmpWorkTapeOverlay(input: {
         key: `lane_${sub.id}`,
         role: "omp.tape.lane",
         ref,
-        name: sub.origin === "app_owned" ? "Subagent" : sub.driver,
+        name: sub.remoteChild
+          ? `${sub.remoteChild.label} · ${sub.driver}`
+          : sub.origin === "app_owned"
+            ? "Subagent"
+            : sub.driver,
         kind: "agent",
         status,
       },
@@ -540,10 +572,15 @@ export function renderOmpWorkTapeOverlay(input: {
       onAction: {
         "tray.thread": (ev: ActionEvent) => {
           const ref = typeof ev.value === "string" ? ev.value : "";
-          const hit = subagents.find((s) => s.childThreadId === ref || s.id === ref);
+          const hit = subagents.find(
+            (s) => s.childThreadId === ref || s.remoteChild?.threadId === ref || s.id === ref,
+          );
           if (hit?.childThreadId) {
             input.onClose();
             input.onOpenChildThread(hit.childThreadId);
+          } else if (hit?.remoteChild && input.onOpenRemoteChild) {
+            input.onClose();
+            input.onOpenRemoteChild(hit.remoteChild);
           }
         },
         "fleet.tape": (ev: ActionEvent) => {

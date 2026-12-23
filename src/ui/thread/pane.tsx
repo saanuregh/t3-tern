@@ -6,8 +6,14 @@ import {
   type T3Backend,
   type T3SubscriptionHandle,
 } from "../../t3/backend.ts";
-import type { ModelSelection, ProjectId, ThreadId } from "../../t3/contracts.ts";
+import type {
+  ModelSelection,
+  OrchestrationV2RemoteTaskChild,
+  ProjectId,
+  ThreadId,
+} from "../../t3/contracts.ts";
 import { isLoopbackUrl } from "../../t3/discover.ts";
+import { loadSavedEnvironments, syncPeerLinkedEnvironments } from "../../t3/environments.ts";
 import { createT3DriftTracker } from "../../t3/health.ts";
 import {
   mergeDeferredHistoryPage,
@@ -30,6 +36,7 @@ import { sortThreadsForPicker, threadStatusBadge } from "../overlays/modals.tsx"
 import {
   openPathInTern,
   openRemoteFileViaSsh,
+  openThreadInTern,
   runTernPluginAction,
   writeOsc2,
   writeOsc7,
@@ -276,6 +283,43 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
 
   const openThreadShell = (cwd: string): void => {
     openThreadShellForEnv(cwd, { isRemoteEnv, remoteSshHost, onNotify: (msg) => notify(msg) });
+  };
+
+  const openRemoteSubagent = (remote: OrchestrationV2RemoteTaskChild): void => {
+    if (remote.environmentId === client.descriptor.environmentId) {
+      void selectThread(remote.threadId);
+      return;
+    }
+    const findSaved = () =>
+      loadSavedEnvironments().find(
+        (e) => e.id === remote.environmentId || e.label === remote.label,
+      );
+    const existing = findSaved();
+    if (existing) {
+      openThreadInTern(remote.threadId, { environmentId: existing.id, placement: "beside" });
+      notify(`Opened remote subagent on ${existing.label}`);
+      return;
+    }
+    notify(`Checking peer link for ${remote.label}…`);
+    void syncPeerLinkedEnvironments(client)
+      .then(() => {
+        const synced = findSaved();
+        if (synced) {
+          openThreadInTern(remote.threadId, { environmentId: synced.id, placement: "beside" });
+          notify(`Opened remote subagent on ${synced.label}`);
+        } else {
+          notify(
+            `Remote host "${remote.label}" is not paired locally — pair it via t3-tern env add`,
+            { tone: "warning" },
+          );
+        }
+      })
+      .catch((err) => {
+        notify(
+          `Could not reach peer "${remote.label}": ${err instanceof Error ? err.message : String(err)}`,
+          { tone: "warning" },
+        );
+      });
   };
 
   const setModal = (next: ThreadModalKind): void => {
@@ -1344,6 +1388,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     projects: state.shellSnapshot?.projects ?? [],
     availableModels: state.availableModels,
     getSubagents: () => state.threadState?.projection?.subagents ?? [],
+    openRemoteSubagent,
     stopChildThread: (childId) => {
       void client
         .stopThread(childId)
@@ -1405,6 +1450,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
       isCurrentThreadRunning,
       syncLiveCommandOutputSubs,
       selectThread: (id) => selectThread(id),
+      openRemoteSubagent,
       loadEarlierTurns,
       expandDeferredWork,
       cancelWorktreeSetup,

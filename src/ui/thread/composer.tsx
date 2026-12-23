@@ -300,6 +300,9 @@ export interface ThreadComposerDockProps {
   readonly onCancelQueuedRun: (queuedRunId: RunId) => void;
   readonly onOpenAgentsSheet: () => void;
   readonly onOpenChildThread: (childId: ThreadId) => void;
+  readonly onOpenRemoteChild?: (
+    remote: import("../../t3/contracts.ts").OrchestrationV2RemoteTaskChild,
+  ) => void;
   readonly onStopChildThread: (childId: ThreadId) => void;
   readonly onSelectParentThread: (parentId: ThreadId) => void;
   readonly onRemovePendingAttachment: (id: string) => void;
@@ -430,6 +433,7 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
             childShellsById,
             onOpenSheet: () => props.onOpenAgentsSheet(),
             onOpenChildThread: (childId) => props.onOpenChildThread(childId),
+            onOpenRemoteChild: props.onOpenRemoteChild,
             onStopChildThread: (childId) => props.onStopChildThread(childId),
           })
         : null}

@@ -115,6 +115,9 @@ export interface ThreadModalKeyContext {
   readonly projects: readonly OrchestrationProjectShell[];
   readonly availableModels: readonly ModelChoice[];
   readonly getSubagents?: () => readonly OrchestrationV2Subagent[];
+  readonly openRemoteSubagent?: (
+    remote: import("../../t3/contracts.ts").OrchestrationV2RemoteTaskChild,
+  ) => void;
   readonly stopChildThread?: (childId: ThreadId) => void;
   readonly getPrefsRowIds?: () => readonly string[];
   readonly activatePrefsRow?: (rowId: string, dir?: -1 | 1) => void;
@@ -545,9 +548,16 @@ export const SHEET_SPECS: Readonly<Record<Exclude<ThreadModalKind, "none">, Shee
       }
       const picked = visible.find((s) => s.id === ui.agentsSelectedId) ?? visible[0];
       if (!picked) return true;
-      if (key.name === "enter" && picked.childThreadId) {
-        void ctx.selectThread(picked.childThreadId);
-        return true;
+      if (key.name === "enter") {
+        if (picked.childThreadId) {
+          void ctx.selectThread(picked.childThreadId);
+          return true;
+        }
+        if (picked.remoteChild && ctx.openRemoteSubagent) {
+          ctx.setModal("none");
+          ctx.openRemoteSubagent(picked.remoteChild);
+          return true;
+        }
       }
       if (key.name === "space") {
         ui.agentsExpandedId = ui.agentsExpandedId === picked.id ? null : picked.id;
@@ -569,7 +579,9 @@ export const SHEET_SPECS: Readonly<Record<Exclude<ThreadModalKind, "none">, Shee
         ctx.setModal("agents");
         return true;
       }
-      const subs = (ctx.getSubagents?.() ?? []).filter((s) => Boolean(s.childThreadId));
+      const subs = (ctx.getSubagents?.() ?? []).filter((s) =>
+        Boolean(s.childThreadId || s.remoteChild),
+      );
       if (
         stepListKey(
           key,
@@ -585,8 +597,13 @@ export const SHEET_SPECS: Readonly<Record<Exclude<ThreadModalKind, "none">, Shee
         return true;
       }
       const picked = subs.find((s) => s.id === ctx.ui.agentsSelectedId) ?? subs[0];
-      if (key.name === "enter" && picked?.childThreadId) {
-        void ctx.selectThread(picked.childThreadId);
+      if (key.name === "enter") {
+        if (picked?.childThreadId) {
+          void ctx.selectThread(picked.childThreadId);
+        } else if (picked?.remoteChild && ctx.openRemoteSubagent) {
+          ctx.setModal("none");
+          ctx.openRemoteSubagent(picked.remoteChild);
+        }
       }
       return true;
     },
