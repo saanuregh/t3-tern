@@ -183,6 +183,29 @@ describe("local Unix-socket mux daemon", () => {
     }
   });
 
+  test("createNdjsonLineReader handles reused caller buffers and mid-UTF-8 chunk splits", () => {
+    const lines: string[] = [];
+    const feed = createNdjsonLineReader((line) => lines.push(line));
+    const payload = `${JSON.stringify({ text: "🚀 café 日本語" })}\r\n${JSON.stringify({ ok: true })}\n`;
+    const bytes = new TextEncoder().encode(payload);
+
+    // Split directly inside the 4-byte 🚀 sequence and overwrite the caller buffer after every push
+    const cuts = [1, 10, 12, 16, 22, bytes.length];
+    let prev = 0;
+    const shared = new Uint8Array(bytes.length);
+    for (const cut of cuts) {
+      const len = cut - prev;
+      shared.set(bytes.subarray(prev, cut), 0);
+      feed(shared.subarray(0, len));
+      shared.fill(0xff);
+      prev = cut;
+    }
+
+    expect(lines.length).toBe(2);
+    expect(decodeNdjson<{ text: string }>(lines[0]!)).toEqual({ text: "🚀 café 日本語" });
+    expect(decodeNdjson<{ ok: boolean }>(lines[1]!)).toEqual({ ok: true });
+  });
+
   test("refuses to hijack a live socket and stop() never unlinks a replaced socket inode", async () => {
     const socketPath = join(tmpdir(), `t3-tern-own-${process.pid}-${Date.now()}.sock`);
     const daemon1 = await startMuxDaemon({ socketPath, idleExitMs: 0 });

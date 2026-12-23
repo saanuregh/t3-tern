@@ -38,38 +38,137 @@ export interface Osc7501Options {
   readonly title?: string;
   readonly msg?: string;
   readonly progress?: number;
+  readonly model?: string;
+  readonly tokens?: number;
+}
+
+const OSC7501_MAX_ID_BYTES = 128;
+const OSC7501_MAX_ID_DEPTH = 8;
+const OSC7501_ID_SEGMENT_RE = /^[A-Za-z0-9_.+-]{1,32}$/;
+const OSC7501_MAX_TITLE_BYTES = 192;
+const OSC7501_MAX_MSG_BYTES = 2048;
+const OSC7501_MAX_MODEL_BYTES = 96;
+
+export function isValidOsc7501Id(id: string): boolean {
+  if (!id || Buffer.byteLength(id, "utf8") > OSC7501_MAX_ID_BYTES) return false;
+  const segments = id.split("/");
+  if (segments.length > OSC7501_MAX_ID_DEPTH) return false;
+  return segments.every((seg) => OSC7501_ID_SEGMENT_RE.test(seg));
+}
+
+function sanitizeOsc7501Text(input: string, maxUtf8Bytes: number): string {
+  if (!input || maxUtf8Bytes <= 0) return "";
+  let cleaned = "";
+  let pendingSpace = false;
+  for (const ch of input) {
+    const cp = ch.codePointAt(0)!;
+    if (cp === 0x09 || cp === 0x0a || cp === 0x0d || ch === " ") {
+      if (cleaned.length > 0) pendingSpace = true;
+      continue;
+    }
+    if (cp < 0x20 || cp === 0x7f || (cp >= 0x80 && cp <= 0x9f)) {
+      continue;
+    }
+    if (pendingSpace) {
+      cleaned += " ";
+      pendingSpace = false;
+    }
+    cleaned += ch;
+  }
+  if (Buffer.byteLength(cleaned, "utf8") <= maxUtf8Bytes) {
+    return cleaned;
+  }
+  let out = "";
+  let bytes = 0;
+  for (const ch of cleaned) {
+    const chBytes = Buffer.byteLength(ch, "utf8");
+    if (bytes + chBytes > maxUtf8Bytes) break;
+    out += ch;
+    bytes += chBytes;
+  }
+  return out.trimEnd();
+}
+
+function sanitizeOsc7501Model(model: string): string {
+  let out = "";
+  for (const ch of model) {
+    if (out.length >= OSC7501_MAX_MODEL_BYTES) break;
+    if (/[A-Za-z0-9_.+\-/]/.test(ch)) {
+      out += ch;
+    } else if (ch === ":" || /\s/.test(ch)) {
+      out += "-";
+    }
+  }
+  return out;
 }
 
 export function formatOsc7501(
-  state: "idle" | "working" | "blocked" | "done" | "error",
+  state: "idle" | "working" | "blocked" | "done" | "error" | "clear",
   opts?: Osc7501Options,
 ): string {
+  if (state === "clear") {
+    const validId = opts?.id && isValidOsc7501Id(opts.id) ? opts.id : null;
+    return validId ? `\x1b]7501;state=clear:id=${validId}\x1b\\` : "\x1b]7501;state=clear\x1b\\";
+  }
+
   const parts: string[] = [`state=${state}`];
-  const app = opts?.app ?? "t3-tern";
+  const rawApp = opts?.app ?? "t3-tern";
+  const app = sanitizeOsc7501Text(rawApp, 64).replace(/[:;=]/g, "");
   if (app) parts.push(`app=${app}`);
-  if (opts?.id) parts.push(`id=${opts.id.replace(/[^a-zA-Z0-9_.-]/g, "_")}`);
-  if (opts?.kind) parts.push(`kind=${opts.kind}`);
+  if (opts?.id && isValidOsc7501Id(opts.id)) {
+    parts.push(`id=${opts.id}`);
+  }
+  if (state === "blocked" && opts?.kind) {
+    parts.push(`kind=${opts.kind}`);
+  }
   if (opts?.title) {
-    const clean = sanitizeOscText(opts.title, 100);
+    const clean = sanitizeOsc7501Text(opts.title, OSC7501_MAX_TITLE_BYTES);
     if (clean) parts.push(`title=${Buffer.from(clean, "utf8").toString("base64")}`);
   }
   if (opts?.msg) {
-    const clean = sanitizeOscText(opts.msg, 180);
+    const clean = sanitizeOsc7501Text(opts.msg, OSC7501_MAX_MSG_BYTES);
     if (clean) parts.push(`msg=${Buffer.from(clean, "utf8").toString("base64")}`);
   }
-  if (typeof opts?.progress === "number" && Number.isFinite(opts.progress)) {
+  if (
+    (state === "working" || state === "blocked") &&
+    typeof opts?.progress === "number" &&
+    Number.isFinite(opts.progress)
+  ) {
     const pct = Math.max(0, Math.min(100, Math.round(opts.progress)));
     parts.push(`progress=${pct}`);
+  }
+  if (opts?.model) {
+    const cleanModel = sanitizeOsc7501Model(opts.model);
+    if (cleanModel) parts.push(`model=${cleanModel}`);
+  }
+  if (
+    (state === "working" || state === "blocked" || state === "done" || state === "error") &&
+    typeof opts?.tokens === "number" &&
+    Number.isFinite(opts.tokens) &&
+    opts.tokens > 0
+  ) {
+    parts.push(`tokens=${Math.round(opts.tokens)}`);
   }
   return `\x1b]7501;${parts.join(":")}\x1b\\`;
 }
 
 export function writeOsc7501(
-  state: "idle" | "working" | "blocked" | "done" | "error",
+  state: "idle" | "working" | "blocked" | "done" | "error" | "clear",
   opts?: Osc7501Options,
 ): void {
   if (!process.stdout.isTTY) return;
   process.stdout.write(formatOsc7501(state, opts));
+}
+
+/**
+ * Resolves the `tern` executable, preferring Tern's pane-injected `$TERN_EXE`
+ * so dev/unlinked builds talk to the matching binary.
+ */
+export function resolveTernBin(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string {
+  const exe = env.TERN_EXE?.trim();
+  return exe && exe.length > 0 ? exe : "tern";
 }
 
 /**
@@ -80,7 +179,7 @@ export function writeOsc7501(
 export async function runTernPluginAction(actionId: string): Promise<boolean> {
   if (!process.env.TERN_PANE) return false;
   try {
-    const proc = Bun.spawn(["tern", "ctl", "plugins", "run", actionId], {
+    const proc = Bun.spawn([resolveTernBin(), "ctl", "plugins", "run", actionId], {
       stdin: "ignore",
       stdout: "pipe",
       stderr: "ignore",
@@ -204,8 +303,10 @@ export function openPathInTern(
   const placement = options.placement ?? "default";
   const ext = extname(resolved).toLowerCase();
 
+  const ternBin = resolveTernBin();
+
   if (SQLITE_EXTENSIONS.has(ext)) {
-    const args = ["tern", "db"];
+    const args = [ternBin, "db"];
     if (placement === "beside") args.push("--split", "right");
     else if (placement === "down") args.push("--split", "down");
     else if (placement === "tab") args.push("--tab");
@@ -213,7 +314,7 @@ export function openPathInTern(
     return spawnDetached(args);
   }
 
-  const args = ["tern", "open"];
+  const args = [ternBin, "open"];
   if (placement === "beside") args.push("--split", "right");
   else if (placement === "down") args.push("--split", "down");
   else if (placement === "tab") args.push("--tab");
@@ -262,12 +363,13 @@ export function buildTernRemoteFileArgs(
   const remoteCmd = `"\${EDITOR:-vi}" ${lineArg}${shellQuoteSingle(resolved)}`;
   const placement = options.placement ?? "beside";
   const block = resolveTernBlockTarget(rawPaneId);
+  const ternBin = resolveTernBin();
   const ternPrefix =
     placement === "tab"
-      ? ["tern", "new", "tab", "--"]
+      ? [ternBin, "new", "tab", "--"]
       : placement === "down"
-        ? ["tern", "split", block, "down", "--"]
-        : ["tern", "split", block, "right", "--"];
+        ? [ternBin, "split", block, "down", "--"]
+        : [ternBin, "split", block, "right", "--"];
   return [...ternPrefix, "ssh", "-t", host, remoteCmd];
 }
 
@@ -331,7 +433,7 @@ export function openUrlInTern(
   if (!trimmed) return false;
   const payload = buildTernBrowserOpenPayload(trimmed, how);
   try {
-    const proc = Bun.spawn(["tern", "browser", JSON.stringify(payload)], {
+    const proc = Bun.spawn([resolveTernBin(), "browser", JSON.stringify(payload)], {
       stdin: "ignore",
       stdout: "ignore",
       stderr: "ignore",
@@ -358,7 +460,7 @@ export function buildTernSplitShellArgs(
   rawPaneId: string | undefined = process.env.TERN_PANE,
 ): string[] | null {
   if (!cwd) return null;
-  return ["tern", "split", resolveTernBlockTarget(rawPaneId), direction, "--cwd", cwd];
+  return [resolveTernBin(), "split", resolveTernBlockTarget(rawPaneId), direction, "--cwd", cwd];
 }
 
 export function buildTernRemoteShellArgs(
@@ -371,7 +473,7 @@ export function buildTernRemoteShellArgs(
   if (!host || !cwd) return null;
   const escaped = cwd.replace(/'/g, "'\\''");
   return [
-    "tern",
+    resolveTernBin(),
     "split",
     resolveTernBlockTarget(rawPaneId),
     direction,

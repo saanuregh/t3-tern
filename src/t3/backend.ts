@@ -286,7 +286,7 @@ export interface T3Backend {
   unsnoozeThread(threadId: ThreadId): Promise<{ readonly sequence: number }>;
   visitThread(
     threadId: ThreadId,
-    options?: { readonly opened?: boolean },
+    options?: { readonly opened?: boolean; readonly visitedAt?: string },
   ): Promise<{ readonly sequence: number }>;
   markThreadUnread(threadId: ThreadId): Promise<{ readonly sequence: number }>;
   pinThread(threadId: ThreadId): Promise<{ readonly sequence: number }>;

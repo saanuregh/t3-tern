@@ -671,33 +671,123 @@ function M.register(api: PluginApi): PluginFlows
 			return false
 		end
 		local last_cmd = api.get_last_cmd(focused)
+		local took_ms: number? = nil
+		if last_cmd == nil then
+			local ok_pinfo, pinfo = pcall(function()
+				return cx.session:pane(focused)
+			end)
+			if ok_pinfo and type(pinfo) == "table" and type(pinfo.last) == "table" then
+				local p_last = pinfo.last
+				last_cmd = {
+					command = tostring(p_last.line or ""),
+					status = if type(p_last.status) == "number" then p_last.status else nil,
+					cwd = if type(pinfo.cwd) == "string" and pinfo.cwd ~= "" then pinfo.cwd else nil,
+				}
+				if type(p_last.took_ms) == "number" then
+					took_ms = p_last.took_ms
+				end
+			end
+		end
 		local header = "Terminal output from Tern"
 		if last_cmd and last_cmd.command ~= "" then
 			header = header .. " (`" .. last_cmd.command .. "`"
 			if last_cmd.status ~= nil then
 				header = header .. ", exit " .. tostring(last_cmd.status)
 			end
+			if took_ms ~= nil then
+				header = header .. ", " .. tostring(took_ms) .. " ms"
+			end
 			header = header .. ")"
 		end
 		if last_cmd and last_cmd.cwd and last_cmd.cwd ~= "" then
 			header = header .. " in `" .. last_cmd.cwd .. "`"
 		end
-		send_payload_to_thread(cx, header .. ":\n```\n" .. text .. "\n```", "Sent terminal output")
+		local lead = if last_cmd and last_cmd.status ~= nil and last_cmd.status ~= 0
+			then "Why did this fail? Fix it.\n\n"
+			else ""
+		send_payload_to_thread(cx, lead .. header .. ":\n```\n" .. text .. "\n```", "Sent terminal output")
 		return true
 	end
 
 	-- Global link routing
-	local function parse_t3_thread_url(url: string): string?
+	local function url_unescape(s: string): string
+		return (string.gsub(s, "%%(%x%x)", function(hex: string)
+			local n = tonumber(hex, 16)
+			return if n then string.char(n) else ("%" .. hex)
+		end))
+	end
+
+	local cached_local_env: string? = nil
+	local local_env_loaded = false
+	local function read_local_env_id(): string?
+		if local_env_loaded then
+			return cached_local_env
+		end
+		local_env_loaded = true
+		local t3_home = tern.getenv("T3CODE_HOME")
+		if not t3_home or t3_home == "" then
+			local home = tern.getenv("HOME") or ""
+			if home ~= "" then
+				t3_home = home .. "/.t3"
+			end
+		end
+		if not t3_home or t3_home == "" then
+			return nil
+		end
+		local ok_r, raw = pcall(tern.fs.read, t3_home .. "/userdata/environment-id", 256)
+		if ok_r and type(raw) == "string" then
+			local trimmed = string.match(raw, "^%s*(.-)%s*$")
+			if trimmed and trimmed ~= "" then
+				cached_local_env = trimmed
+			end
+		end
+		return cached_local_env
+	end
+
+	local function parse_t3_thread_url(url: string): (string?, string?)
+		local env_v2, id_v2 = string.match(url, "^t3%-thread://v2/([^/%s%?#]+)/([^/%s%?#]+)/?$")
+		if env_v2 and id_v2 then
+			return url_unescape(id_v2), url_unescape(env_v2)
+		end
+		local id_v1 = string.match(url, "^t3%-thread://v1/([^/%s%?#]+)/?$")
+		if id_v1 then
+			return url_unescape(id_v1), nil
+		end
+		local env_app, id_app = string.match(url, "^t3code://threads?/([^/%s%?#]+)/([^/%s%?#]+)/?$")
+		if env_app and id_app then
+			return url_unescape(id_app), url_unescape(env_app)
+		end
 		local tid = string.match(url, "^t3://threads?/([^%s%?#]+)")
 			or string.match(url, "^conversation://([^%s%?#]+)")
 		if tid then
-			return tid
+			return url_unescape(tid), nil
 		end
 		local srv = api.get_status().serverUrl
 		if type(srv) == "string" and srv ~= "" and string.sub(url, 1, #srv) == srv then
-			return string.match(string.sub(url, #srv + 1), "^/threads?/([^%s%?#]+)")
+			local web_tid = string.match(string.sub(url, #srv + 1), "^/threads?/([^%s%?#]+)")
+			if web_tid then
+				return url_unescape(web_tid), nil
+			end
 		end
-		return nil
+		return nil, nil
+	end
+
+	local function find_known_env_id(env_id: string?): (boolean, string?)
+		if not env_id or env_id == "" then
+			return true, nil
+		end
+		local st = api.get_status()
+		local envs = if type(st.environments) == "table" then st.environments else {}
+		for _, e in ipairs(envs) do
+			if type(e) == "table" and e.id == env_id then
+				return true, env_id
+			end
+		end
+		local local_env = read_local_env_id()
+		if local_env ~= nil and env_id == local_env then
+			return true, nil
+		end
+		return false, nil
 	end
 
 	tern.route.link(function(link: any, cx: any)
@@ -712,9 +802,17 @@ function M.register(api: PluginApi): PluginFlows
 			api.open_or_focus_special_tab(cx, "limits", "limits", "T3 Code · Limits & Usage")
 			return { handled = true }
 		end
-		local tid = parse_t3_thread_url(link.url)
+		local tid, link_env = parse_t3_thread_url(link.url)
 		if tid then
-			api.open_or_focus_thread(cx, tid, nil)
+			local is_cmd = type(link.mods) == "table" and link.mods.cmd == true
+			local env_known, matched_env = find_known_env_id(link_env)
+			if is_cmd or not env_known then
+				local app_env = link_env or read_local_env_id()
+				if app_env then
+					return { url = "t3code://threads/" .. app_env .. "/" .. tid }
+				end
+			end
+			api.open_or_focus_thread(cx, tid, nil, matched_env)
 			return { handled = true }
 		end
 		return nil

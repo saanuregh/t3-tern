@@ -565,6 +565,11 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
       next = "working";
     } else if (lastOscState === "working" && latestRunStatus === "failed") {
       next = "error";
+    } else if (
+      lastOscState === "working" &&
+      (latestRunStatus === "interrupted" || latestRunStatus === "cancelled")
+    ) {
+      next = "idle";
     } else if (lastOscState === "working") {
       next = "done";
     } else if (lastOscState === "done" || lastOscState === "error") {
@@ -603,18 +608,20 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
       msg = "Run failed";
     }
 
-    const sig = `${next}|${kind ?? ""}|${label}|${msg ?? ""}|${progress ?? ""}`;
+    const modelId =
+      projection?.thread.modelSelection?.model ?? shellThread?.modelSelection?.model ?? undefined;
+    const sig = `${next}|${kind ?? ""}|${label}|${msg ?? ""}|${progress ?? ""}|${modelId ?? ""}`;
     if (sig === lastOscSig) return;
 
     const prev = lastOscState;
     lastOscState = next;
     lastOscSig = sig;
     writeOsc7501(next, {
-      id: state.activeThreadId ?? undefined,
       kind,
       title: next === "idle" ? undefined : label,
       msg,
       progress,
+      model: modelId,
     });
 
     if (next === "working") {
@@ -634,14 +641,29 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
 
   const recordVisitIfNeeded = (opened: boolean): void => {
     if (!state.activeThreadId || !paneVisible || state.manuallyMarkedUnread) return;
+    const shell = activeShellThread();
     const completedRaw =
-      activeShellThread()?.latestRunCompletedAt ??
-      state.threadState?.projection?.thread.updatedAt ??
-      "";
+      shell?.latestRunCompletedAt ?? state.threadState?.projection?.thread.updatedAt ?? "";
     const stamp = `${state.activeThreadId}:${String(completedRaw)}`;
     if (!opened && lastVisitedStamp === stamp) return;
     lastVisitedStamp = stamp;
-    void client.visitThread(state.activeThreadId, { opened }).catch(() => {});
+    const candidates = [
+      shell?.latestRunCompletedAt,
+      shell?.updatedAt,
+      state.threadState?.projection?.thread.updatedAt,
+      new Date().toISOString(),
+    ];
+    let visitedAt: string | undefined;
+    let bestMs = Number.NEGATIVE_INFINITY;
+    for (const c of candidates) {
+      if (typeof c !== "string" || c.length === 0) continue;
+      const ms = Date.parse(c);
+      if (!Number.isNaN(ms) && ms > bestMs) {
+        bestMs = ms;
+        visitedAt = c;
+      }
+    }
+    void client.visitThread(state.activeThreadId, { opened, visitedAt }).catch(() => {});
   };
 
   const handleStreamError = (err: unknown): void => {
@@ -1434,7 +1456,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     clearInterval(elapsedTickTimer);
     search.dispose();
     renderScheduler.dispose();
-    writeOsc7501("idle");
+    writeOsc7501("clear");
     filteredPaste.dispose();
     commandOutput.clear();
     await closeSubscription(worktreeSetupSub);

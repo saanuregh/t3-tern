@@ -912,10 +912,13 @@ export class T3Client implements T3Backend {
     return this.#cmd("thread.unsnooze", { threadId, reason: "user" });
   }
 
-  visitThread(threadId: ThreadId, options?: { readonly opened?: boolean }) {
+  visitThread(
+    threadId: ThreadId,
+    options?: { readonly opened?: boolean; readonly visitedAt?: string },
+  ) {
     return this.#cmd("thread.visit", {
       threadId,
-      visitedAt: new Date().toISOString(),
+      visitedAt: options?.visitedAt ?? new Date().toISOString(),
       ...(options?.opened !== undefined ? { opened: options.opened } : {}),
     });
   }
