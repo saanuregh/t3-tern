@@ -161,6 +161,7 @@ export interface ExecutionEnvironmentDescriptor {
   readonly label: string;
   readonly platform?: { readonly os?: string; readonly arch?: string };
   readonly serverVersion: string;
+  readonly orchestrationProtocolVersion?: number;
   readonly capabilities: ExecutionEnvironmentCapabilities;
   readonly [key: string]: unknown;
 }

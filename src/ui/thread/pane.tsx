@@ -8,6 +8,7 @@ import {
 } from "../../t3/backend.ts";
 import type { ModelSelection, ProjectId, ThreadId } from "../../t3/contracts.ts";
 import { isLoopbackUrl } from "../../t3/discover.ts";
+import { createT3DriftTracker } from "../../t3/health.ts";
 import {
   mergeDeferredHistoryPage,
   prependThreadHistory,
@@ -203,6 +204,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
 
   const { ui, draft, savedDrafts } = state;
   const promptStash = createPromptStashStore();
+  const driftTracker = createT3DriftTracker(client.descriptor);
   let activeDraftEditor: DraftEditorSession | null = null;
 
   const disposeDraftEditor = (): void => {
@@ -793,6 +795,9 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
             : next;
         syncPaneCwd();
         updateOscStatus();
+        for (const warning of driftTracker.inspectProjection(state.threadState?.projection)) {
+          notify(warning, { tone: "warning" });
+        }
         preloadImageAttachments();
         syncLiveCommandOutputSubs();
         if (!isCurrentThreadRunning()) recordVisitIfNeeded(false);
@@ -1478,6 +1483,11 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
   }, 1_000);
   if (typeof (elapsedTickTimer as { unref?: () => void }).unref === "function") {
     (elapsedTickTimer as { unref: () => void }).unref();
+  }
+
+  const initialDriftNotice = driftTracker.checkDescriptor(client.descriptor);
+  if (initialDriftNotice) {
+    notify(initialDriftNotice, { tone: "warning" });
   }
 
   const shellSub = client.subscribeShell({

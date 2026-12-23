@@ -25,6 +25,7 @@ import {
   syncPeerLinkedEnvironments,
 } from "./t3/environments.ts";
 import { getDefaultSecretStore } from "./t3/secretStore.ts";
+import { createT3DriftTracker } from "./t3/health.ts";
 import { runLimitsTab } from "./ui/tabs/limitsTab.tsx";
 import { runThreadPane } from "./ui/thread/pane.tsx";
 import { runWorkflowsTab } from "./ui/tabs/workflowsTab.tsx";
@@ -317,6 +318,10 @@ async function runCheck(client: T3Backend, explicitThreadId?: ThreadId): Promise
   console.log(
     `Environment: ${client.descriptor.label} (${client.descriptor.environmentId}) v${client.descriptor.serverVersion}`,
   );
+  const protoDrift = createT3DriftTracker(client.descriptor).checkDescriptor(client.descriptor);
+  if (protoDrift) {
+    console.log(`Warning:     ${protoDrift}`);
+  }
   console.log(
     `Providers:   ${client.serverConfig.providers.map((p) => `${p.driver}:${p.status}`).join(", ")}`,
   );
