@@ -337,25 +337,12 @@ local function extract_ev(a: any, b: any): any
 	return a
 end
 
-local last_down_tid: string? = nil
-local last_down_shift = false
-local last_down_primary = false
-
 local function card_handlers(ui: any, t: InboxThread, bucket: string)
 	return {
-		pointerdown = function(a: any, b: any)
-			local ev = extract_ev(a, b)
-			if type(ev) == "table" then
-				last_down_tid = t.id
-				last_down_shift = ev.shift == true
-				last_down_primary = ev.primary == true
-			end
-		end,
 		pointerup = function(a: any, b: any)
 			local ev = extract_ev(a, b)
 			-- Tern only fires `click` for primary button; middle-click arrives on `pointerup`.
 			if type(ev) == "table" and ev.button == "middle" then
-				last_down_tid = nil
 				local_selected_id = t.id
 				ui.send("thread", "open_tab", t.id)
 				render_panel(ui)
@@ -363,17 +350,8 @@ local function card_handlers(ui: any, t: InboxThread, bucket: string)
 		end,
 		click = function(a: any, b: any)
 			local ev = extract_ev(a, b)
-			local same_down = last_down_tid == t.id
-			local is_primary = (type(ev) == "table" and ev.primary == true) or (same_down and last_down_primary)
-			local is_shift = (type(ev) == "table" and ev.shift == true) or (same_down and last_down_shift)
-			last_down_tid = nil
 			local_selected_id = t.id
-			local verb = "select"
-			if is_primary then
-				verb = "open_tab"
-			elseif is_shift then
-				verb = "open_here"
-			end
+			local verb = if type(ev) == "table" and ev.primary == true then "open_tab" else "select"
 			ui.send("thread", verb, t.id)
 			render_panel(ui)
 		end,
