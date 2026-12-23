@@ -488,8 +488,7 @@ export async function runSchedulesTab(options: SchedulesTabOptions): Promise<voi
       schedule = parsed.schedule;
     }
 
-    const upsertFn = cur.env.client.upsertScheduledTask;
-    if (!upsertFn) {
+    if (typeof cur.env.client.upsertScheduledTask !== "function") {
       cur.validationError = "This backend does not support scheduledTasks.upsert.";
       render();
       return;
@@ -510,8 +509,8 @@ export async function runSchedulesTab(options: SchedulesTabOptions): Promise<voi
       modelSelection: cur.modelSelection,
     });
 
-    void upsertFn
-      .call(cur.env.client, payload)
+    void cur.env.client
+      .upsertScheduledTask(payload)
       .then((saved) => {
         editor = null;
         selectedKey = `${cur.env.id}:${saved.id}`;
@@ -528,41 +527,38 @@ export async function runSchedulesTab(options: SchedulesTabOptions): Promise<voi
   };
 
   const toggleEnabled = (entry: TaggedSchedule): void => {
-    const fn = entry.env.client.setScheduledTaskEnabled;
-    if (!fn) {
+    if (typeof entry.env.client.setScheduledTaskEnabled !== "function") {
       lastError = "Backend does not support setScheduledTaskEnabled.";
       render();
       return;
     }
     const next = !entry.task.enabled;
-    void fn.call(entry.env.client, entry.task.id, next).catch((err) => {
+    void entry.env.client.setScheduledTaskEnabled(entry.task.id, next).catch((err) => {
       lastError = err instanceof Error ? err.message : String(err);
       render();
     });
   };
 
   const triggerRunNow = (entry: TaggedSchedule): void => {
-    const fn = entry.env.client.runScheduledTaskNow;
-    if (!fn) {
+    if (typeof entry.env.client.runScheduledTaskNow !== "function") {
       lastError = "Backend does not support runScheduledTaskNow.";
       render();
       return;
     }
-    void fn.call(entry.env.client, entry.task.id).catch((err) => {
+    void entry.env.client.runScheduledTaskNow(entry.task.id).catch((err) => {
       lastError = err instanceof Error ? err.message : String(err);
       render();
     });
   };
 
   const deleteEntry = (entry: TaggedSchedule): void => {
-    const fn = entry.env.client.deleteScheduledTask;
-    if (!fn) {
+    if (typeof entry.env.client.deleteScheduledTask !== "function") {
       lastError = "Backend does not support deleteScheduledTask.";
       render();
       return;
     }
     confirmDeleteKey = null;
-    void fn.call(entry.env.client, entry.task.id).catch((err) => {
+    void entry.env.client.deleteScheduledTask(entry.task.id).catch((err) => {
       lastError = err instanceof Error ? err.message : String(err);
       render();
     });

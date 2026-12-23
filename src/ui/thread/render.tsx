@@ -339,7 +339,9 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
     onCancelWorktreeSetup: client.cancelWorktreeSetup
       ? () => void ctx.cancelWorktreeSetup()
       : undefined,
-    hasEarlierHistory: Boolean(threadState?.historyCursor && client.getThreadHistoryPage),
+    hasEarlierHistory: Boolean(
+      threadState?.historyCursor && typeof client.getThreadHistoryPage === "function",
+    ),
     loadingEarlierHistory: state.loadingEarlierHistory,
     onOpenThreadPicker: () => ctx.openThreadHub(),
     onOpenNewThread: () => ctx.openNewThreadDialog(),

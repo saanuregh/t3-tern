@@ -990,7 +990,9 @@ export async function runStatusStream(options: StatusStreamOptions): Promise<voi
           });
           return;
         }
-        const targets = [...envEntries.values()].filter((e) => e.backend?.searchThreads);
+        const targets = [...envEntries.values()].filter(
+          (e) => typeof e.backend?.searchThreads === "function",
+        );
         const perHost = await Promise.all(
           targets.map(async (entry) => {
             const b = entry.backend!;

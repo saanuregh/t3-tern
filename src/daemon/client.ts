@@ -123,7 +123,7 @@ async function openMuxSocket(input: {
   let socketRef: Socket<undefined> | null = null;
   let handshaked = false;
   let closeNotified = false;
-  let closedErr: Error | null = null;
+  const closeState: { err: Error | null } = { err: null };
   let helloResolve:
     | ((v: {
         readonly descriptor: ExecutionEnvironmentDescriptor;
@@ -135,7 +135,7 @@ async function openMuxSocket(input: {
   const notifyClose = (err: Error) => {
     if (closeNotified) return;
     closeNotified = true;
-    closedErr = err;
+    closeState.err = err;
     if (!handshaked) {
       helloReject?.(err);
       helloResolve = null;
@@ -192,16 +192,16 @@ async function openMuxSocket(input: {
   writerRef = writer;
   socketRef = socket;
 
-  if (closedErr) {
-    throw closedErr;
+  if (closeState.err) {
+    throw closeState.err;
   }
 
   const helloResult = await new Promise<{
     readonly descriptor: ExecutionEnvironmentDescriptor;
     readonly serverConfig: ServerConfig;
   }>((resolve, reject) => {
-    if (closedErr) {
-      reject(closedErr);
+    if (closeState.err) {
+      reject(closeState.err);
       return;
     }
     const timer = setTimeout(() => {
@@ -243,8 +243,8 @@ async function openMuxSocket(input: {
     writer,
     descriptor: helloResult.descriptor,
     serverConfig: helloResult.serverConfig,
-    getClosedError: () => closedErr,
-    isClosed: () => closedErr !== null,
+    getClosedError: () => closeState.err,
+    isClosed: () => closeState.err !== null,
   };
 }
 

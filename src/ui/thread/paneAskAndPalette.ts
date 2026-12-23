@@ -495,13 +495,18 @@ export function createPaneAskAndPalette(deps: PaneAskAndPaletteDeps): PaneAskAnd
       return Boolean(lin && lin.kind === "child" && lin.parentThreadId);
     }
     if (id === "loadEarlier") {
-      return Boolean(state.threadState?.historyCursor && client.getThreadHistoryPage);
+      return Boolean(
+        state.threadState?.historyCursor && typeof client.getThreadHistoryPage === "function",
+      );
     }
     if (id === "dismissError") return Boolean(state.lastError);
     if (id === "cancelWorktreeSetup") {
-      return Boolean(state.worktreeSetup?.phase === "running" && client.cancelWorktreeSetup);
+      return Boolean(
+        state.worktreeSetup?.phase === "running" &&
+        typeof client.cancelWorktreeSetup === "function",
+      );
     }
-    if (id === "undoTriage") return Boolean(client.undoLastTriage);
+    if (id === "undoTriage") return typeof client.undoLastTriage === "function";
     return true;
   };
 

@@ -133,9 +133,9 @@ describe("renderProjectedTurnItem", () => {
     expect(serialized).toContain("Allow once");
     expect(serialized).toContain("Allow session");
     expect(serialized).toContain("Deny");
-    node.handlers?.onAction?.allow?.({} as never);
-    node.handlers?.onAction?.always?.({} as never);
-    node.handlers?.onAction?.deny?.({} as never);
+    void node.handlers?.onAction?.allow?.({} as never);
+    void node.handlers?.onAction?.always?.({} as never);
+    void node.handlers?.onAction?.deny?.({} as never);
     expect(decisions).toEqual(["accept", "acceptForSession", "decline"]);
 
     const resolvedNode = asNode(
@@ -190,8 +190,8 @@ describe("renderProjectedTurnItem", () => {
     const iJson = interactiveNode.toJSON();
     expect(iJson.p?.href).toBe("file:///repo/src/app.ts");
     expect(Array.isArray(iJson.p?.tools)).toBe(true);
-    interactiveNode.handlers?.onAction?.["open-file"]?.({} as never);
-    interactiveNode.handlers?.onAction?.["preview-file"]?.({} as never);
+    void interactiveNode.handlers?.onAction?.["open-file"]?.({} as never);
+    void interactiveNode.handlers?.onAction?.["preview-file"]?.({} as never);
     expect(opened).toEqual([
       { path: "src/app.ts", placement: "default" },
       { path: "src/app.ts", placement: "preview" },
@@ -993,9 +993,9 @@ describe("renderProjectedTurnItem", () => {
         }),
       ),
     );
-    msgWithMenu.handlers?.onAction?.["copy-msg"]?.({} as never);
-    msgWithMenu.handlers?.onAction?.["quote-msg"]?.({} as never);
-    msgWithMenu.handlers?.onAction?.["fork-here"]?.({} as never);
+    void msgWithMenu.handlers?.onAction?.["copy-msg"]?.({} as never);
+    void msgWithMenu.handlers?.onAction?.["quote-msg"]?.({} as never);
+    void msgWithMenu.handlers?.onAction?.["fork-here"]?.({} as never);
     expect(actionsLog).toEqual([
       "copy:Here is the summary.",
       "quote:Here is the summary.",

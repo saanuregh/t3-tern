@@ -110,7 +110,7 @@ describe("pure-TS T3 WebSocket RPC client", () => {
 
       await socket.close();
     } finally {
-      server.stop(true);
+      await server.stop(true);
     }
   });
 
@@ -147,7 +147,7 @@ describe("pure-TS T3 WebSocket RPC client", () => {
       expect(params.get("client_device_type")).toBe("desktop");
       expect(params.get("client_os")).toBe("linux");
     } finally {
-      server.stop(true);
+      await server.stop(true);
     }
   });
 
@@ -156,7 +156,7 @@ describe("pure-TS T3 WebSocket RPC client", () => {
     // Grab an unused ephemeral port by binding & immediately closing
     const probe = Bun.serve({ port: 0, fetch: () => new Response("ok") });
     const closedPort = probe.port;
-    probe.stop(true);
+    await probe.stop(true);
 
     const url = buildRpcSocketUrl({
       wsBaseUrl: `ws://127.0.0.1:${closedPort}`,
@@ -195,7 +195,7 @@ describe("pure-TS T3 WebSocket RPC client", () => {
       });
       expect(lateErr.message).toContain("T3 RPC client closed");
     } finally {
-      server.stop(true);
+      await server.stop(true);
     }
   });
 
@@ -368,7 +368,7 @@ describe("pure-TS T3 WebSocket RPC client", () => {
       await client.close();
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
-      server.stop(true);
+      await server.stop(true);
     }
   });
 });
