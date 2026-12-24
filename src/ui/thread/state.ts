@@ -64,6 +64,7 @@ export interface ThreadPaneState {
   activeModal: ThreadModalKind;
   resolvedGitBranch: string | null;
   resolvedGitBranchCwd: string | null;
+  lastProviderAccentCss?: string;
   promptSuggestion: OrchestrationV2PromptSuggestion;
   readonly dismissedPromptSuggestionRunIds: Set<string>;
   readonly dismissedPlanFollowUpIds: Set<string>;

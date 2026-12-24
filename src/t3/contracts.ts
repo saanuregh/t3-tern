@@ -330,6 +330,7 @@ export interface ServerProvider {
   readonly auth: ServerProviderAuth;
   readonly displayName?: string;
   readonly badgeLabel?: string;
+  readonly accentColor?: string;
   readonly supportedRuntimeModes?: readonly RuntimeMode[];
   readonly showInteractionModeToggle?: boolean;
   readonly models: readonly ServerProviderModel[];

@@ -627,7 +627,48 @@ local function build_panel_model(): { [string]: any }
 	return out
 end
 
+local last_provider_accent_css = ""
+
+local function sync_provider_accent_css()
+	local accents: { [string]: string } = {}
+	local keys: { string } = {}
+	local function collect(list: any)
+		if type(list) ~= "table" then
+			return
+		end
+		for _, t in ipairs(list) do
+			if type(t) == "table" and type(t.providerAccentColor) == "string" then
+				local hex = string.match(
+					string.lower(t.providerAccentColor),
+					"^#([0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f])$"
+				)
+				if hex and accents[hex] == nil then
+					local fg = if t.providerAccentForeground == "#000000" then "#000000" else "#ffffff"
+					accents[hex] = fg
+					table.insert(keys, hex)
+				end
+			end
+		end
+	end
+	collect(latest_status.inbox)
+	collect(latest_status.working)
+	table.sort(keys)
+	local parts: { string } = {}
+	for _, hex in ipairs(keys) do
+		table.insert(
+			parts,
+			string.format(".t3p-pmark.t3p-pa-%s{background:#%s;color:%s;}", hex, hex, accents[hex])
+		)
+	end
+	local css = table.concat(parts, "\n")
+	if css ~= last_provider_accent_css then
+		last_provider_accent_css = css
+		pcall(tern.css, "t3-provider-accents", css)
+	end
+end
+
 local function push_panel_updates()
+	sync_provider_accent_css()
 	if sidebar_mounted then
 		pcall(tern.ui.update, "t3_sidebar", build_panel_model())
 	end

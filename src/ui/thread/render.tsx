@@ -1,6 +1,10 @@
 import type { CommentEvent, Surface, UncommentEvent } from "@stencil-hq/tern";
 import { isActiveRunStatus, type T3Backend } from "../../t3/backend.ts";
-import { resolveProviderVisual } from "../../t3/inbox.ts";
+import {
+  resolveProviderInstanceVisual,
+  resolveProviderVisual,
+  type ProviderInstanceVisual,
+} from "../../t3/inbox.ts";
 import {
   toEpochMs,
   type ModelSelection,
@@ -20,7 +24,6 @@ import {
 } from "../composer/banners.tsx";
 import { deriveContextMeterAndUsage } from "../composer/modelOptions.ts";
 import {
-  resolveComposerProviderQualifier,
   resolveEffortControl,
   resolveExtraModelOptions,
   resolveFastModeControl,
@@ -196,23 +199,30 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
     : (thread?.title ?? shellThread?.title ?? "Select a thread");
   const currentSel = ctx.getCurrentModelSelection();
   const modelLabel = resolveModelDisplayLabel(liveServerConfig, currentSel);
-  const activeProvider = liveServerConfig?.providers.find(
-    (p) => p.instanceId === currentSel?.instanceId,
-  );
-  const sameDriverCount = activeProvider
-    ? (liveServerConfig?.providers.filter((p) => p.enabled && p.driver === activeProvider.driver)
-        .length ?? 0)
-    : 0;
-  const providerVisual = currentSel
-    ? resolveProviderVisual(activeProvider?.driver ?? currentSel.instanceId, {
-        badgeLabel: activeProvider?.badgeLabel,
-        displayName: activeProvider?.displayName,
-        model: currentSel.model,
-        multipleOfDriver: sameDriverCount > 1,
-      })
+  const allProviders = liveServerConfig?.providers ?? [];
+  const activeProvider = allProviders.find((p) => p.instanceId === currentSel?.instanceId);
+  const providerVisual: ProviderInstanceVisual = currentSel
+    ? activeProvider
+      ? resolveProviderInstanceVisual(activeProvider, allProviders, {
+          model: currentSel.model,
+        })
+      : resolveProviderVisual(currentSel.instanceId, {
+          model: currentSel.model,
+        })
     : { icon: "sparkles", mark: "" };
   const modelIcon = providerVisual.icon;
-  const providerMark = resolveComposerProviderQualifier(activeProvider, sameDriverCount);
+  const providerMark = providerVisual.mark || undefined;
+  const providerAccentCss =
+    providerMark && providerVisual.accentColor
+      ? `[data-role="t3.composer.pmark"] { background: ${providerVisual.accentColor}; color: ${providerVisual.accentForeground ?? "#ffffff"}; }`
+      : "";
+  if (
+    typeof surface.stylesheet === "function" &&
+    providerAccentCss !== (state.lastProviderAccentCss ?? "")
+  ) {
+    state.lastProviderAccentCss = providerAccentCss;
+    surface.stylesheet("t3-ui-accent", providerAccentCss);
+  }
   const providerLabel =
     activeProvider?.displayName ?? activeProvider?.badgeLabel ?? activeProvider?.driver;
   const branchLabel = isDraft

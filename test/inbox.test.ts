@@ -9,6 +9,9 @@ import {
   computeInboxSnapshot,
   computeProjectInitials,
   mergeMultiEnvInboxSnapshots,
+  providerAccentForegroundColor,
+  providerInstanceInitials,
+  resolveProviderInstanceVisual,
   resolveProviderTone,
   resolveProviderVisual,
   SNOOZE_FOREVER_ISO,
@@ -140,6 +143,68 @@ describe("inbox snapshot categorization", () => {
       tone: "default",
       glyph: "sparkle",
     });
+
+    // Exact T3 Code 0.1.17 provider instance display rules: camelCase initials, collision disambiguation,
+    // accentColor triggering + WCAG foreground contrast, and disabled peers ignored.
+    expect(providerInstanceInitials("OpenCode")).toBe("OC");
+    expect(providerInstanceInitials("Claude")).toBe("CL");
+    expect(providerInstanceInitials("Claude Personal")).toBe("CP");
+    expect(providerAccentForegroundColor("#2563eb")).toBe("#ffffff");
+    expect(providerAccentForegroundColor("#fbbf24")).toBe("#000000");
+
+    const colliding = [
+      { instanceId: "cc1", driver: "claudeAgent", enabled: true, displayName: "Claude Code" },
+      {
+        instanceId: "cc2",
+        driver: "claudeAgent",
+        enabled: true,
+        displayName: "Claude Code Personal",
+      },
+      {
+        instanceId: "cc3",
+        driver: "claudeAgent",
+        enabled: true,
+        displayName: "Claude Code Pro",
+      },
+    ];
+    expect(resolveProviderInstanceVisual(colliding[0]!, colliding).mark).toBe("CC");
+    expect(resolveProviderInstanceVisual(colliding[1]!, colliding).mark).toBe("PE");
+    expect(resolveProviderInstanceVisual(colliding[2]!, colliding).mark).toBe("PR");
+
+    // Single enabled provider with an accentColor still shows its profile badge with WCAG contrast.
+    const singleWithAccent = [
+      {
+        instanceId: "ag1",
+        driver: "antigravity",
+        enabled: true,
+        displayName: "Antigravity",
+        accentColor: "#2563eb",
+      },
+      {
+        instanceId: "ag_disabled",
+        driver: "antigravity",
+        enabled: false,
+        displayName: "Antigravity Alt",
+      },
+    ];
+    expect(resolveProviderInstanceVisual(singleWithAccent[0]!, singleWithAccent)).toEqual({
+      icon: "provider:google-antigravity",
+      mark: "AN",
+      accentColor: "#2563eb",
+      accentForeground: "#ffffff",
+    });
+
+    // Single enabled provider without accentColor ignores disabled peers of the same driver.
+    const singleNoAccent = [
+      { instanceId: "cl1", driver: "claudeAgent", enabled: true, displayName: "Claude" },
+      {
+        instanceId: "cl2",
+        driver: "claudeAgent",
+        enabled: false,
+        displayName: "Claude Personal",
+      },
+    ];
+    expect(resolveProviderInstanceVisual(singleNoAccent[0]!, singleNoAccent).mark).toBe("");
   });
 
   test("splits threads into inbox, working, snoozed, and settled buckets", () => {

@@ -17,8 +17,6 @@ export {
   applyModelOptionValue,
   deriveContextMeterProps,
   mapEffortToGlyphLevel,
-  resolveComposerProviderQualifier,
-  resolveComposerProviderQualifierIcon,
   resolveEffortControl,
   resolveExtraModelOptions,
   resolveFastModeControl,

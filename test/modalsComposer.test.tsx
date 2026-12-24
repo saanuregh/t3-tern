@@ -4,12 +4,7 @@ import { describe, expect, test } from "bun:test";
 import type { ModelChoice, T3Backend } from "../src/t3/backend.ts";
 import type { OrchestrationProjectShell, ProjectId, RunId, ThreadId } from "../src/t3/contracts.ts";
 import { createDraft } from "../src/ui/composer/draft.ts";
-import {
-  mapEffortToGlyphLevel,
-  resolveComposerProviderQualifier,
-  resolveComposerProviderQualifierIcon,
-  resolveEffortControl,
-} from "../src/ui/composer/modelOptions.ts";
+import { mapEffortToGlyphLevel, resolveEffortControl } from "../src/ui/composer/modelOptions.ts";
 import {
   filterModelsForPicker,
   renderActionPalette,
@@ -355,12 +350,48 @@ describe("native model picker, project picker, and composer dock", () => {
     expect(
       ((bProps.tabs ?? []) as Array<{ id: string; label: string }>).map((t) => t.label),
     ).toEqual(["All", "Antigravity", "Claude", "Claude Personal"]);
-    const bItems = (bProps.items ?? []) as Array<{ id: string; detail?: string }>;
+    const bItems = (bProps.items ?? []) as Array<{
+      id: string;
+      detail?: string;
+      badges?: Array<{ text: string; tone?: string }>;
+    }>;
     expect(bItems[0]?.detail).toBeUndefined();
+    expect(bItems[0]?.badges?.[0]?.text).toBe("CL");
     expect((bProps.level as Record<string, unknown>)?.label).toBe("Effort");
     expect((bProps.level as Record<string, unknown>)?.value).toBe("medium");
     const bStrip = (bProps.strip as { items?: { id: string }[] })?.items ?? [];
     expect(bStrip.map((s) => s.id)).toEqual(["fast"]);
+
+    // Model picker attaches CL/CP disambiguation badges for multi-instance providers and omits them for single-instance ones
+    const allView = renderUnifiedModelOverlay({
+      serverConfig: multiCfg,
+      currentModelSelection: { instanceId: "ag" as never, model: "gemini-4-neon" },
+      models: multiModels,
+      currentModelId: "ag::neon",
+      query: "",
+      scope: "all",
+      selectedModelId: "ag::neon",
+      effortControl: null,
+      selectedEffortId: "high",
+      fastModeControl: null,
+      runtimeMode: "auto",
+      interactionMode: "default",
+      onSelectModel: () => {},
+      onPickModel: () => {},
+      onPickEffort: () => {},
+      onToggleFast: () => {},
+      onPickRuntimeMode: () => {},
+      onTogglePlan: () => {},
+      onClearQuery: () => {},
+      onClose: () => {},
+    }) as unknown as Record<string, unknown>;
+    const allItems = ((allView.props as Record<string, unknown>)?.items ?? []) as Array<{
+      id: string;
+      badges?: Array<{ text: string }>;
+    }>;
+    expect(allItems.find((i) => i.id === "ag::neon")?.badges).toBeUndefined();
+    expect(allItems.find((i) => i.id === "cl1::claude-opus-5-5")?.badges?.[0]?.text).toBe("CL");
+    expect(allItems.find((i) => i.id === "cl2::claude-opus-5-5")?.badges?.[0]?.text).toBe("CP");
 
     // Shared group/filter ordering puts active provider first for both render and keyboard Tab/Up/Down
     const ordered = filterModelsForPicker(multiModels, "all", "", "cl2::claude-opus-5-5");
@@ -371,29 +402,46 @@ describe("native model picker, project picker, and composer dock", () => {
     ]);
     expect(ordered.filtered[0]?.id).toBe("cl2::claude-opus-5-5");
 
-    // Composer account qualifier avoids ugly "CLA" on default Claude while distinguishing "Claude Personal"
+    // Composer pill renders the T3 Code composite provider logo + inline overlapping CP/CL pill
+    const cpDock = renderThreadComposerDock(
+      makeBaseDockProps({
+        modelIcon: "provider:anthropic",
+        modelLabel: "claude-opus-5-6",
+        providerMark: "CP",
+        providerLabel: "Claude Personal",
+      }),
+    );
+    const cpProv = findNode(
+      cpDock,
+      (n) => (n.props as Record<string, unknown>)?.role === "t3.composer.prov",
+    );
+    expect(cpProv?.kind).toBe("row");
+    const cpBadge = findNode(
+      cpProv!,
+      (n) => (n.props as Record<string, unknown>)?.role === "t3.composer.pmark",
+    );
+    expect(cpBadge?.kind).toBe("text");
+    expect((cpBadge?.props as Record<string, unknown>)?.text).toBe("CP");
     expect(
-      resolveComposerProviderQualifier(
-        { driver: "claudeAgent", displayName: "Claude", badgeLabel: "Claude" },
-        2,
+      findNode(
+        cpDock,
+        (n) => (n.props as Record<string, unknown>)?.role === "t3.composer.pmark_ic",
       ),
-    ).toBeUndefined();
+    ).toBeNull();
+
+    const singleDock = renderThreadComposerDock(
+      makeBaseDockProps({
+        modelIcon: "provider:google-antigravity",
+        modelLabel: "Neon",
+        providerMark: undefined,
+      }),
+    );
     expect(
-      resolveComposerProviderQualifier(
-        { driver: "claudeAgent", displayName: "Claude Personal", badgeLabel: "Claude Personal" },
-        2,
+      findNode(
+        singleDock,
+        (n) => (n.props as Record<string, unknown>)?.role === "t3.composer.pmark",
       ),
-    ).toBe("Personal");
-    expect(resolveComposerProviderQualifierIcon("Personal")).toBe("user");
-    expect(resolveComposerProviderQualifierIcon("Work")).toBe("users");
-    expect(resolveComposerProviderQualifierIcon("API")).toBe("key");
-    expect(resolveComposerProviderQualifierIcon(undefined)).toBeUndefined();
-    expect(
-      resolveComposerProviderQualifier(
-        { driver: "antigravity", displayName: "Antigravity", badgeLabel: "Antigravity" },
-        1,
-      ),
-    ).toBeUndefined();
+    ).toBeNull();
   });
 
   test("renderProjectPicker filters by query and marks current project", () => {

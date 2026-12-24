@@ -48,6 +48,10 @@ export interface InboxThreadItem {
   readonly providerGlyph?: "sparkle" | "cpu";
   /** Short discriminator shown beside the provider icon (e.g. CL vs CP when multiple Claude instances exist). Empty when unambiguous. */
   readonly providerMark: string;
+  /** Optional validated #RRGGBB provider instance accent color from T3 Code. */
+  readonly providerAccentColor?: string;
+  /** WCAG contrast foreground (#000000 or #ffffff) paired with providerAccentColor. */
+  readonly providerAccentForeground?: "#000000" | "#ffffff";
   readonly model: string;
   readonly branch?: string;
   readonly worktreePath?: string;
@@ -129,17 +133,180 @@ export function computeProjectInitials(name: string): string {
   return projectMonogram(name);
 }
 
+const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+function splitGraphemes(text: string): string[] {
+  const out: string[] = [];
+  for (const { segment } of GRAPHEME_SEGMENTER.segment(text)) {
+    if (!/^[\p{M}\u200d]+$/u.test(segment)) out.push(segment);
+  }
+  return out;
+}
+
+function splitProviderWords(displayName: string): string[] {
+  const cleanWords = (s: string) =>
+    s
+      .split(/\s+/u)
+      .map((w) => w.replace(/^['’]+|['’]+$/gu, ""))
+      .filter(Boolean);
+  let words = cleanWords(displayName.normalize("NFC").replace(/[^\P{P}'’]+/gu, " "));
+  if (words.length === 1) {
+    words = cleanWords(words[0]!.replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2"));
+  }
+  return words;
+}
+
+/** Matches T3 Code 0.1.17 `providerInstanceInitials` (Unicode grapheme + camelCase aware). */
+export function providerInstanceInitials(displayName: string): string {
+  const words = splitProviderWords(displayName);
+  if (words.length === 0) return "";
+  if (words.length === 1) {
+    return splitGraphemes(words[0]!).slice(0, 2).join("").toUpperCase();
+  }
+  return words
+    .slice(0, 2)
+    .map((w) => (splitGraphemes(w)[0] ?? "").toUpperCase())
+    .join("");
+}
+
+/** Matches T3 Code 0.1.17 `normalizeProviderAccentColor`. */
+export function normalizeProviderAccentColor(raw: string | undefined): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  return /^#[0-9a-fA-F]{6}$/u.test(trimmed) ? trimmed : undefined;
+}
+
+/** Matches T3 Code 0.1.17 `providerAccentForegroundColor` (WCAG relative luminance). */
+export function providerAccentForegroundColor(hex: string): "#000000" | "#ffffff" {
+  const chan = (offset: number) => {
+    const v = Number.parseInt(hex.slice(offset, offset + 2), 16) / 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  };
+  const lum = 0.2126 * chan(1) + 0.7152 * chan(3) + 0.0722 * chan(5);
+  return (lum + 0.05) / 0.05 >= 1.05 / (lum + 0.05) ? "#000000" : "#ffffff";
+}
+
+export interface ProviderInstanceBadgeInput {
+  readonly instanceId: string;
+  readonly driver: string;
+  readonly enabled?: boolean;
+  readonly displayName?: string;
+  readonly badgeLabel?: string;
+  readonly accentColor?: string;
+}
+
+function isSameDriverPeer(
+  target: ProviderInstanceBadgeInput,
+  candidate: ProviderInstanceBadgeInput,
+): boolean {
+  if (candidate.driver !== target.driver) return false;
+  if ((target.enabled ?? true) && candidate.enabled === false) return false;
+  return true;
+}
+
+/** Matches T3 Code 0.1.17 `shouldShowInstanceBadge` (+ explicit `badgeLabel` support). */
+export function shouldShowProviderInstanceBadge(
+  target: ProviderInstanceBadgeInput,
+  allProviders: readonly ProviderInstanceBadgeInput[],
+): boolean {
+  if (normalizeProviderAccentColor(target.accentColor)) return true;
+  if (target.badgeLabel?.trim()) return true;
+  let sameCount = 0;
+  for (const candidate of allProviders) {
+    if (isSameDriverPeer(target, candidate) && ++sameCount > 1) return true;
+  }
+  return false;
+}
+
+function disambiguationCandidates(targetName: string, collidingNames: readonly string[]): string[] {
+  const lowerLists = collidingNames.map((name) =>
+    splitProviderWords(name).map((w) => w.toLowerCase()),
+  );
+  const first = lowerLists[0] ?? [];
+  const rest = lowerLists.slice(1);
+  let prefixLen = 0;
+  while (prefixLen < first.length && rest.every((words) => words[prefixLen] === first[prefixLen])) {
+    prefixLen++;
+  }
+  const words = splitProviderWords(targetName);
+  const suffix = words.slice(prefixLen);
+  if (prefixLen === 0 || suffix.length === 0) return [];
+  const firstChar = (w: string) => (splitGraphemes(w)[0] ?? "").toUpperCase();
+  return [
+    providerInstanceInitials(suffix.join(" ")),
+    firstChar(words[0]!) + firstChar(suffix[0]!),
+    firstChar(words[prefixLen - 1]!) + firstChar(suffix[0]!),
+  ];
+}
+
+/** Matches T3 Code 0.1.17 collision-aware profile badge initials (`resolveProviderInstanceBadgeText`). */
+export function resolveProviderInstanceBadgeText(
+  target: ProviderInstanceBadgeInput,
+  allProviders: readonly ProviderInstanceBadgeInput[],
+): string {
+  const explicit = target.badgeLabel?.trim();
+  if (explicit) return explicit.slice(0, 3).toUpperCase();
+
+  const targetDisplay = target.displayName?.trim() || target.driver;
+  const peers = allProviders.filter((candidate) => isSameDriverPeer(target, candidate));
+  if (peers.length === 0) return providerInstanceInitials(targetDisplay);
+
+  const peerNames = peers.map((p) => p.displayName?.trim() || p.driver);
+  const baseMarks = peerNames.map((name) => providerInstanceInitials(name));
+  const used = new Set(baseMarks);
+
+  for (let idx = 0; idx < peers.length; idx++) {
+    const peer = peers[idx]!;
+    const base = baseMarks[idx]!;
+    const collidingNames = peerNames.filter((_, j) => baseMarks[j] === base);
+    const chosen =
+      collidingNames.length > 1
+        ? (disambiguationCandidates(peerNames[idx]!, collidingNames).find(
+            (cand) => cand.length > 0 && !used.has(cand),
+          ) ?? base)
+        : base;
+    used.add(chosen);
+    if (peer.instanceId === target.instanceId) return chosen;
+  }
+  return providerInstanceInitials(targetDisplay);
+}
+
 function computeProviderBadgeMark(displayName: string, badgeLabel?: string): string {
   const explicit = badgeLabel?.trim();
   if (explicit) return explicit.slice(0, 3).toUpperCase();
-  const words = displayName
-    .trim()
-    .split(/[\s\-_]+/)
-    .filter(Boolean);
-  if (words.length >= 2) {
-    return `${words[0]![0] ?? ""}${words[1]![0] ?? ""}`.toUpperCase();
-  }
-  return displayName.trim().slice(0, 2).toUpperCase();
+  return providerInstanceInitials(displayName);
+}
+
+export interface ProviderInstanceVisual {
+  readonly icon: string;
+  readonly mark: string;
+  readonly accentColor?: string;
+  readonly accentForeground?: "#000000" | "#ffffff";
+}
+
+export function resolveProviderInstanceVisual(
+  target: ProviderInstanceBadgeInput,
+  allProviders: readonly ProviderInstanceBadgeInput[],
+  options?: { readonly model?: string },
+): ProviderInstanceVisual {
+  const showBadge = shouldShowProviderInstanceBadge(target, allProviders);
+  const accentColor = normalizeProviderAccentColor(target.accentColor);
+  const resolvedMark = showBadge ? resolveProviderInstanceBadgeText(target, allProviders) : "";
+  const base = resolveProviderVisual(target.driver, {
+    displayName: target.displayName,
+    model: options?.model,
+    multipleOfDriver: false,
+  });
+  return {
+    icon: base.icon,
+    mark: resolvedMark || base.mark,
+    ...(accentColor
+      ? {
+          accentColor,
+          accentForeground: providerAccentForegroundColor(accentColor),
+        }
+      : {}),
+  };
 }
 
 export function resolveProviderVisual(
@@ -362,23 +529,8 @@ export function computeInboxSnapshot(input: {
     (input.shell?.projects ?? []).map((p) => [p.id, p.workspaceRoot]),
   );
 
-  // Count enabled instances per driver so we only show CL/CP marks when disambiguation is needed
-  const driverCounts = new Map<string, number>();
-  for (const p of input.serverConfig?.providers ?? []) {
-    if (!p.enabled) continue;
-    driverCounts.set(p.driver, (driverCounts.get(p.driver) ?? 0) + 1);
-  }
-  const providersById = new Map(
-    (input.serverConfig?.providers ?? []).map((p) => [
-      p.instanceId,
-      {
-        driver: p.driver,
-        badgeLabel: p.badgeLabel ?? undefined,
-        displayName: p.displayName ?? undefined,
-        multipleOfDriver: (driverCounts.get(p.driver) ?? 0) > 1,
-      },
-    ]),
-  );
+  const allProviders = input.serverConfig?.providers ?? [];
+  const providersById = new Map(allProviders.map((p) => [p.instanceId, p]));
 
   // Match T3 Code's filterVisibleThreadListThreads: exclude deleted, archived, side chats,
   // subagents, and provider-native subagents.
@@ -417,12 +569,13 @@ export function computeInboxSnapshot(input: {
     const project = projectsById.get(t.projectId) ?? "No project";
     const providerMeta = providersById.get(t.providerInstanceId);
     const driver = providerMeta?.driver ?? String(t.providerInstanceId);
-    const visual = resolveProviderVisual(driver, {
-      badgeLabel: providerMeta?.badgeLabel,
-      displayName: providerMeta?.displayName,
-      model: t.modelSelection.model,
-      multipleOfDriver: providerMeta?.multipleOfDriver,
-    });
+    const visual: ProviderInstanceVisual = providerMeta
+      ? resolveProviderInstanceVisual(providerMeta, allProviders, {
+          model: t.modelSelection.model,
+        })
+      : resolveProviderVisual(driver, {
+          model: t.modelSelection.model,
+        });
 
     const updatedAtMs = toEpochMs(t.updatedAt) ?? now;
     const snoozedUntilMs = toEpochMs(t.snoozedUntil);
@@ -506,6 +659,8 @@ export function computeInboxSnapshot(input: {
       providerTone: resolveProviderTone(visual.icon).tone,
       providerGlyph: resolveProviderTone(visual.icon).glyph,
       providerMark: visual.mark,
+      ...(visual.accentColor ? { providerAccentColor: visual.accentColor } : {}),
+      ...(visual.accentForeground ? { providerAccentForeground: visual.accentForeground } : {}),
       model: t.modelSelection.model,
       ...(t.branch ? { branch: t.branch } : {}),
       ...(t.worktreePath ? { worktreePath: t.worktreePath } : {}),

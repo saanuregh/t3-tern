@@ -32,6 +32,8 @@ type InboxThread = {
 	providerTone: string?,
 	providerGlyph: string?,
 	providerMark: string,
+	providerAccentColor: string?,
+	providerAccentForeground: string?,
 	model: string,
 	branch: string?,
 	status: string,
@@ -166,47 +168,58 @@ local function avatar_tone_class(seed: string): string
 	return AVATAR_TONES[(h % #AVATAR_TONES) + 1]
 end
 
-local PROVIDER_SVGS: { [string]: string } = {
-	claude = [[<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#D97757"><path d="M12 1.8c.55 0 1 .45 1 1v5.1l3.6-3.6c.39-.39 1.02-.39 1.41 0 .39.39.39 1.02 0 1.41L14.4 9.3l4.9-1.31c.53-.14 1.08.17 1.22.71.14.53-.17 1.08-.71 1.22l-4.9 1.31h5.29c.55 0 1 .45 1 1s-.45 1-1 1h-5.29l4.9 1.31c.53.14.85.69.71 1.22-.14.53-.69.85-1.22.71l-4.9-1.31 3.61 3.59c.39.39.39 1.02 0 1.41-.39.39-1.02.39-1.41 0L13 16.56v4.64c0 .55-.45 1-1 1s-1-.45-1-1v-4.64l-3.6 3.59c-.39.39-1.02.39-1.41 0-.39-.39-.39-1.02 0-1.41l3.61-3.59-4.9 1.31c-.53.14-1.08-.17-1.22-.71-.14-.53.17-1.08.71-1.22l4.9-1.31H3.8c-.55 0-1-.45-1-1s.45-1 1-1h5.29l-4.9-1.31c-.53-.14-.85-.69-.71-1.22.14-.53.69-.85 1.22-.71L9.6 9.3 5.99 5.71c-.39-.39-.39-1.02 0-1.41.39-.39 1.02-.39 1.41 0L11 7.9V2.8c0-.55.45-1 1-1Z"/></svg>]],
-	antigravity = [[<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><defs><linearGradient id="ag-g" x1="2" y1="21" x2="22" y2="12" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#2563EB"/><stop offset="28%" stop-color="#38BDF8"/><stop offset="52%" stop-color="#34D399"/><stop offset="72%" stop-color="#60A5FA"/><stop offset="100%" stop-color="#3B82F6"/></linearGradient></defs><path d="M12 3.2C9.7 3.2 8.2 5.3 6.5 9.8C5.1 13.5 3.8 16.9 2.7 19.2C2.3 20.1 3.2 20.9 4.1 20.4C6.4 19.1 8.5 16.6 10.1 13.7C10.9 12.2 11.4 11.3 12 11.3C12.6 11.3 13.1 12.2 13.9 13.7C15.5 16.6 17.6 19.1 19.9 20.4C20.8 20.9 21.7 20.1 21.3 19.2C20.2 16.9 18.9 13.5 17.5 9.8C15.8 5.3 14.3 3.2 12 3.2Z" fill="url(#ag-g)"/></svg>]],
-	openai = [[<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M22.28 9.82a5.98 5.98 0 0 0-.52-4.91 6.05 6.05 0 0 0-6.51-2.9A6.07 6.07 0 0 0 4.98 4.18a5.98 5.98 0 0 0-4 2.9 6.05 6.05 0 0 0 .74 7.1 5.98 5.98 0 0 0 .51 4.91 6.05 6.05 0 0 0 6.51 2.9A5.98 5.98 0 0 0 13.26 24a6.06 6.06 0 0 0 5.77-4.21 5.99 5.99 0 0 0 4-2.9 6.06 6.06 0 0 0-.75-7.07ZM13.26 22.43a4.48 4.48 0 0 1-2.88-1.04l.14-.08 4.78-2.76a.79.79 0 0 0 .39-.68v-6.74l2.02 1.17a.07.07 0 0 1 .04.05v5.58a4.5 4.5 0 0 1-4.49 4.5ZM3.6 18.3a4.47 4.47 0 0 1-.54-3.01l.14.09 4.78 2.76a.77.77 0 0 0 .78 0l5.84-3.37v2.33a.08.08 0 0 1-.03.06l-4.84 2.79a4.5 4.5 0 0 1-6.13-1.65ZM2.34 7.9a4.49 4.49 0 0 1 2.37-1.97V11.6a.77.77 0 0 0 .39.68l5.81 3.35-2.02 1.17a.08.08 0 0 1-.07 0l-4.83-2.79A4.5 4.5 0 0 1 2.34 7.9Zm16.6 3.86-5.84-3.37 2.02-1.16a.08.08 0 0 1 .07 0l4.83 2.79a4.49 4.49 0 0 1-.68 8.1v-5.68a.79.79 0 0 0-.4-.68Zm2.01-3.02-.14-.09-4.77-2.78a.78.78 0 0 0-.79 0L9.41 9.23V6.9a.07.07 0 0 1 .03-.06l4.83-2.79a4.5 4.5 0 0 1 6.68 4.66ZM8.31 12.86l-2.02-1.16a.08.08 0 0 1-.04-.06V6.07a4.5 4.5 0 0 1 7.38-3.45l-.14.08-4.78 2.76a.79.79 0 0 0-.39.68Zm1.1-2.36 2.6-1.5 2.6 1.5v3l-2.6 1.5-2.6-1.5Z"/></svg>]],
-	google = [[<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><defs><linearGradient id="gm-g" x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#4285F4"/><stop offset="50%" stop-color="#9B72CB"/><stop offset="100%" stop-color="#D96570"/></linearGradient></defs><path d="M12 2c.6 5.4 4.6 9.4 10 10-5.4.6-9.4 4.6-10 10-.6-5.4-4.6-9.4-10-10 5.4-.6 9.4-4.6 10-10Z" fill="url(#gm-g)"/></svg>]],
-	copilot = [[<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3c-3.9 0-6.8 2.2-7.5 5.6L3 10.5v5l2.2 1.8c1.7 1.4 4.1 2.2 6.8 2.2s5.1-.8 6.8-2.2L21 15.5v-5l-1.5-1.9C18.8 5.2 15.9 3 12 3Zm-3.2 8.2c1.1 0 1.9.9 1.9 2.1s-.8 2.1-1.9 2.1-1.9-.9-1.9-2.1.8-2.1 1.9-2.1Zm6.4 0c1.1 0 1.9.9 1.9 2.1s-.8 2.1-1.9 2.1-1.9-.9-1.9-2.1.8-2.1 1.9-2.1Z"/></svg>]],
-	cursor = [[<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5Zm0 2.3L18.7 8 12 11.7 5.3 8 12 4.3ZM5 9.8l6 3.3v6.6l-6-3.3V9.8Zm8 9.9v-6.6l6-3.3v6.6l-6 3.3Z"/></svg>]],
+-- Tern `ui.icon` in `sidebar.panel` requires canonical hyphenated `provider-<id>` names
+-- (colon aliases like `provider:anthropic` fault with `unknown icon`). Keep this allowlist
+-- in sync with `resolveProviderVisual` in `src/t3/inbox.ts` (enforced by `test/tspContracts.test.ts`).
+local NATIVE_PROVIDER_ICONS: { [string]: boolean } = {
+	["provider-anthropic"] = true,
+	["provider-google-antigravity"] = true,
+	["provider-openai"] = true,
+	["provider-google"] = true,
+	["provider-github-copilot"] = true,
+	["provider-cursor"] = true,
+	["provider-opencode"] = true,
+	["provider-kiro"] = true,
 }
 
-local function resolve_provider_svg(t: InboxThread): string?
+local function resolve_provider_icon(t: InboxThread): string
+	local raw = string.lower(t.providerIcon or "")
+	if raw ~= "" then
+		local normalized = string.gsub(raw, "^provider:", "provider-")
+		if NATIVE_PROVIDER_ICONS[normalized] then
+			return normalized
+		end
+	end
 	local drv = string.lower(t.driver or "")
-	local ico = string.lower(t.providerIcon or "")
 	if string.find(drv, "antigravity", 1, true) ~= nil then
-		return PROVIDER_SVGS.antigravity
+		return "provider-google-antigravity"
 	end
-	if string.find(drv, "claude", 1, true) ~= nil or string.find(ico, "anthropic", 1, true) ~= nil then
-		return PROVIDER_SVGS.claude
+	if string.find(drv, "copilot", 1, true) ~= nil then
+		return "provider-github-copilot"
 	end
-	if string.find(drv, "codex", 1, true) ~= nil or string.find(drv, "openai", 1, true) ~= nil or string.find(ico, "openai", 1, true) ~= nil then
-		return PROVIDER_SVGS.openai
+	if string.find(drv, "claude", 1, true) ~= nil or string.find(drv, "anthropic", 1, true) ~= nil then
+		return "provider-anthropic"
 	end
-	if string.find(drv, "copilot", 1, true) ~= nil or string.find(ico, "copilot", 1, true) ~= nil then
-		return PROVIDER_SVGS.copilot
+	if string.find(drv, "codex", 1, true) ~= nil or string.find(drv, "openai", 1, true) ~= nil then
+		return "provider-openai"
 	end
 	if string.find(drv, "cursor", 1, true) ~= nil then
-		return PROVIDER_SVGS.cursor
+		return "provider-cursor"
 	end
-	if string.find(drv, "gemini", 1, true) ~= nil or string.find(drv, "google", 1, true) ~= nil or string.find(ico, "google", 1, true) ~= nil then
-		return PROVIDER_SVGS.google
+	if string.find(drv, "opencode", 1, true) ~= nil then
+		return "provider-opencode"
 	end
-	return nil
+	if string.find(drv, "kiro", 1, true) ~= nil then
+		return "provider-kiro"
+	end
+	if string.find(drv, "gemini", 1, true) ~= nil or string.find(drv, "google", 1, true) ~= nil then
+		return "provider-google"
+	end
+	return if t.providerGlyph == "cpu" then "cpu" else "sparkle"
 end
 
 local function render_provider_icon(parent: any, t: InboxThread)
-	local svg = resolve_provider_svg(t)
-	if svg ~= nil then
-		kit.el(parent, "pvi", "span", { class = "t3p-prov-ico", svg = svg })
-		return
-	end
-	local glyph = if t.providerGlyph == "cpu" then "cpu" else "sparkle"
-	kit.el(parent, "pvi", "span", { class = "t3p-prov-ico", icon = glyph })
+	kit.el(parent, "pvi", "span", { class = "t3p-prov-ico", icon = resolve_provider_icon(t) })
 end
 
 local function current_now_ms(): number
@@ -530,12 +543,20 @@ local function render_card(
 		kit.el(sub, "stx", "span", { text = tostring(t.runningSubagentCount) })
 	end
 	local has_mark = type(t.providerMark) == "string" and t.providerMark ~= ""
-	local prov = kit.el(rmeta, "pv", "span", {
-		class = if has_mark then "t3p-prov t3p-prov-marked" else "t3p-prov",
-	})
+	local prov = kit.el(rmeta, "pv", "span", { class = "t3p-prov" })
 	render_provider_icon(prov, t)
 	if has_mark then
-		kit.el(prov, "pvm", "span", { class = "t3p-pmark", text = t.providerMark })
+		local pmark_cls = "t3p-pmark"
+		if type(t.providerAccentColor) == "string" then
+			local hex = string.match(
+				string.lower(t.providerAccentColor),
+				"^#([0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f])$"
+			)
+			if hex then
+				pmark_cls = "t3p-pmark t3p-pa-" .. hex
+			end
+		end
+		kit.el(prov, "pvm", "span", { class = pmark_cls, text = t.providerMark })
 	end
 end
 

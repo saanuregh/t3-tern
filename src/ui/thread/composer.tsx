@@ -22,7 +22,6 @@ import {
   renderOmpActivityRow,
   renderOmpQueuedRunsRow,
   renderQuietSubagentsPill,
-  resolveComposerProviderQualifierIcon,
   resolveVisiblePromptSuggestion,
   shortRuntimeModeLabel,
   type ResolvedEffortControl,
@@ -312,25 +311,81 @@ export const THREAD_SURFACE_CSS = `
 }
 /* Native-ACP-style model pill on the left of the composer bar */
 [data-role="omp.composer.model"] {
+  --t3-pill-bg: light-dark(
+    color-mix(in srgb, var(--t1) 3.5%, var(--bg-4)),
+    color-mix(in srgb, var(--t1) 5%, var(--bg-4))
+  );
   height: 28px;
   padding: 0 10px;
   border-radius: 999px;
   border: 1px solid var(--l1);
-  background: light-dark(rgb(0 0 0 / 3.5%), rgb(255 255 255 / 5%));
+  background: var(--t3-pill-bg);
   gap: 6px;
   align-items: center;
   flex: none;
   transition: background 110ms ease, border-color 110ms ease;
 }
 [data-role="omp.composer.model"]:hover {
-  background: light-dark(rgb(0 0 0 / 6.5%), rgb(255 255 255 / 9%));
+  --t3-pill-bg: light-dark(
+    color-mix(in srgb, var(--t1) 6.5%, var(--bg-4)),
+    color-mix(in srgb, var(--t1) 9%, var(--bg-4))
+  );
+  background: var(--t3-pill-bg);
   border-color: var(--l2);
 }
 [data-role="omp.composer.model"] > .sf-icon,
-[data-role="omp.composer.model"] > .sf-icon svg {
+[data-role="omp.composer.model"] > .sf-icon svg,
+[data-role="omp.composer.model"] > .sf-icon img {
   width: 13px;
   height: 13px;
+  object-fit: contain;
   flex: none;
+}
+/* Composite provider logo + inline overlapping profile pill (matches T3 Code 0.1.17 ProviderInstanceIcon) */
+[data-role="t3.composer.prov"] {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 16px;
+  gap: 0 !important;
+  flex: none;
+  overflow: visible;
+}
+[data-role="t3.composer.prov"] > .sf-icon,
+[data-role="t3.composer.prov"] > .sf-icon svg,
+[data-role="t3.composer.prov"] > .sf-icon img {
+  width: 15px;
+  height: 15px;
+  object-fit: contain;
+  flex: none;
+}
+[data-role="t3.composer.pmark"] {
+  position: relative;
+  align-self: flex-end;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 12px;
+  padding: 0 2.5px;
+  margin-left: -4px;
+  margin-bottom: -3px;
+  border-radius: 4px;
+  font-size: 9px;
+  line-height: 1;
+  font-weight: 700;
+  letter-spacing: 0.025em;
+  white-space: nowrap;
+  background: light-dark(
+    color-mix(in srgb, var(--t1) 10%, var(--t3-pill-bg)),
+    color-mix(in srgb, var(--t1) 24%, var(--t3-pill-bg))
+  );
+  color: var(--t1);
+  box-shadow: 0 0 0 1.5px var(--t3-pill-bg);
+  pointer-events: none;
 }
 [data-role="t3.composer.model_lbl"] {
   font-size: 13px;
@@ -340,13 +395,6 @@ export const THREAD_SURFACE_CSS = `
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-[data-role="t3.composer.pmark_ic"],
-[data-role="t3.composer.pmark_ic"] svg {
-  width: 11px !important;
-  height: 11px !important;
-  color: var(--t3);
-  flex: none;
 }
 /* Inline metadata status strip inside the composer bar (matches Tern native ACP) */
 [data-role="omp.composer.bar"] > [data-role="omp.composer.mode"]:has(> [data-role="omp.composer.status"]) {
@@ -1696,19 +1744,24 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
                       }
                       onClick={() => props.onOpenModelPicker()}
                     >
-                      <icon key="mic" name={modelIcon ?? "sparkles"} />
+                      <row key="mprov" role="t3.composer.prov" align="center" gap="none">
+                        <icon key="mic" name={modelIcon ?? "sparkles"} />
+                        {providerMark ? (
+                          <text
+                            key="pmark"
+                            role="t3.composer.pmark"
+                            wrap="none"
+                            title={
+                              providerLabel ? `${providerLabel} (${providerMark})` : providerMark
+                            }
+                          >
+                            {providerMark}
+                          </text>
+                        ) : null}
+                      </row>
                       <text key="mlbl" role="t3.composer.model_lbl" wrap="none">
                         {modelLabel}
                       </text>
-                      {providerMark ? (
-                        <icon
-                          key="pmark"
-                          role="t3.composer.pmark_ic"
-                          name={resolveComposerProviderQualifierIcon(providerMark) ?? "user"}
-                          tone="muted"
-                          title={providerLabel ?? providerMark}
-                        />
-                      ) : null}
                       {effortControl
                         ? withTspProps(
                             <effort

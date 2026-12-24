@@ -20,7 +20,7 @@ import type {
   ThreadTokenUsageSnapshot,
 } from "../t3/contracts.ts";
 import { planUsageWindows } from "../t3/helpers.ts";
-import { resolveProviderVisual } from "../t3/inbox.ts";
+import { resolveProviderInstanceVisual } from "../t3/inbox.ts";
 import {
   resolveChoiceGlyphLevel,
   resolveEffortControl,
@@ -203,15 +203,11 @@ export interface BuildConfigOptionsInput {
 export function buildConfigOptions(input: BuildConfigOptionsInput): readonly AcpConfigOption[] {
   const out: AcpConfigOption[] = [];
 
-  // 1. Model (grouped by provider; append short provider mark like CL/CP when multiple accounts share a driver)
+  // 1. Model (grouped by provider; append short provider mark like CL/CP matching T3 Code 0.1.17)
   const models = extractAvailableModels(input.serverConfig);
   if (models.length > 0) {
-    const driverCounts = new Map<string, number>();
-    for (const p of input.serverConfig.providers) {
-      if (!p.enabled) continue;
-      driverCounts.set(p.driver, (driverCounts.get(p.driver) ?? 0) + 1);
-    }
-    const providerById = new Map(input.serverConfig.providers.map((p) => [p.instanceId, p]));
+    const allProviders = input.serverConfig.providers;
+    const providerById = new Map(allProviders.map((p) => [p.instanceId, p]));
     const groupsMap = new Map<string, { name: string; options: AcpConfigOptionChoice[] }>();
     for (const m of models) {
       let grp = groupsMap.get(m.providerInstanceId);
@@ -220,16 +216,9 @@ export function buildConfigOptions(input: BuildConfigOptionsInput): readonly Acp
         groupsMap.set(m.providerInstanceId, grp);
       }
       const prov = providerById.get(m.providerInstanceId);
-      const multipleOfDriver = (driverCounts.get(m.driver) ?? 0) > 1;
-      const mark =
-        multipleOfDriver && prov
-          ? resolveProviderVisual(prov.driver, {
-              badgeLabel: prov.badgeLabel,
-              displayName: prov.displayName,
-              model: m.model,
-              multipleOfDriver: true,
-            }).mark
-          : "";
+      const mark = prov
+        ? resolveProviderInstanceVisual(prov, allProviders, { model: m.model }).mark
+        : "";
       grp.options.push({
         value: encodeModelValue({ instanceId: m.providerInstanceId, model: m.model }),
         name: mark ? `${m.name} · ${mark}` : m.name,

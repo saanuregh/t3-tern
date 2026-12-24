@@ -101,6 +101,8 @@ export interface ModelChoice {
   readonly id: string;
   readonly providerInstanceId: ModelSelection["instanceId"];
   readonly providerLabel: string;
+  readonly providerBadgeLabel?: string;
+  readonly providerAccentColor?: string;
   readonly driver: string;
   readonly model: string;
   readonly name: string;
@@ -483,6 +485,8 @@ export function extractAvailableModels(serverConfig: ServerConfig): ModelChoice[
         id: `${provider.instanceId}::${model.slug}`,
         providerInstanceId: provider.instanceId,
         providerLabel,
+        ...(provider.badgeLabel ? { providerBadgeLabel: provider.badgeLabel } : {}),
+        ...(provider.accentColor ? { providerAccentColor: provider.accentColor } : {}),
         driver: provider.driver,
         model: model.slug,
         name: model.name || model.slug,

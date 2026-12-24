@@ -10,6 +10,11 @@ import type {
 export { renderBranchAndPrSheet, renderRemoteFileSheet } from "./sheets.tsx";
 
 import { isActiveRunStatus, type ModelChoice } from "../../t3/backend.ts";
+import {
+  resolveProviderInstanceVisual,
+  resolveProviderVisual,
+  type ProviderInstanceBadgeInput,
+} from "../../t3/inbox.ts";
 import { applyNativeEdit, createDraft } from "../composer/draft.ts";
 import type { MentionCandidate } from "../composer/mentions.ts";
 import { resolveChoiceGlyphLevel } from "../composer/modelOptions.ts";
@@ -93,35 +98,17 @@ function providerMarkForModel(m: ModelChoice): {
   readonly seed: string;
   readonly icon?: string;
 } {
-  const drv = `${m.driver} ${m.providerLabel} ${m.model}`.toLowerCase();
   const initials =
     m.providerLabel
       .replace(/[^A-Za-z0-9]/g, "")
       .slice(0, 2)
       .toUpperCase() || "AI";
-  if (drv.includes("antigravity")) {
-    return { icon: "provider:google-antigravity", text: initials, seed: m.providerLabel };
-  }
-  if (drv.includes("copilot")) {
-    return { icon: "provider:github-copilot", text: initials, seed: m.providerLabel };
-  }
-  if (drv.includes("claude") || drv.includes("anthropic")) {
-    return { icon: "provider:anthropic", text: initials, seed: m.providerLabel };
-  }
-  if (drv.includes("codex") || drv.includes("openai") || drv.includes("gpt-")) {
-    return { icon: "provider:openai", text: initials, seed: m.providerLabel };
-  }
-  if (drv.includes("gemini") || drv.includes("google")) {
-    return { icon: "provider:google", text: initials, seed: m.providerLabel };
-  }
-  if (drv.includes("cursor")) {
-    return { icon: "provider:cursor", text: initials, seed: m.providerLabel };
-  }
-  if (drv.includes("opencode")) {
-    return { icon: "provider:opencode", text: initials, seed: m.providerLabel };
-  }
-  if (drv.includes("kiro")) {
-    return { icon: "provider:kiro", text: initials, seed: m.providerLabel };
+  const { icon } = resolveProviderVisual(m.driver || m.providerLabel, {
+    displayName: m.providerLabel,
+    model: m.model,
+  });
+  if (icon.startsWith("provider:")) {
+    return { icon, text: initials, seed: m.providerLabel };
   }
   return { text: initials, seed: m.providerLabel };
 }
@@ -131,12 +118,28 @@ function isRedundantModelSlug(name: string, slug: string): boolean {
   return norm(name) === norm(slug);
 }
 
-function toModelPickerItem(m: ModelChoice): PickerItem {
+function toModelPickerItem(
+  m: ModelChoice,
+  allProviders: readonly ProviderInstanceBadgeInput[],
+): PickerItem {
+  const { mark } = resolveProviderInstanceVisual(
+    {
+      instanceId: m.providerInstanceId,
+      driver: m.driver || m.providerLabel,
+      enabled: true,
+      displayName: m.providerLabel,
+      badgeLabel: m.providerBadgeLabel,
+      accentColor: m.providerAccentColor,
+    },
+    allProviders,
+    { model: m.model },
+  );
   return {
     id: m.id,
     label: m.name,
     detail: !isRedundantModelSlug(m.name, m.model) ? m.model : undefined,
     mark: providerMarkForModel(m),
+    badges: mark ? [{ text: mark, tone: "muted", title: m.providerLabel }] : undefined,
     dot: m.ready ? undefined : "muted",
     disabled: !m.ready ? "Provider not ready" : undefined,
   } as PickerItem;
@@ -256,6 +259,31 @@ export function renderUnifiedModelOverlay(input: {
         ]
       : undefined;
 
+  const providersById = new Map<string, ProviderInstanceBadgeInput>();
+  for (const p of input.serverConfig?.providers ?? []) {
+    providersById.set(p.instanceId, {
+      instanceId: p.instanceId,
+      driver: p.driver,
+      enabled: p.enabled,
+      displayName: p.displayName,
+      badgeLabel: p.badgeLabel,
+      accentColor: p.accentColor,
+    });
+  }
+  for (const m of input.models) {
+    if (!providersById.has(m.providerInstanceId)) {
+      providersById.set(m.providerInstanceId, {
+        instanceId: m.providerInstanceId,
+        driver: m.driver,
+        enabled: true,
+        displayName: m.providerLabel,
+        badgeLabel: m.providerBadgeLabel,
+        accentColor: m.providerAccentColor,
+      });
+    }
+  }
+  const allProviderInputs = [...providersById.values()];
+
   const items: PickerItem[] = [];
   const order: (string | PickerGroup)[] = [];
   if (activeScope === "all" && providerGroups.length > 1) {
@@ -264,13 +292,13 @@ export function renderUnifiedModelOverlay(input: {
       if (gModels.length === 0) continue;
       order.push({ group: g.label, label: g.label, count: gModels.length });
       for (const m of gModels) {
-        items.push(toModelPickerItem(m));
+        items.push(toModelPickerItem(m, allProviderInputs));
         order.push(m.id);
       }
     }
   } else {
     for (const m of filtered) {
-      items.push(toModelPickerItem(m));
+      items.push(toModelPickerItem(m, allProviderInputs));
       order.push(m.id);
     }
   }
