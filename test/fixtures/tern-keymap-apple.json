@@ -1,5 +1,5 @@
 {
-  "ternVersion": "tern 1.0.1",
+  "ternVersion": "tern 1.0.3",
   "platform": "darwin",
   "source": "docs-reference-actions",
   "note": "Transcribed from `tern docs reference/actions` (Apple column) until dumped on a real macOS host with `bun scripts/dump-tern-keymap.ts`.",
@@ -8,6 +8,7 @@
       "cmd>cmd": "carly",
       "cmd+t": "new_tab",
       "cmd+n": "new_window",
+      "shift+cmd+n": "new_session",
       "ctrl+cmd+k": "switch_session",
       "ctrl+alt+cmd+k": "find_pane",
       "ctrl+alt+cmd+r": "show_running",

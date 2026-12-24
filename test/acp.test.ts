@@ -18,6 +18,8 @@ import {
   buildTurnQuotaMeta,
   buildUsageUpdate,
   buildUserInputElicitationParams,
+  decodeAcpEffortValue,
+  encodeAcpEffortValue,
   extractPromptInput,
   parseSecretElicitationResponse,
   parseUnifiedDiffToOldNew,
@@ -252,9 +254,87 @@ describe("ACP v1 translation helpers", () => {
     expect(modelOpt && modelOpt.type === "select").toBe(true);
     expect(JSON.stringify(modelOpt)).toContain("Claude Sonnet 4.5 · CP");
     expect(JSON.stringify(modelOpt)).toContain("Claude Sonnet 4.5 · CL");
+
+    // Antigravity models topping out at `xhigh` ("Extra") encode to ACP `max` for Tern's fireball
+    // and decode back losslessly; Claude ladders with an explicit `max` keep `xhigh` distinct.
+    const agyChoices = [
+      { id: "low", label: "Low" },
+      { id: "medium", label: "Medium" },
+      { id: "high", label: "High" },
+      { id: "xhigh", label: "Extra" },
+    ];
+    expect(encodeAcpEffortValue("xhigh", agyChoices)).toBe("max");
+    expect(decodeAcpEffortValue("max", agyChoices)).toBe("xhigh");
+    expect(decodeAcpEffortValue("xhigh", agyChoices)).toBe("xhigh");
+
+    const claudeChoices = [
+      ...agyChoices,
+      { id: "max", label: "Max" },
+      { id: "ultrathink", label: "Ultrathink" },
+    ];
+    expect(encodeAcpEffortValue("xhigh", claudeChoices)).toBe("xhigh");
+    expect(encodeAcpEffortValue("max", claudeChoices)).toBe("max");
+    expect(encodeAcpEffortValue("ultrathink", claudeChoices)).toBe("ultrathink");
+
+    const agyCfg: ServerConfig = {
+      ...mockServerConfig,
+      providers: [
+        {
+          instanceId: "prov_agy",
+          driver: "antigravity",
+          displayName: "Antigravity",
+          status: "ready",
+          enabled: true,
+          models: [
+            {
+              slug: "gemini-4-neon",
+              name: "Gemini Neon",
+              capabilities: {
+                optionDescriptors: [
+                  {
+                    id: "thought_level",
+                    type: "select",
+                    role: "reasoning",
+                    label: "Thinking Level",
+                    currentValue: "xhigh",
+                    options: agyChoices,
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    } as unknown as ServerConfig;
+    const agyOpts = buildConfigOptions({
+      serverConfig: agyCfg,
+      projects: mockShellSnapshot.projects,
+      modelSelection: {
+        instanceId: "prov_agy",
+        model: "gemini-4-neon",
+        options: [{ id: "thought_level", value: "xhigh" }],
+      },
+      interactionMode: "default",
+      runtimeMode: "auto-accept-edits",
+      projectId: "proj_a",
+      workspaceMode: "root",
+      isPreThread: true,
+    });
+    const agyEffort = agyOpts.find((o) => o.id === "effort");
+    expect(agyEffort).toMatchObject({
+      type: "select",
+      category: "thought_level",
+      currentValue: "max",
+      options: [
+        { value: "low", name: "Low" },
+        { value: "medium", name: "Medium" },
+        { value: "high", name: "High" },
+        { value: "max", name: "Extra" },
+      ],
+    });
   });
 
-  test("buildQuotaStatus and buildAuthStatus map provider metadata for Tern 1.0.1", () => {
+  test("buildQuotaStatus and buildAuthStatus map provider metadata for Tern 1.0.3", () => {
     const quota = buildQuotaStatus(mockServerConfig);
     expect(quota.pools).toHaveLength(1);
     expect(quota.pools[0]?.label).toBe("Claude");
@@ -1628,6 +1708,149 @@ describe("T3AcpServer end-to-end JSON-RPC stdio round-trips", () => {
       expect(res.stopReason).toBe("cancelled");
       expect(stoppedIds).toEqual(["thr_orphaned_1"]);
       expect(subscribedCount).toBe(0);
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("session/set_config_option decodes ACP max effort back to Antigravity xhigh", async () => {
+    const agyConfig: ServerConfig = {
+      ...mockServerConfig,
+      providers: [
+        {
+          instanceId: "prov_agy",
+          driver: "antigravity",
+          displayName: "Antigravity",
+          status: "ready",
+          enabled: true,
+          models: [
+            {
+              slug: "gemini-4-neon",
+              name: "Gemini Neon",
+              capabilities: {
+                optionDescriptors: [
+                  {
+                    id: "thought_level",
+                    type: "select",
+                    role: "reasoning",
+                    label: "Thinking Level",
+                    currentValue: "high",
+                    options: [
+                      { id: "low", label: "Low" },
+                      { id: "medium", label: "Medium" },
+                      { id: "high", label: "High" },
+                      { id: "xhigh", label: "Extra" },
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    } as unknown as ServerConfig;
+    const savedSelections: ModelSelection[] = [];
+    const agyShell: OrchestrationV2ShellSnapshot = {
+      ...mockShellSnapshot,
+      projects: [
+        {
+          ...mockShellSnapshot.projects[0]!,
+          defaultModelSelection: { instanceId: "prov_agy", model: "gemini-4-neon" },
+        },
+      ],
+    } as unknown as OrchestrationV2ShellSnapshot;
+    const backend = {
+      descriptor: {
+        environmentId: "env_local",
+        label: "local",
+        serverVersion: "0.1.17",
+        capabilities: {},
+      },
+      serverConfig: agyConfig,
+      endpoint: {
+        httpBaseUrl: "http://127.0.0.1:3774",
+        wsBaseUrl: "ws://127.0.0.1:3774",
+        bearerToken: "tok",
+        source: "flags",
+      },
+      viaMux: true,
+      subscribeShell: ({
+        onSnapshot,
+      }: {
+        onSnapshot: (s: OrchestrationV2ShellSnapshot) => void;
+      }): T3SubscriptionHandle => {
+        queueMicrotask(() => onSnapshot(agyShell));
+        return { close: async () => {} };
+      },
+      waitForShellSnapshot: async () => agyShell,
+      getServerConfig: async () => agyConfig,
+      subscribeThread: (): T3SubscriptionHandle => ({ close: async () => {} }),
+      launchThread: async (opts: { modelSelection: ModelSelection }) => {
+        savedSelections.push(opts.modelSelection);
+        return "thr_agy_1" as ThreadId;
+      },
+      setModelSelection: async (_tid: ThreadId, sel: ModelSelection) => {
+        savedSelections.push(sel);
+        return { sequence: 2 };
+      },
+      close: async () => {},
+    } as unknown as T3Backend;
+
+    const waiters = new Map<string, (msg: Record<string, unknown>) => void>();
+    const server = new T3AcpServer({
+      backend,
+      writer: {
+        write(chunk: string) {
+          for (const line of chunk.split("\n")) {
+            if (!line.trim()) continue;
+            const parsed = JSON.parse(line) as Record<string, unknown>;
+            if ("id" in parsed && !("method" in parsed)) {
+              const w = waiters.get(String(parsed.id));
+              if (w) {
+                waiters.delete(String(parsed.id));
+                w(parsed);
+              }
+            }
+          }
+        },
+      },
+    });
+    let nextId = 1;
+    const rpc = (method: string, params?: unknown) => {
+      const id = nextId++;
+      return new Promise<Record<string, unknown>>((resolve) => {
+        waiters.set(String(id), resolve);
+        server.feed(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+      });
+    };
+
+    try {
+      const created = (await rpc("session/new", { cwd: "/home/dev/t3-tern" })).result as {
+        sessionId: string;
+        configOptions: Array<{ id: string; currentValue?: unknown }>;
+      };
+      expect(created.configOptions.find((o) => o.id === "effort")?.currentValue).toBe("high");
+
+      const updated = (
+        await rpc("session/set_config_option", {
+          sessionId: created.sessionId,
+          configId: "effort",
+          value: "max",
+        })
+      ).result as { configOptions: Array<{ id: string; currentValue?: unknown }> };
+      expect(updated.configOptions.find((o) => o.id === "effort")?.currentValue).toBe("max");
+
+      // Launching a thread passes T3's real `xhigh` value (not synthetic `max`)
+      void rpc("session/prompt", {
+        sessionId: created.sessionId,
+        prompt: [{ type: "text", text: "Think deeply" }],
+      });
+      await Bun.sleep(20);
+      expect(savedSelections[0]).toEqual({
+        instanceId: "prov_agy",
+        model: "gemini-4-neon",
+        options: [{ id: "thought_level", value: "xhigh" }],
+      });
     } finally {
       await server.close();
     }

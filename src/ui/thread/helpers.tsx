@@ -1,6 +1,6 @@
 /** @jsxImportSource @stencil-hq/tern */
 import { basename } from "node:path";
-import { span, type JSX } from "@stencil-hq/tern";
+import { span, type CommentEvent, type JSX, type UncommentEvent } from "@stencil-hq/tern";
 import type {
   ModelSelection,
   OrchestrationProjectShell,
@@ -9,7 +9,7 @@ import type {
   ThreadId,
   WorktreeSetupSnapshot,
 } from "../../t3/contracts.ts";
-import { extractPlanDocItemId, type PlanDocComment } from "../turn/renderTurnItem.tsx";
+import type { PlanDocComment } from "../turn/renderTurnItem.tsx";
 import { openRemoteShellInTern, openShellInTern } from "../tern/ternBlocks.ts";
 import { withTspProps } from "../tern/tspProps.ts";
 
@@ -101,45 +101,45 @@ export function resolveProviderCommandsAndSkills(
   return { slashCommands, skills };
 }
 
-export function applyPlanCommentRawEvent(
-  raw: Record<string, unknown> | undefined,
+export function applyPlanCommentEvent(
+  itemId: string,
+  event: CommentEvent,
   planComments: Map<string, PlanDocComment[]>,
   nextCommentId: () => string,
 ): boolean {
-  const rawEv = typeof raw?.ev === "string" ? raw.ev : "";
-  const rawId = typeof raw?.id === "string" ? raw.id : "";
-  if (!raw || (rawEv !== "comment" && rawEv !== "uncomment") || !rawId) {
-    return false;
-  }
-  const itemId = extractPlanDocItemId(rawId);
-  if (!itemId) return false;
   const existing = [...(planComments.get(itemId) ?? [])];
-  if (rawEv === "comment") {
-    const note = typeof raw.note === "string" ? raw.note : "";
-    if (typeof raw.comment === "string") {
-      const idx = existing.findIndex((c) => c.id === raw.comment);
-      if (idx >= 0) {
-        existing[idx] = { ...existing[idx]!, note };
-        planComments.set(itemId, existing);
-        return true;
-      }
-    } else if (typeof raw.quote === "string" && note.trim().length > 0) {
-      existing.push({
-        id: nextCommentId(),
-        quote: raw.quote,
-        ...(typeof raw.at === "number" ? { at: raw.at } : {}),
-        note,
-      });
-      planComments.set(itemId, existing);
-      return true;
-    }
-  } else if (rawEv === "uncomment" && typeof raw.comment === "string") {
-    const next = existing.filter((c) => c.id !== raw.comment);
-    if (next.length > 0) planComments.set(itemId, next);
-    else planComments.delete(itemId);
+  if (typeof event.comment === "string") {
+    const idx = existing.findIndex((c) => c.id === event.comment);
+    if (idx < 0) return false;
+    existing[idx] = { ...existing[idx]!, note: event.note };
+    planComments.set(itemId, existing);
+    return true;
+  }
+  if (typeof event.quote === "string" && event.note.trim().length > 0) {
+    existing.push({
+      id: nextCommentId(),
+      quote: event.quote,
+      ...(typeof event.at === "number" ? { at: event.at } : {}),
+      note: event.note,
+    });
+    planComments.set(itemId, existing);
     return true;
   }
   return false;
+}
+
+export function applyPlanUncommentEvent(
+  itemId: string,
+  event: UncommentEvent,
+  planComments: Map<string, PlanDocComment[]>,
+): boolean {
+  const existing = planComments.get(itemId);
+  if (!existing) return false;
+  const next = existing.filter((c) => c.id !== event.comment);
+  if (next.length === existing.length) return false;
+  if (next.length > 0) planComments.set(itemId, next);
+  else planComments.delete(itemId);
+  return true;
 }
 
 const WORKTREE_STAGE_LABELS: Readonly<Record<string, string>> = {

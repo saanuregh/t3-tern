@@ -148,6 +148,7 @@ function createModalCtx(modal: ThreadModalKind) {
       currentId: "medium",
       currentLabel: "Medium",
       glyphLevel: "medium",
+      glyphLevels: ["low", "medium", "high"],
     }),
     getCurrentCwd: () => null,
     pickDraftProject: (id) => {
@@ -509,6 +510,8 @@ describe("threadKeys modal and global key dispatcher", () => {
       questionAttachments: new Map(),
       secretDrafts: new Map([["sec_1", { __single__: "secret-value" }]]),
       planComments: new Map(),
+      planEdits: new Map(),
+      editingPlanDocItemId: null,
       turnItemCache: new TurnItemRenderCache(),
     };
 

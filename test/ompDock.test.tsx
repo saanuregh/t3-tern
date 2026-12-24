@@ -584,12 +584,15 @@ describe("Tern native omp dock and prefs components", () => {
       onCancelQueuedRun: (qId) => cancelled.push(qId),
     });
     expect(el).toBeInstanceOf(Node);
-    const json = JSON.stringify((el as unknown as Node).toJSON());
+    const node = el as unknown as Node;
+    const json = JSON.stringify(node.toJSON());
     expect(json).toContain("1 queued");
     expect(json).toContain("Also update the README");
     expect(json).toContain("Steer now");
+    expect(node.toJSON().p?.actions).toEqual({ swipe: { left: "cancel-queued" } });
+    void node.handlers?.onAction?.["cancel-queued"]?.({} as never);
     expect(promoted).toEqual([]);
-    expect(cancelled).toEqual([]);
+    expect(cancelled).toEqual(["run-q1"]);
   });
 
   test("extracts clean subagent titles and renders minimal T3-style agents strip + slide-over sheet", () => {
@@ -654,7 +657,9 @@ describe("Tern native omp dock and prefs components", () => {
     expect(sheetJson).toContain("Subagents");
     expect(sheetJson).toContain("Fix the accepted findings of phase A");
     expect(sheetJson).toContain("Implement task 5 of the plan");
-    expect(sheetJson).toContain('"lightDismiss":true');
+    expect(sheetJson).toContain('"outside":"close"');
+    expect(sheetJson).toContain('"transition":"layout"');
+    expect(sheetJson).toContain('"motionKey":"ag_sa-1"');
   });
 
   test("renders Waiting & Watching PR background-task strips and expandable Details", () => {

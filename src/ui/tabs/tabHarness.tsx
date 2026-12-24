@@ -1,5 +1,6 @@
 /** @jsxImportSource @stencil-hq/tern */
 import { connect, type JSX, type Key, type Session, type Surface } from "@stencil-hq/tern";
+import pkg from "../../../package.json";
 import type { T3Backend } from "../../t3/backend.ts";
 import { writeOsc2 } from "../tern/ternBlocks.ts";
 
@@ -46,7 +47,7 @@ export async function openScreenTab(options: {
 }): Promise<{ readonly session: Session; readonly surface: Surface } | null> {
   const session = await connect({
     app: "t3-tern",
-    version: "0.7.0",
+    version: pkg.version,
     features: options.features,
   });
   if (!session) {
@@ -120,6 +121,7 @@ export async function runTabEventLoop(
   },
 ): Promise<void> {
   for await (const input of session) {
+    if (input.type === "clipboard") continue;
     if (input.type === "event") {
       if (input.event.ev === "error") handlers.onError(`Tern TSP error: ${input.event.msg}`);
       else if (input.event.ev === "focus" && typeof input.event.id === "string") {

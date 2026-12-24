@@ -96,6 +96,8 @@ export interface ThreadPaneState {
   >;
   readonly secretDrafts: Map<string, Record<string, string>>;
   readonly planComments: Map<string, PlanDocComment[]>;
+  readonly planEdits: Map<string, string>;
+  editingPlanDocItemId: string | null;
   readonly turnItemCache: TurnItemRenderCache;
 }
 

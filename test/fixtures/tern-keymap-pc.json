@@ -1,8 +1,8 @@
 {
-  "ternVersion": "tern 1.0.1 (5803524)",
+  "ternVersion": "tern 1.0.3 (8055aad)",
   "platform": "linux",
   "source": "live-dump",
-  "dumpedAt": "2026-12-22",
+  "dumpedAt": "2026-12-23",
   "presets": {
     "tern": {
       "0": ["notebook.twice.restart"],
@@ -295,6 +295,7 @@
       "ctrl+shift+f1": ["show_commands"],
       "ctrl+shift+f2": ["open_config"],
       "ctrl+shift+f5": ["reload_config"],
+      "ctrl+shift+f9": ["new_session"],
       "ctrl+shift+g": [
         "canvas.ungroup",
         "find_older",
@@ -798,6 +799,7 @@
       "ctrl+shift+f1": ["show_commands"],
       "ctrl+shift+f2": ["open_config"],
       "ctrl+shift+f5": ["reload_config"],
+      "ctrl+shift+f9": ["new_session"],
       "ctrl+shift+g": [
         "canvas.ungroup",
         "find_older",
@@ -1277,6 +1279,7 @@
       "ctrl+shift+f1": ["show_commands"],
       "ctrl+shift+f2": ["open_config"],
       "ctrl+shift+f5": ["reload_config"],
+      "ctrl+shift+f9": ["new_session"],
       "ctrl+shift+g": [
         "canvas.ungroup",
         "find_older",
@@ -1744,6 +1747,7 @@
       "ctrl+shift+f2": ["open_config"],
       "ctrl+shift+f3": ["palette"],
       "ctrl+shift+f5": ["reload_config"],
+      "ctrl+shift+f9": ["new_session"],
       "ctrl+shift+g": [
         "canvas.ungroup",
         "find_older",
@@ -2224,6 +2228,7 @@
       "ctrl+shift+f1": ["show_commands"],
       "ctrl+shift+f2": ["open_config"],
       "ctrl+shift+f5": ["reload_config"],
+      "ctrl+shift+f9": ["new_session"],
       "ctrl+shift+g": [
         "canvas.ungroup",
         "find_older",

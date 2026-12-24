@@ -1,6 +1,6 @@
 /**
  * Pure translation helpers between T3 Code Orchestration v2 and ACP v1
- * (including Tern 1.0.1's `configOptions`, `quota/status`, `usage_update`,
+ * (including Tern 1.0.3's `configOptions`, `quota/status`, `usage_update`,
  * `plan_update`, `compaction_update`, `notice`, `elicitation/create`,
  * `ToolCallContent::Diff`, `_auth/status_update`, and `_session/steering`).
  */
@@ -22,6 +22,7 @@ import type {
 import { planUsageWindows } from "../t3/helpers.ts";
 import { resolveProviderVisual } from "../t3/inbox.ts";
 import {
+  resolveChoiceGlyphLevel,
   resolveEffortControl,
   resolveExtraModelOptions,
   resolveFastModeControl,
@@ -151,6 +152,36 @@ export type AcpConfigOption =
 
 export const EXTRA_MODEL_OPT_PREFIX = "opt:";
 
+/**
+ * Maps a T3 Code effort choice ID into an ACP `thought_level` option value so Tern's
+ * native ACP slider & composer pill draw the blazing `max` glyph when a model tops out
+ * at `xhigh` / `Extra` with no higher `max`/`persistent` tier (e.g. Antigravity Gemini).
+ * Leaves choice ladders with an explicit `max` tier (e.g. Claude) untouched.
+ */
+export function encodeAcpEffortValue(
+  choiceId: string,
+  choices: readonly { readonly id: string }[],
+): string {
+  const glyph = resolveChoiceGlyphLevel(choiceId, choices as never);
+  if (glyph === "max" && choiceId !== "max" && !choices.some((c) => c.id === "max")) {
+    return "max";
+  }
+  return choiceId;
+}
+
+/**
+ * Reverses `encodeAcpEffortValue` for incoming ACP `session/set_config_option` calls.
+ * Exact T3 choice IDs always win so direct callers sending `"xhigh"` still work.
+ */
+export function decodeAcpEffortValue(
+  acpValue: string,
+  choices: readonly { readonly id: string }[],
+): string {
+  if (choices.some((c) => c.id === acpValue)) return acpValue;
+  const mapped = choices.find((c) => encodeAcpEffortValue(c.id, choices) === acpValue);
+  return mapped ? mapped.id : acpValue;
+}
+
 export interface BuildConfigOptionsInput {
   readonly serverConfig: ServerConfig;
   readonly projects: readonly OrchestrationProjectShell[];
@@ -163,7 +194,7 @@ export interface BuildConfigOptionsInput {
 }
 
 /**
- * Builds ACP v1 `configOptions` tailored to Tern 1.0.1's native composer controls:
+ * Builds ACP v1 `configOptions` tailored to Tern 1.0.3's native composer controls:
  * - `model` (`category: "model"`) → Model switcher
  * - `effort` (`category: "thought_level"`) → Thinking effort slider
  * - `mode` (`category: "mode"`) → Mode chip (Default / Plan)
@@ -233,9 +264,9 @@ export function buildConfigOptions(input: BuildConfigOptionsInput): readonly Acp
       name: effortCtrl.descriptor.label || "Effort",
       category: "thought_level",
       type: "select",
-      currentValue: effortCtrl.currentId,
+      currentValue: encodeAcpEffortValue(effortCtrl.currentId, effortCtrl.choices),
       options: effortCtrl.choices.map((c) => ({
-        value: c.id,
+        value: encodeAcpEffortValue(c.id, effortCtrl.choices),
         name: c.label,
       })),
     });
@@ -405,7 +436,7 @@ function durationWindowToIso(durationMinutes?: number | null): string | undefine
 }
 
 /**
- * Maps T3 Code's `serverConfig.providers[].usageLimits` into Tern 1.0.1's `quota/status` schema.
+ * Maps T3 Code's `serverConfig.providers[].usageLimits` into Tern 1.0.3's `quota/status` schema.
  */
 export function buildQuotaStatus(serverConfig: ServerConfig): AcpQuotaStatus {
   const pools: AcpQuotaPool[] = [];
@@ -451,7 +482,7 @@ export interface AcpAuthStatus {
 }
 
 /**
- * Builds Tern 1.0.1's `_auth/status_update` payload for the active T3 provider instance.
+ * Builds Tern 1.0.3's `_auth/status_update` payload for the active T3 provider instance.
  */
 export function buildAuthStatus(
   serverConfig: ServerConfig,
@@ -511,7 +542,7 @@ export function findLatestContextUsage(
 }
 
 /**
- * Builds Tern 1.0.1's `usage_update` session update for the composer's context-window gauge.
+ * Builds Tern 1.0.3's `usage_update` session update for the composer's context-window gauge.
  */
 export function buildUsageUpdate(
   proj: OrchestrationV2ThreadProjection,
@@ -535,7 +566,7 @@ export function buildUsageUpdate(
 }
 
 /**
- * Builds Tern 1.0.1's `PromptResponse._meta.quota` token breakdown so turn footers
+ * Builds Tern 1.0.3's `PromptResponse._meta.quota` token breakdown so turn footers
  * and OSC 7501 `tokens=` show accurate per-turn usage.
  */
 export function buildTurnQuotaMeta(
@@ -610,7 +641,7 @@ export interface TurnItemTrackingState {
 }
 
 /**
- * Reconstructs `{ oldText, newText }` from a unified diff string so Tern 1.0.1's
+ * Reconstructs `{ oldText, newText }` from a unified diff string so Tern 1.0.3's
  * `ToolCallContent::Diff` renderer draws native syntax-highlighted inline/split diffs
  * and populates the hoverable `+ / −` edited-files review drawer.
  */
@@ -1182,7 +1213,7 @@ export function buildPermissionRequestParams(
 
 /**
  * Builds a form-mode `elicitation/create` payload for a T3 Code `user_input_request`,
- * using Tern 1.0.1's `oneOf` choices, multi-select `array`/`anyOf`, and `<key>__other`
+ * using Tern 1.0.3's `oneOf` choices, multi-select `array`/`anyOf`, and `<key>__other`
  * free-text companion fields so Tern's native Question Sheet answers cleanly with Enter.
  */
 export function buildUserInputElicitationParams(

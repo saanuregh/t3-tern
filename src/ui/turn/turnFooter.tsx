@@ -17,6 +17,7 @@ export interface TurnFooterInput {
   readonly attempts: readonly OrchestrationV2RunAttempt[];
   readonly providerTurns: readonly OrchestrationV2ProviderTurn[];
   readonly replyText?: string;
+  readonly hour12?: boolean;
   readonly onCopyReply?: (text: string) => void;
 }
 
@@ -37,11 +38,12 @@ function formatCompactTokens(n: number): string {
   return String(Math.round(n));
 }
 
-function formatClockTime(epochMs: number): string {
+function formatClockTime(epochMs: number, hour12?: boolean): string {
   try {
     return new Date(epochMs).toLocaleTimeString([], {
       hour: "numeric",
       minute: "2-digit",
+      ...(hour12 !== undefined ? { hour12 } : {}),
     });
   } catch {
     return "";
@@ -92,7 +94,7 @@ export function computeTurnUsageFooterMetrics(
   const hasCopy = Boolean(onCopyReply && replyText && replyText.trim().length > 0);
   if (tookMs === null && !hasUsage && !hasCopy) return null;
 
-  const signature = `F:${run.id}:${tookMs ?? ""}:${endMs ?? ""}:${totalTokens}:${inputTokens}:${cachedTokens}:${outputTokens}:${reasoningTokens}:${hasCopy ? (replyText ?? "") : ""}`;
+  const signature = `F:${run.id}:${tookMs ?? ""}:${endMs ?? ""}:${input.hour12 === undefined ? "" : input.hour12 ? "12" : "24"}:${totalTokens}:${inputTokens}:${cachedTokens}:${outputTokens}:${reasoningTokens}:${hasCopy ? (replyText ?? "") : ""}`;
   return {
     tookMs,
     endMs,
@@ -131,22 +133,44 @@ export function renderTurnUsageFooter(input: TurnFooterInput): JSX.Element | nul
     summaryParts.push(`${formatCompactTokens(totalTokens)} tok`);
   }
   if (endMs !== null) {
-    const clock = formatClockTime(endMs);
+    const clock = formatClockTime(endMs, input.hour12);
     if (clock) summaryParts.push(clock);
   }
 
   const tooltipLines: string[] = [];
+  const kvItems: { readonly k: string; readonly v: string }[] = [];
   if (hasUsage) {
     tooltipLines.push(`Total: ${totalTokens.toLocaleString()} tokens`);
-    if (inputTokens > 0) tooltipLines.push(`Input: ${inputTokens.toLocaleString()}`);
-    if (cachedTokens > 0) tooltipLines.push(`Cached: ${cachedTokens.toLocaleString()}`);
-    if (outputTokens > 0) tooltipLines.push(`Output: ${outputTokens.toLocaleString()}`);
-    if (reasoningTokens > 0) tooltipLines.push(`Reasoning: ${reasoningTokens.toLocaleString()}`);
+    kvItems.push({ k: "Total", v: `${totalTokens.toLocaleString()} tok` });
+    if (inputTokens > 0) {
+      tooltipLines.push(`Input: ${inputTokens.toLocaleString()}`);
+      kvItems.push({ k: "Input", v: inputTokens.toLocaleString() });
+    }
+    if (cachedTokens > 0) {
+      tooltipLines.push(`Cached: ${cachedTokens.toLocaleString()}`);
+      kvItems.push({ k: "Cached", v: cachedTokens.toLocaleString() });
+    }
+    if (outputTokens > 0) {
+      tooltipLines.push(`Output: ${outputTokens.toLocaleString()}`);
+      kvItems.push({ k: "Output", v: outputTokens.toLocaleString() });
+    }
+    if (reasoningTokens > 0) {
+      tooltipLines.push(`Reasoning: ${reasoningTokens.toLocaleString()}`);
+      kvItems.push({ k: "Reasoning", v: reasoningTokens.toLocaleString() });
+    }
   }
   const tooltip = tooltipLines.length > 0 ? tooltipLines.join(" · ") : undefined;
+  const usageHovercard = kvItems.length > 0 ? <kv items={kvItems} /> : undefined;
 
   return (
-    <row key={`usage_${run.id}`} role="omp.turn.usage" gap="xs" align="center" title={tooltip}>
+    <row
+      key={`usage_${run.id}`}
+      role="omp.turn.usage"
+      gap="xs"
+      align="center"
+      title={tooltip}
+      hovercard={usageHovercard as unknown as import("@stencil-hq/tern").Node}
+    >
       {hasCopy ? (
         <icon
           key="copy"

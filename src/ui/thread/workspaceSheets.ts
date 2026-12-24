@@ -70,6 +70,10 @@ export interface WorkspaceSheetsController {
   attachPickerSelectedPath: string | undefined;
   readonly getAttachPickerEntries: () => readonly ProjectEntry[];
   readonly isAttachPickerLoading: () => boolean;
+  readonly getAttachPickerWindowRange: () =>
+    { readonly at: number; readonly count: number } | undefined;
+  setAttachPickerWindowRange(from: number, to: number): void;
+  ensureAttachSelectionInWindow(selectedPath: string): void;
   refreshAttachFilePicker(): void;
   openFallbackAttachPicker(): void;
   attachPickedPath(relPath: string): Promise<void>;
@@ -104,6 +108,7 @@ export function createWorkspaceSheetsController(
   let attachPickerEntries: readonly ProjectEntry[] = [];
   let attachPickerLoading = false;
   let attachPickerReqSeq = 0;
+  let attachPickerWindowRange: { readonly at: number; readonly count: number } | undefined;
 
   const ctrl: WorkspaceSheetsController = {
     diffState,
@@ -383,20 +388,46 @@ export function createWorkspaceSheetsController(
     attachPickerSelectedPath: undefined,
     getAttachPickerEntries: () => attachPickerEntries,
     isAttachPickerLoading: () => attachPickerLoading,
+    getAttachPickerWindowRange: () => attachPickerWindowRange,
+
+    setAttachPickerWindowRange(from: number, to: number) {
+      if (!Number.isFinite(from) || !Number.isFinite(to)) return;
+      const at = Math.max(0, Math.floor(from));
+      const count = Math.max(20, Math.ceil(to) - at);
+      if (attachPickerWindowRange?.at === at && attachPickerWindowRange?.count === count) {
+        return;
+      }
+      attachPickerWindowRange = { at, count };
+      deps.render();
+    },
+
+    ensureAttachSelectionInWindow(selectedPath: string) {
+      const files = attachPickerEntries.filter((e) => e.kind === "file");
+      const idx = files.findIndex((f) => f.path === selectedPath);
+      if (idx < 0) return;
+      const cur = attachPickerWindowRange ?? { at: 0, count: 60 };
+      if (idx < cur.at) {
+        attachPickerWindowRange = { at: idx, count: cur.count };
+      } else if (idx >= cur.at + cur.count) {
+        attachPickerWindowRange = { at: Math.max(0, idx - cur.count + 1), count: cur.count };
+      }
+    },
 
     refreshAttachFilePicker() {
       const cwd = deps.getCurrentCwd();
       if (!cwd) {
         attachPickerEntries = [];
         attachPickerLoading = false;
+        attachPickerWindowRange = undefined;
         deps.render();
         return;
       }
       const seq = ++attachPickerReqSeq;
       attachPickerLoading = true;
+      attachPickerWindowRange = undefined;
       deps.render();
       void deps.client
-        .searchWorkspaceEntries(cwd, ctrl.attachPickerQuery, 60)
+        .searchWorkspaceEntries(cwd, ctrl.attachPickerQuery, 400)
         .then((entries) => {
           if (seq !== attachPickerReqSeq) return;
           attachPickerEntries = entries;
@@ -417,6 +448,7 @@ export function createWorkspaceSheetsController(
     openFallbackAttachPicker() {
       ctrl.attachPickerQuery = "";
       ctrl.attachPickerSelectedPath = undefined;
+      attachPickerWindowRange = undefined;
       deps.setModal("attach-file");
       ctrl.refreshAttachFilePicker();
     },

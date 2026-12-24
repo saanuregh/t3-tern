@@ -6,7 +6,6 @@ import type {
   OrchestrationV2ThreadShell,
 } from "../../t3/contracts.ts";
 import { applyNativeEdit, createDraft } from "../composer/draft.ts";
-import { withTspProps } from "../tern/tspProps.ts";
 import { extractListItemKey, listItemNodeId } from "./modals.tsx";
 
 export function renderRenameThreadModal(input: {
@@ -21,14 +20,14 @@ export function renderRenameThreadModal(input: {
   const trimmed = input.draftTitle.trim();
   const canSave = trimmed.length > 0 && !input.saving;
 
-  return withTspProps(
+  return (
     <overlay
       key="rename_modal"
-      side="center"
-      variant="sheet"
-      size={0.42}
+      anchor="center"
+      size="md"
       modal
       head="Rename thread"
+      actions={{ outside: "close" }}
       end={
         <button
           key="rn_close"
@@ -84,8 +83,7 @@ export function renderRenameThreadModal(input: {
           </button>
         </row>
       </col>
-    </overlay>,
-    { lightDismiss: true },
+    </overlay>
   );
 }
 
@@ -100,15 +98,15 @@ export function renderSavePlanModal(input: {
 }): JSX.Element {
   const canSave = input.pathText.trim().length > 0 && !input.saving;
 
-  return withTspProps(
+  return (
     <overlay
       key="save_plan_modal"
-      side="center"
-      variant="sheet"
-      size={0.44}
+      anchor="center"
+      size="md"
       modal
       head="Save plan to workspace"
       meta={input.cwd.split("/").pop() || input.cwd}
+      actions={{ outside: "close" }}
       end={
         <button
           key="sp_close"
@@ -170,8 +168,7 @@ export function renderSavePlanModal(input: {
           </button>
         </row>
       </col>
-    </overlay>,
-    { lightDismiss: true },
+    </overlay>
   );
 }
 
@@ -184,14 +181,14 @@ export function renderConfirmActionModal(input: {
   readonly onConfirm: () => void;
   readonly onCancel: () => void;
 }): JSX.Element {
-  return withTspProps(
+  return (
     <overlay
       key="confirm_modal"
-      side="center"
-      variant="sheet"
-      size={0.4}
+      anchor="center"
+      size="md"
       modal
       head={input.title}
+      actions={{ outside: "close" }}
       end={
         <button
           key="cf_close"
@@ -225,8 +222,7 @@ export function renderConfirmActionModal(input: {
           </button>
         </row>
       </col>
-    </overlay>,
-    { lightDismiss: true },
+    </overlay>
   );
 }
 
@@ -251,7 +247,7 @@ export function renderThreadSearchSheet(input: {
       ? Math.max(0, Math.min(total - 1, input.result?.activeIndex ?? input.selectedIndex))
       : 0;
 
-  return withTspProps(
+  return (
     <overlay
       key="thread_search_sheet"
       side="right"
@@ -260,6 +256,7 @@ export function renderThreadSearchSheet(input: {
       modal
       head="Find in thread"
       meta={input.query.trim().length > 0 && total > 0 ? `${activeIdx + 1} of ${total}` : undefined}
+      actions={{ outside: "close" }}
       end={
         <button
           key="ts_close"
@@ -281,46 +278,35 @@ export function renderThreadSearchSheet(input: {
       onAction={{ close: () => input.onClose() }}
     >
       <col key="ts_root" gap="sm" grow={1}>
-        <row key="ts_bar" gap="xs" align="center">
-          <input
-            key="ts_q"
-            icon="search"
-            clear
-            grow={1}
-            placeholder="Search full thread history…"
-            text={input.query}
-            cursor={input.query.length}
-            onEdit={(ev: EditEvent) => {
-              const d = createDraft(input.query);
-              applyNativeEdit(d, ev);
-              input.onChangeQuery(d.text);
-            }}
-            onSend={() => {
-              if (total > 0) input.onStep(1);
-            }}
-            onAction={{ clear: () => input.onChangeQuery("") }}
-          />
-          {total > 1 ? (
-            <>
-              <button
-                key="ts_prev"
-                size="sm"
-                variant="quiet"
-                icon="arrow-up"
-                title="Previous match"
-                onClick={() => input.onStep(-1)}
-              />
-              <button
-                key="ts_next"
-                size="sm"
-                variant="quiet"
-                icon="arrow-down"
-                title="Next match"
-                onClick={() => input.onStep(1)}
-              />
-            </>
-          ) : null}
-        </row>
+        <input
+          key="ts_q"
+          icon="search"
+          clear
+          placeholder="Search full thread history…"
+          text={input.query}
+          cursor={input.query.length}
+          buttons={
+            total > 1
+              ? [
+                  { act: "prev", icon: "arrow-up", title: "Previous match" },
+                  { act: "next", icon: "arrow-down", title: "Next match" },
+                ]
+              : undefined
+          }
+          onEdit={(ev: EditEvent) => {
+            const d = createDraft(input.query);
+            applyNativeEdit(d, ev);
+            input.onChangeQuery(d.text);
+          }}
+          onSend={() => {
+            if (total > 0) input.onStep(1);
+          }}
+          onAction={{
+            clear: () => input.onChangeQuery(""),
+            prev: () => input.onStep(-1),
+            next: () => input.onStep(1),
+          }}
+        />
 
         {input.error ? (
           <text key="ts_err" tone="error">
@@ -373,8 +359,7 @@ export function renderThreadSearchSheet(input: {
           </scroll>
         )}
       </col>
-    </overlay>,
-    { lightDismiss: true },
+    </overlay>
   );
 }
 
@@ -402,7 +387,7 @@ export function renderArchivedThreadsModal(input: {
   });
   const selected = filtered.find((t) => t.id === input.selectedId) ?? filtered[0] ?? null;
 
-  return withTspProps(
+  return (
     <overlay
       key="archived_threads_sheet"
       side="right"
@@ -411,6 +396,7 @@ export function renderArchivedThreadsModal(input: {
       modal
       head="Archived threads"
       meta={input.loading ? "Loading…" : `${filtered.length} archived`}
+      actions={{ outside: "close" }}
       end={
         <button
           key="ar_close"
@@ -515,7 +501,6 @@ export function renderArchivedThreadsModal(input: {
           </scroll>
         )}
       </col>
-    </overlay>,
-    { lightDismiss: true },
+    </overlay>
   );
 }

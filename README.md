@@ -68,7 +68,7 @@ You can also open any thread via right-click in the sidebar → **Open in Tern A
 
 ## Key Shortcuts
 
-Run `t3-tern keys` for the complete live keymap (verified conflict-free against Tern 1.0.1).
+Run `t3-tern keys` for the complete live keymap (verified conflict-free against Tern 1.0.3).
 
 - **Global**: `Alt Alt` T3 Hub · `Alt+J` next needing you · `Alt+[` / `Alt+]` prev/next sidebar thread · `Alt+-` / `Alt+=` history · `Alt+Space` Which-Key leader (`1`–`9` jump, `A` approve/answer, `D` settle & next, `N` new draft, `W` workflows, `L` limits, `Shift+S` schedules, `B` sidebar, `C` send pane context).
   - *GNOME / KDE / Windows*: press `Alt Alt` → **Change T3 Leader Key…** (or `Alt+Space ,`) to switch the leader to `Alt+;` or `Alt+X`.

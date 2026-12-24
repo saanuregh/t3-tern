@@ -1,9 +1,10 @@
 import { Node, type JsonObject, type JSX } from "@stencil-hq/tern";
 
 /**
- * Clones a Tern JSX `Node` with extra wire props supported by Tern 1.0.1+
- * (such as `chatPart`, `live`, `composerPart`, `hostChips`, `markdown`, `folded`, `lightDismiss`)
- * that are not yet declared on `@stencil-hq/tern@0.2.0`'s TypeScript prop interfaces.
+ * Clones a Tern JSX `Node` with extra wire props supported by Tern 1.0.3
+ * (such as `chatPart`, `live`, `composerPart`, `hostChips`, `markdown`, `folded`,
+ * `anchor`, `density`, `level`, `links`, and `omp.tray` props) that are not yet
+ * declared on `@stencil-hq/tern@1.0.3`'s TypeScript prop interfaces.
  *
  * Uses explicit key copy into a fresh dictionary rather than object spread over unknown
  * shapes so Bun's AOT compiler keeps downstream property lookups monomorphic.

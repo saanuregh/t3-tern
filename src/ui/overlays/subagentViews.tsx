@@ -262,13 +262,16 @@ export function renderMinimalSubagentStrip(input: {
 
 export function renderQuietSubagentsPill(input: {
   readonly projection: OrchestrationV2ThreadProjection | null;
+  /** When true (e.g. Tern's `tray` feature is off), show the pill even while subagents are active. */
+  readonly includeActive?: boolean;
   readonly onOpenSheet: () => void;
 }): JSX.Element | null {
   const subs = input.projection?.subagents ?? [];
   if (subs.length === 0) return null;
-  if (
-    subs.some((s) => s.status === "running" || s.status === "pending" || s.status === "waiting")
-  ) {
+  const activeCount = subs.filter(
+    (s) => s.status === "running" || s.status === "pending" || s.status === "waiting",
+  ).length;
+  if (!input.includeActive && activeCount > 0) {
     return null;
   }
   const total = subs.length;
@@ -283,7 +286,11 @@ export function renderQuietSubagentsPill(input: {
       onClick={() => input.onOpenSheet()}
     >
       <icon key="ico" name="agents" />
-      <text key="cnt">{`${total} agent${total === 1 ? "" : "s"}`}</text>
+      <text key="cnt">
+        {activeCount > 0
+          ? `${activeCount}/${total} agent${total === 1 ? "" : "s"}`
+          : `${total} agent${total === 1 ? "" : "s"}`}
+      </text>
       {failedCount > 0 ? (
         <text key="fail" tone="error">
           {`· ${failedCount} failed`}
@@ -328,7 +335,7 @@ export function renderSubagentsSheet(input: {
 
   const showFilters = allRows.length > 3 && (activeCount > 0 || failedCount > 0);
 
-  return withTspProps(
+  return (
     <overlay
       key="subagents_sheet"
       role="t3.agents.sheet"
@@ -338,6 +345,7 @@ export function renderSubagentsSheet(input: {
       modal
       head="Subagents"
       meta={`${allRows.length} total`}
+      actions={{ outside: "close" }}
       end={
         <row key="ag_end" gap="xs" align="center">
           {input.onOpenTimeline && allRows.length > 0 ? (
@@ -406,7 +414,13 @@ export function renderSubagentsSheet(input: {
           />
         ) : (
           <scroll key="ag_scroll" grow={1}>
-            <col key="ag_list" role="t3.agents.list" gap="none">
+            <col
+              key="ag_list"
+              role="t3.agents.list"
+              gap="none"
+              transition="layout"
+              transitionMs={180}
+            >
               {filteredRows.map((row) => {
                 const isExpanded = input.expandedId === row.id;
                 const statusLabel = row.isActive
@@ -419,6 +433,7 @@ export function renderSubagentsSheet(input: {
                 return (
                   <col
                     key={`ag_${row.id}`}
+                    motionKey={`ag_${row.id}`}
                     role={isExpanded ? "t3.agents.row-open" : "t3.agents.row"}
                     gap="xs"
                   >
@@ -519,8 +534,7 @@ export function renderSubagentsSheet(input: {
           </scroll>
         )}
       </col>
-    </overlay>,
-    { lightDismiss: true },
+    </overlay>
   );
 }
 
@@ -611,7 +625,14 @@ export function renderOmpWorkTapeOverlay(input: {
   );
 
   return (
-    <overlay key="tape_overlay" role="omp.overlay.tape" modal size="full">
+    <overlay
+      key="tape_overlay"
+      role="omp.overlay.tape"
+      modal
+      size="full"
+      actions={{ outside: "close" }}
+      onAction={{ close: () => input.onClose() }}
+    >
       {tapeNode as unknown as JSX.Element}
     </overlay>
   );

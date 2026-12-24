@@ -31,10 +31,15 @@ function formatCompactTokens(tokens: number): string {
   return String(tokens);
 }
 
-export function deriveContextUsageSnapshot(
-  projection: OrchestrationV2ThreadProjection | null,
-): ThreadTokenUsageSnapshot | null {
-  if (!projection) return null;
+export function deriveContextMeterAndUsage(projection: OrchestrationV2ThreadProjection | null): {
+  readonly meter: {
+    readonly value: number;
+    readonly label: string;
+    readonly total?: string;
+  } | null;
+  readonly usage: ThreadTokenUsageSnapshot | null;
+} {
+  if (!projection) return { meter: null, usage: null };
   try {
     const rawProviderThread =
       projection.providerThreads.find((pt) => pt.id === projection.thread.activeProviderThreadId) ??
@@ -50,37 +55,13 @@ export function deriveContextUsageSnapshot(
 
     const turns = keptProviderTurns(projection);
     const liveUsage = latestProviderTurnTokenUsage(turns, projection, activeProviderThread);
-    if (liveUsage && typeof liveUsage.usedTokens === "number") {
-      return liveUsage;
-    }
-    const rawPtUsage = activeProviderThread?.contextUsage;
-    if (rawPtUsage && typeof rawPtUsage.usedTokens === "number") {
-      return rawPtUsage;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-export function deriveContextMeterProps(projection: OrchestrationV2ThreadProjection | null): {
-  readonly value: number;
-  readonly label: string;
-  readonly total?: string;
-} | null {
-  if (!projection) return null;
-  try {
-    const rawProviderThread =
-      projection.providerThreads.find((pt) => pt.id === projection.thread.activeProviderThreadId) ??
-      projection.providerThreads.at(-1) ??
-      null;
-
-    const activeProviderThread = rawProviderThread
-      ? {
-          ...rawProviderThread,
-          updatedAt: formatIsoTimestamp(rawProviderThread.updatedAt),
-        }
-      : null;
+    const usage: ThreadTokenUsageSnapshot | null =
+      liveUsage && typeof liveUsage.usedTokens === "number"
+        ? liveUsage
+        : activeProviderThread?.contextUsage &&
+            typeof activeProviderThread.contextUsage.usedTokens === "number"
+          ? activeProviderThread.contextUsage
+          : null;
 
     const normalizedItems = projection.visibleTurnItems.map((entry) => {
       if (entry.item.type !== "compaction") return entry;
@@ -97,29 +78,44 @@ export function deriveContextMeterProps(projection: OrchestrationV2ThreadProject
       };
     });
 
-    const turns = keptProviderTurns(projection);
-    const liveUsage = latestProviderTurnTokenUsage(turns, projection, activeProviderThread);
     const snapshot = deriveLatestContextWindowSnapshot(
       normalizedItems,
       liveUsage,
       activeProviderThread,
     );
-    if (!snapshot || snapshot.usedPercentage === null) return null;
+    if (!snapshot || snapshot.usedPercentage === null) return { meter: null, usage };
 
     const ratio = Math.max(0, Math.min(1, snapshot.usedPercentage / 100));
     const pct = Math.round(snapshot.usedPercentage);
     return {
-      value: ratio,
-      label: `${pct}%`,
-      ...(snapshot.maxTokens ? { total: formatCompactTokens(snapshot.maxTokens) } : {}),
+      meter: {
+        value: ratio,
+        label: `${pct}%`,
+        ...(snapshot.maxTokens ? { total: formatCompactTokens(snapshot.maxTokens) } : {}),
+      },
+      usage,
     };
   } catch {
-    return null;
+    return { meter: null, usage: null };
   }
 }
 
+export function deriveContextUsageSnapshot(
+  projection: OrchestrationV2ThreadProjection | null,
+): ThreadTokenUsageSnapshot | null {
+  return deriveContextMeterAndUsage(projection).usage;
+}
+
+export function deriveContextMeterProps(projection: OrchestrationV2ThreadProjection | null): {
+  readonly value: number;
+  readonly label: string;
+  readonly total?: string;
+} | null {
+  return deriveContextMeterAndUsage(projection).meter;
+}
+
 export type EffortGlyphLevel =
-  "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "auto";
+  "auto" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "persistent";
 
 export interface ResolvedEffortControl {
   readonly descriptor: SelectProviderOptionDescriptor;
@@ -127,6 +123,8 @@ export interface ResolvedEffortControl {
   readonly currentId: string;
   readonly currentLabel: string;
   readonly glyphLevel: EffortGlyphLevel;
+  /** Distinct Tern effort glyph levels selectable for this model (used by phone composer chip). */
+  readonly glyphLevels: readonly EffortGlyphLevel[];
 }
 
 export function mapEffortToGlyphLevel(raw: string | null | undefined): EffortGlyphLevel {
@@ -142,9 +140,29 @@ export function mapEffortToGlyphLevel(raw: string | null | undefined): EffortGly
     return "medium";
   }
   if (v === "high" || v === "deep") return "high";
-  if (v === "xhigh" || v === "extrahigh" || v === "veryhigh" || v === "ultrathink") return "xhigh";
-  if (v === "max" || v === "maximum" || v === "full") return "max";
+  if (v === "xhigh" || v === "extrahigh" || v === "veryhigh" || v === "extra") return "xhigh";
+  if (v === "max" || v === "maximum" || v === "full" || v === "ultrathink") return "max";
+  if (v === "persistent" || v === "unlimited" || v === "infinite") return "persistent";
   return "auto";
+}
+
+/**
+ * Maps a model's effort choice ID to a Tern `<effort>` glyph level while accounting for
+ * the model's full choice ladder: when a model tops out at `xhigh` / `Extra` with no
+ * separate `max` or `persistent` tier above it (e.g. Antigravity Gemini Neon/Helium/Hydrogen),
+ * that top step renders as Tern's blazing `max` glyph instead of a 5/6 `xhigh` ring.
+ */
+export function resolveChoiceGlyphLevel(
+  choiceId: string | null | undefined,
+  choices: readonly ProviderOptionChoice[],
+): EffortGlyphLevel {
+  const base = mapEffortToGlyphLevel(choiceId);
+  if (base !== "xhigh") return base;
+  const hasHigherTier = choices.some((c) => {
+    const lvl = mapEffortToGlyphLevel(c.id);
+    return lvl === "max" || lvl === "persistent";
+  });
+  return hasHigherTier ? "xhigh" : "max";
 }
 
 function normalizeModelOptions(options: unknown): ProviderOptionSelection[] {
@@ -218,12 +236,19 @@ export function resolveEffortControl(
   const matched =
     choices.find((c) => c.id === rawCurrent) ?? choices.find((c) => c.isDefault) ?? choices[0]!;
 
+  const glyphLevels: EffortGlyphLevel[] = [];
+  for (const choice of choices) {
+    const lvl = resolveChoiceGlyphLevel(choice.id, choices);
+    if (!glyphLevels.includes(lvl)) glyphLevels.push(lvl);
+  }
+
   return {
     descriptor,
     choices,
     currentId: matched.id,
     currentLabel: matched.label,
-    glyphLevel: mapEffortToGlyphLevel(matched.id),
+    glyphLevel: resolveChoiceGlyphLevel(matched.id, choices),
+    glyphLevels,
   };
 }
 

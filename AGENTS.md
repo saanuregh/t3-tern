@@ -2,7 +2,7 @@
 
 Native [Tern](https://github.com/stencil-hq/tern) UI and Luau plugin for [T3 Code](https://github.com/pingdotgg/t3code), shipped as a Bun 1.5 AOT binary (`dist/t3-tern`).
 
-- **Targets**: T3 Code `0.1.17` (Orchestration v2), Tern `1.0.1`, `@stencil-hq/tern ^0.2.0`, Bun `1.5+`.
+- **Targets**: T3 Code `0.1.17` (Orchestration v2), Tern `1.0.3`, `@stencil-hq/tern ^1.0.3`, Bun `1.5+`.
 - **Refs**: `tern docs` (`search <words>`, `<page>`), `plugin/tern.d.luau` (`tern plugin types ./plugin`), `node_modules/@stencil-hq/tern/dist/props.d.ts`.
 
 ## Invariants
@@ -26,6 +26,6 @@ tern plugin reload t3code
 - **Luau API**: `cx.session:panes()` (not `:list()`), `PaneInfo.pane` (not `.id`), `cx.session:focused(): number?`, `CommandDef.group`, `cx:toast("warning", ...)`, resolve `BlockSelection` via `cx.session:pane(sel.pane)`.
 - **`sidebar.panel` (`plugin/inbox_panel.luau`)**: `tern.kit.view()` scopes keys as `parent.key .. "/" .. key` — declare `motion`/`swipe` on `kit.el` and pass `.key` to `ui.shortcut`/`ui.focus`. Render provider logos via inline `svg` (`PROVIDER_SVGS`). Keep card context menus in-DOM (no `ui.menu` in `sidebar.panel`).
 - **TSP nodes**: Keep `<tool>` `target` single-line (`compactSingleLineTarget`, ≤ 72 chars); put multiline shell commands in `<code lang="bash">` and omit `command`. Prefer `<rule variant="line">` over `variant="note"`. Use native `href` + `actions={{ click: "open", menu: ["open", "copy"] }}` for links. CLI: `tern split <BLOCK> right|down`, `tern new tab`, numeric `owner` for `tern browser`.
-- **Keymaps**: Global chords live solely in `plugin/keymap.json`; thread chords/`/` commands in `src/ui/keys/threadActions.ts` + `sheets.ts`. Tern 1.0.1 reserves `alt+t`/`k`/`i` on PC (`bun scripts/dump-tern-keymap.ts`); never shadow readline (`Ctrl+A/E/U/W/Z`, `Alt+B/F/D`) or `Ctrl+G`, `Ctrl+,`, `Ctrl+0`, `Alt+1..9`.
+- **Keymaps**: Global chords live solely in `plugin/keymap.json`; thread chords/`/` commands in `src/ui/keys/threadActions.ts` + `sheets.ts`. Tern 1.0.3 reserves `alt+t`/`k`/`i` on PC (`bun scripts/dump-tern-keymap.ts`); never shadow readline (`Ctrl+A/E/U/W/Z`, `Alt+B/F/D`) or `Ctrl+G`, `Ctrl+,`, `Ctrl+0`, `Alt+1..9`.
 - **Non-Tern PTYs**: Guard `print()` behind `isTernTty()` in `src/cli.tsx`.
 - **UI verification**: Capture dark & light themes via `tern shot` with an isolated throwaway mock server (`T3_URL`, `T3_TOKEN`, `T3_TERN_ENVS_FILE`, `T3_TERN_SOCKET`, `T3_TERN_NO_TOKEN_CACHE=1`); keep scratch scripts outside the repo.

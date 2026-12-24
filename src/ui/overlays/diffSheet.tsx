@@ -7,8 +7,6 @@ import type {
   ReviewDiffPreviewSource,
 } from "../../t3/contracts.ts";
 
-import { withTspProps } from "../tern/tspProps.ts";
-
 export type DiffSourceTab = "working-tree" | "branch-range" | "thread" | "checkpoints";
 
 export interface ParsedDiffFile {
@@ -460,7 +458,7 @@ export function renderDiffOverlaySheet(input: {
   readonly title: string;
   readonly callbacks: DiffPanelCallbacks;
 }): JSX.Element {
-  return withTspProps(
+  return (
     <overlay
       key="diff_sheet"
       side="right"
@@ -469,6 +467,7 @@ export function renderDiffOverlaySheet(input: {
       modal
       head="Diffs & Checkpoints"
       meta={input.title}
+      actions={input.callbacks.onClose ? { outside: "close" } : undefined}
       end={
         input.callbacks.onClose ? (
           <button
@@ -482,9 +481,13 @@ export function renderDiffOverlaySheet(input: {
           </button>
         ) : undefined
       }
-      onAction={{
-        close: () => input.callbacks.onClose?.(),
-      }}
+      onAction={
+        input.callbacks.onClose
+          ? {
+              close: () => input.callbacks.onClose?.(),
+            }
+          : undefined
+      }
     >
       {renderDiffPanelBody({
         state: input.state,
@@ -492,7 +495,6 @@ export function renderDiffOverlaySheet(input: {
         selectedCheckpointId: input.selectedCheckpointId,
         callbacks: input.callbacks,
       })}
-    </overlay>,
-    { lightDismiss: true },
+    </overlay>
   );
 }

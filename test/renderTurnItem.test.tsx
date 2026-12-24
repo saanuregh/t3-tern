@@ -3,17 +3,19 @@ import { Node, plain, type JSX } from "@stencil-hq/tern";
 import type { OrchestrationV2ProjectedTurnItem } from "../src/t3/contracts.ts";
 
 import { renderBranchAndPrSheet, renderRemoteFileSheet } from "../src/ui/overlays/modals.tsx";
+import { applyPlanCommentEvent, applyPlanUncommentEvent } from "../src/ui/thread/helpers.tsx";
 import {
+  buildSearchCodeExcerpt,
   extractMarkdownLocalMedia,
-  extractPlanDocItemId,
   extractThreadIdFromLink,
+  formatImplementPlanPrompt,
   formatPlanCommentsPrompt,
   renderProjectedTurnItem,
   type TurnItemRenderCallbacks,
 } from "../src/ui/turn/renderTurnItem.tsx";
 import { summarizeReadFileNames } from "../src/ui/turn/readGroup.tsx";
 import { parseStacktrace } from "../src/ui/turn/stacktrace.ts";
-import { formatDurationShort } from "../src/ui/turn/turnFooter.tsx";
+import { formatDurationShort, renderTurnUsageFooter } from "../src/ui/turn/turnFooter.tsx";
 import { resolvePathAgainstCwd, toFileHref } from "../src/ui/tern/ternBlocks.ts";
 
 function asNode(el: JSX.Element | null): Node {
@@ -645,6 +647,10 @@ describe("renderProjectedTurnItem", () => {
     // 1. Proposed plan with doc margin comments
     const comments = [{ id: "pc_1", quote: "1. Ship it", at: 8, note: "Add rollback step first" }];
     let sentCount = 0;
+    const commentMap = new Map<string, { id: string; quote: string; at?: number; note: string }[]>([
+      ["item-1", [...comments]],
+    ]);
+    let nextId = 2;
     const docPlan = asNode(
       renderProjectedTurnItem(
         makeRow({
@@ -653,8 +659,11 @@ describe("renderProjectedTurnItem", () => {
         }),
         makeCallbacks({
           supportsDocNode: true,
-          planComments: new Map([["item-1", comments]]),
+          planComments: commentMap,
           onImplementPlan: () => {},
+          onPlanComment: (itemId, ev) =>
+            void applyPlanCommentEvent(itemId, ev, commentMap, () => `pc_${nextId++}`),
+          onPlanUncomment: (itemId, ev) => void applyPlanUncommentEvent(itemId, ev, commentMap),
           onSendPlanComments: (_id, _md, list) => {
             sentCount = list.length;
           },
@@ -665,7 +674,23 @@ describe("renderProjectedTurnItem", () => {
     expect(planJson).toContain('"k":"doc"');
     expect(planJson).toContain("Add rollback step first");
     expect(planJson).toContain("Send 1 comment");
-    expect(extractPlanDocItemId("root.ti_abc123.pc.plan_doc")).toBe("abc123");
+    const docChild = (docPlan.children?.[0] as Node | undefined)?.children?.find(
+      (c) => c instanceof Node && c.kind === "doc",
+    ) as Node | undefined;
+    expect(docChild).toBeDefined();
+    void docChild?.handlers?.onComment?.({
+      quote: "## Plan",
+      at: 0,
+      note: "Clarify scope",
+    } as never);
+    expect(commentMap.get("item-1")).toHaveLength(2);
+    void docChild?.handlers?.onComment?.({
+      comment: "pc_2",
+      note: "Clarify rollout scope",
+    } as never);
+    expect(commentMap.get("item-1")?.[1]?.note).toBe("Clarify rollout scope");
+    void docChild?.handlers?.onUncomment?.({ comment: "pc_2" } as never);
+    expect(commentMap.get("item-1")).toHaveLength(1);
     expect(formatPlanCommentsPrompt(comments)).toContain('On "1. Ship it"');
     expect(sentCount).toBe(0);
 
@@ -1116,7 +1141,7 @@ describe("renderProjectedTurnItem", () => {
   });
 
   test("hardens web_search hrefs, single-line targets, remote/delete media guards, agent statuses, media links, python frames, and duration rounding", () => {
-    // 1. web_search validates http(s) href and uses native href routing without redundant onClick
+    // 1. web_search validates http(s) hrefs, routes valid links via native cite="pill", and strips unsafe URLs
     const webNode = asNode(
       renderProjectedTurnItem(
         makeRow({
@@ -1133,11 +1158,12 @@ describe("renderProjectedTurnItem", () => {
     const webJson = webNode.toJSON();
     expect(String(webJson.p?.target ?? "").length).toBeLessThanOrEqual(72);
     const sourcesCol = webNode.children?.[0] as Node;
-    const goodRow = sourcesCol.children?.[0] as Node;
+    const citedText = sourcesCol.children?.[0] as Node;
     const badRow = sourcesCol.children?.[1] as Node;
-    expect(goodRow.toJSON().p?.href).toBe("https://docs.stencil.so/tern");
-    expect(goodRow.toJSON().p?.actions).toEqual({ click: "open", menu: ["open", "copy"] });
-    expect(goodRow.handlers?.onClick).toBeUndefined();
+    expect(citedText.toJSON().k).toBe("text");
+    expect(citedText.toJSON().p?.cite).toBe("pill");
+    expect(JSON.stringify(citedText.toJSON())).toContain("https://docs.stencil.so/tern");
+    expect(JSON.stringify(webJson)).not.toContain("javascript:alert(1)");
     expect(badRow.toJSON().p?.href).toBeUndefined();
     expect(badRow.toJSON().p?.actions).toBeUndefined();
 
@@ -1330,5 +1356,345 @@ describe("renderProjectedTurnItem", () => {
     ).toJSON();
     expect((onlyImg.c ?? []).some((c) => typeof c === "object" && c && c.k === "md")).toBe(false);
     expect(JSON.stringify(onlyImg)).toContain("blob_shot_1");
+  });
+
+  test("adopts Tern 1.0.3 md cwd/run, streaming diff, hold actions, remote sheet numbers/outside-close, and hour12", () => {
+    // 1. Local assistant <md> passes cwd; remote assistant <md> sets run=false and omits cwd
+    const localMd = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "assistant_message",
+          messageId: "m-local",
+          text: "```sh\nls -la\n```",
+          streaming: false,
+        }),
+        makeCallbacks({ cwd: "/repo/app", isRemote: false, onCopyText: () => {} }),
+      ),
+    );
+    const localJson = localMd.toJSON();
+    const localMdChild = (localJson.c ?? []).find(
+      (c) => typeof c === "object" && c && c.k === "md",
+    ) as { p?: Record<string, unknown> } | undefined;
+    expect(localMdChild?.p?.cwd).toBe("/repo/app");
+    expect(localMdChild?.p?.run).toBeUndefined();
+    expect(Array.isArray((localJson.p?.actions as { hold?: unknown[] } | undefined)?.hold)).toBe(
+      true,
+    );
+
+    const remoteMd = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "assistant_message",
+          messageId: "m-remote",
+          text: "```sh\nls -la\n```",
+          streaming: false,
+        }),
+        makeCallbacks({ cwd: "/srv/app", isRemote: true }),
+      ),
+    );
+    const remoteMdChild = (remoteMd.toJSON().c ?? []).find(
+      (c) => typeof c === "object" && c && c.k === "md",
+    ) as { p?: Record<string, unknown> } | undefined;
+    expect(remoteMdChild?.p?.cwd).toBeUndefined();
+    expect(remoteMdChild?.p?.run).toBe(false);
+
+    // 2. file_change sets mode="auto" and stream=true while running, stream=false when completed, plus hold actions
+    const streamingDiff = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "file_change",
+          status: "running",
+          fileName: "src/app.ts",
+          operation: "edit",
+          diffStr: "@@ -1 +1 @@\n-old\n+new\n",
+        }),
+        makeCallbacks({ cwd: "/repo/app", onOpenFile: () => {} }),
+      ),
+    );
+    const sJson = streamingDiff.toJSON();
+    expect(sJson.c?.[0]?.p?.mode).toBe("auto");
+    expect(sJson.c?.[0]?.p?.stream).toBe(true);
+    expect(Array.isArray((sJson.p?.actions as { hold?: unknown[] } | undefined)?.hold)).toBe(true);
+
+    const doneDiff = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "file_change",
+          status: "completed",
+          fileName: "src/app.ts",
+          operation: "edit",
+          diffStr: "@@ -1 +1 @@\n-old\n+new\n",
+        }),
+        makeCallbacks(),
+      ),
+    );
+    expect(doneDiff.toJSON().c?.[0]?.p?.stream).toBe(false);
+
+    // 3. Remote file sheet uses native <code numbers> and overlay actions.outside="close"
+    const fileSheet = asNode(
+      renderRemoteFileSheet({
+        filePath: "src/index.ts",
+        hostLabel: "prod-vps",
+        isRemote: true,
+        loading: false,
+        error: null,
+        file: {
+          relativePath: "src/index.ts",
+          contents: "export const ok = true;\n",
+          byteLength: 24,
+          truncated: false,
+        },
+        onOpenExternal: () => {},
+        onCopyPath: () => {},
+        onCopyContents: () => {},
+        onClose: () => {},
+      }),
+    );
+    const fsJson = fileSheet.toJSON();
+    expect((fsJson.p?.actions as { outside?: string } | undefined)?.outside).toBe("close");
+    expect(fsJson.p?.lightDismiss).toBeUndefined();
+    const fsSerialized = JSON.stringify(fsJson);
+    expect(fsSerialized).toContain('"numbers":true');
+    expect(fsSerialized).not.toContain('"lines":true');
+
+    // 4. Remote file sheet with valid line highlights target line via marks + overview
+    const lineSheet = asNode(
+      renderRemoteFileSheet({
+        filePath: "src/app.ts",
+        line: 2,
+        hostLabel: "prod-vps",
+        isRemote: true,
+        loading: false,
+        error: null,
+        file: {
+          relativePath: "src/app.ts",
+          contents: "const a = 1;\nconst b = 2;\nconst c = 3;\n",
+          byteLength: 39,
+          truncated: false,
+        },
+        onOpenExternal: () => {},
+        onCopyPath: () => {},
+        onCopyContents: () => {},
+        onClose: () => {},
+      }),
+    );
+    const lsSerialized = JSON.stringify(lineSheet.toJSON());
+    expect(lsSerialized).toContain('"marks":[{"line":2,"tone":"accent"}]');
+    expect(lsSerialized).toContain('"overview":true');
+
+    // 5. <md icons>, { id: "copy", hidden: true } on message menus, and <code lang nums marks> for file_search
+    expect(localMdChild?.p?.icons).toBe(true);
+    const asstMenuEntries = (localJson.p?.actions as { menu?: unknown[] } | undefined)?.menu ?? [];
+    expect(asstMenuEntries).toContainEqual({ id: "copy", hidden: true });
+
+    const excerpt = buildSearchCodeExcerpt(
+      [
+        { line: 42, preview: "const second = true;" },
+        { line: 10, preview: "const first = true;" },
+        { line: 42, preview: "duplicate line ignored" },
+      ],
+      5,
+    );
+    expect(excerpt).toEqual({
+      text: "const first = true;\nconst second = true;",
+      nums: [10, 42],
+      marks: [
+        { line: 10, tone: "accent" },
+        { line: 42, tone: "accent" },
+      ],
+    });
+    const grepNode = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "file_search",
+          pattern: "foo",
+          results: [
+            { fileName: "src/demo.ts", line: 12, preview: "export const foo = 1;" },
+            { fileName: "src/demo.ts", line: 28, preview: "return foo + 2;" },
+          ],
+        }),
+        makeCallbacks({ collapsedOverrides: new Map([["ti_item-1", false]]) }),
+      ),
+    );
+    const grepSerialized = JSON.stringify(grepNode.toJSON());
+    expect(grepSerialized).toContain('"k":"code"');
+    expect(grepSerialized).toContain('"lang":"ts"');
+    expect(grepSerialized).toContain('"nums":[12,28]');
+    expect(grepSerialized).toContain(
+      '"marks":[{"line":12,"tone":"accent"},{"line":28,"tone":"accent"}]',
+    );
+
+    // 6. Turn usage footer attaches structured <kv> hovercard alongside title tooltip
+    const footerNode = asNode(
+      renderTurnUsageFooter({
+        run: {
+          id: "run-1" as never,
+          status: "completed",
+          startedAt: "2026-12-21T12:00:00Z",
+          completedAt: "2026-12-21T12:00:04Z",
+        } as never,
+        attempts: [{ id: "att-1", runId: "run-1" } as never],
+        providerTurns: [
+          {
+            runAttemptId: "att-1",
+            tokenUsage: {
+              usedTokens: 4200,
+              inputTokens: 3000,
+              cachedInputTokens: 1000,
+              outputTokens: 200,
+            },
+          } as never,
+        ],
+      }),
+    );
+    const footerJson = footerNode.toJSON();
+    expect(footerJson.p?.hovercard).toBeDefined();
+    expect(JSON.stringify(footerJson.p?.hovercard)).toContain('"k":"kv"');
+    expect(JSON.stringify(footerJson.p?.hovercard)).toContain("4,200 tok");
+
+    // 7. <doc edit onChange onEditing> inline editing on proposed_plan + Reset + Implement edited plan
+    const planEdits = new Map<string, string>();
+    const editingEvents: boolean[] = [];
+    let implementedPrompt = "";
+    const renderEditablePlan = () =>
+      asNode(
+        renderProjectedTurnItem(
+          makeRow({
+            type: "proposed_plan",
+            markdown: "## Plan\n1. Original step",
+          }),
+          makeCallbacks({
+            supportsDocNode: true,
+            planEdits,
+            onPlanEdit: (id, next, orig) => {
+              if (next === orig) planEdits.delete(id);
+              else planEdits.set(id, next);
+            },
+            onPlanResetEdit: (id) => {
+              planEdits.delete(id);
+            },
+            onPlanEditingChange: (_id, on) => editingEvents.push(on),
+            onImplementPlan: (md, edited) => {
+              implementedPrompt = formatImplementPlanPrompt(edited ? md : undefined);
+            },
+          }),
+        ),
+      );
+    const initialPlan = renderEditablePlan();
+    const docEl = (initialPlan.children?.[0] as Node | undefined)?.children?.find(
+      (c) => c instanceof Node && c.kind === "doc",
+    ) as Node | undefined;
+    expect(docEl?.toJSON().p?.edit).toBe(true);
+    void docEl?.handlers?.onEditing?.({ on: true } as never);
+    void docEl?.handlers?.onChange?.({ text: "## Plan\n1. Updated step" } as never);
+    void docEl?.handlers?.onEditing?.({ on: false } as never);
+    expect(editingEvents).toEqual([true, false]);
+    expect(planEdits.get("item-1")).toBe("## Plan\n1. Updated step");
+
+    const editedPlan = renderEditablePlan();
+    const editedJson = editedPlan.toJSON();
+    expect(editedJson.p?.meta).toBe("Edited");
+    expect(JSON.stringify(editedJson)).toContain("Implement edited plan");
+    expect(JSON.stringify(editedJson)).toContain("Reset");
+    expect(formatImplementPlanPrompt("## Plan\n1. Updated step")).toContain(
+      "Implement this updated plan:",
+    );
+    expect(
+      formatPlanCommentsPrompt(
+        [{ id: "c1", quote: "Step 1", note: "Keep small" }],
+        "## Plan\n1. Updated step",
+      ),
+    ).toContain("Updated plan draft:");
+    expect(implementedPrompt).toBe("");
+
+    // 8. web_search renders Tern 1.0.3 <text cite="pill" sources> with snippets and plain fallback
+    const wsNode = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "web_search",
+          query: "tern 1.0.3 citations",
+          results: [
+            {
+              title: "Tern Text Elements",
+              url: "https://docs.tern.sh/elements/text",
+              snippet: "A span can cite where its words come from.",
+            },
+            {
+              title: "Local note without URL",
+            },
+          ],
+        }),
+        makeCallbacks({ collapsedOverrides: new Map([["ti_item-1", false]]) }),
+      ),
+    );
+    const wsJson = JSON.stringify(wsNode.toJSON());
+    expect(wsJson).toContain('"cite":"pill"');
+    expect(wsJson).toContain("https://docs.tern.sh/elements/text");
+    expect(wsJson).toContain("A span can cite where its words come from.");
+    expect(wsJson).toContain("Local note without URL");
+
+    // 9. Timed-out waits and expired interactive requests emit <tool expired note="timed out"> with no body
+    const expiredWait = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "dynamic_tool",
+          toolName: "mcp__t3-code__t3_thread_wait",
+          status: "completed",
+          input: { threadId: "thr_child_1" },
+          output: { timedOut: true },
+        }),
+        makeCallbacks(),
+      ),
+    );
+    const ewJson = expiredWait.toJSON();
+    expect(ewJson.k).toBe("tool");
+    expect(ewJson.p?.title).toBe("Wait for thread");
+    expect(ewJson.p?.expired).toBe(true);
+    expect(ewJson.p?.note).toBe("timed out");
+    expect(ewJson.p?.frame).toBe("inline");
+    expect(ewJson.c).toBeUndefined();
+
+    const expiredApproval = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "approval_request",
+          status: "expired",
+          requestId: "req-exp-1",
+          requestKind: "command",
+          command: "git push",
+        }),
+        makeCallbacks(),
+      ),
+    );
+    expect(expiredApproval.toJSON().p?.expired).toBe(true);
+    expect(expiredApproval.toJSON().p?.note).toBe("timed out");
+
+    const expiredQuestion = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "user_input_request",
+          status: "expired",
+          requestId: "req-exp-q1",
+          questions: [{ id: "q1", question: "Continue?", options: [] }],
+          answers: {},
+        }),
+        makeCallbacks(),
+      ),
+    );
+    expect(expiredQuestion.toJSON().p?.expired).toBe(true);
+    expect(expiredQuestion.toJSON().c).toBeUndefined();
+
+    const expiredSecret = asNode(
+      renderProjectedTurnItem(
+        makeRow({
+          type: "secret_request",
+          secretStatus: "expired",
+          label: "API_TOKEN",
+        }),
+        makeCallbacks(),
+      ),
+    );
+    expect(expiredSecret.toJSON().p?.expired).toBe(true);
+    expect(expiredSecret.toJSON().p?.note).toBe("timed out");
   });
 });

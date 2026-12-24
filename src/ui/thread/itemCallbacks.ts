@@ -1,3 +1,4 @@
+import type { CommentEvent, UncommentEvent } from "@stencil-hq/tern";
 import type { PendingChatAttachment, T3Backend } from "../../t3/backend.ts";
 import type {
   ProviderApprovalDecision,
@@ -10,6 +11,7 @@ import type {
 import type { DiffPanelState, DiffSourceTab } from "../overlays/diffSheet.tsx";
 import { clearDraft, type DraftState } from "../composer/draft.ts";
 import {
+  formatImplementPlanPrompt,
   formatPlanCommentsPrompt,
   type PlanDocComment,
   type TurnItemRenderCallbacks,
@@ -25,6 +27,7 @@ export interface BuildTurnItemCallbacksInput {
   readonly currentCwd: string | null;
   readonly isRemoteEnv: boolean;
   readonly remoteSshHost?: string;
+  readonly hour12?: boolean;
   readonly interactionMode: ProviderInteractionMode;
   readonly running: boolean;
   readonly supportsWebNode: boolean;
@@ -33,6 +36,7 @@ export interface BuildTurnItemCallbacksInput {
   readonly attachmentBlobs: ReadonlyMap<string, string>;
   readonly assetUrls: ReadonlyMap<string, string>;
   readonly planComments: Map<string, PlanDocComment[]>;
+  readonly planEdits: Map<string, string>;
   readonly liveCommandOutputs: ReadonlyMap<string, string>;
   readonly pendingRuntimeRequestIds: ReadonlySet<RuntimeRequestId>;
   readonly primaryPendingAskId?: string | null;
@@ -55,6 +59,15 @@ export interface BuildTurnItemCallbacksInput {
   ) => void;
   readonly openFileViewerSheet: (filePath: string, line?: number) => void;
   readonly onSavePlan?: (markdown: string) => void;
+  readonly onPlanEdit?: (
+    sourceItemId: string,
+    nextMarkdown: string,
+    originalMarkdown: string,
+  ) => void;
+  readonly onPlanResetEdit?: (sourceItemId: string) => void;
+  readonly onPlanEditingChange?: (sourceItemId: string, editing: boolean) => void;
+  readonly onPlanComment?: (sourceItemId: string, event: CommentEvent) => void;
+  readonly onPlanUncomment?: (sourceItemId: string, event: UncommentEvent) => void;
   readonly loadDiffs: (tab?: DiffSourceTab) => Promise<void>;
   readonly forkCurrentThread: (runId?: RunId) => Promise<void>;
   readonly editAndRewindPrompt?: (text: string, prevRunId?: RunId) => Promise<void>;
@@ -84,6 +97,7 @@ export function buildTurnItemCallbacks(
     interactionMode,
     running,
     planComments,
+    planEdits,
     collapsedOverrides,
     questionDrafts,
     questionSteps,
@@ -96,6 +110,7 @@ export function buildTurnItemCallbacks(
     authorLabel,
     cwd: currentCwd,
     isRemote: isRemoteEnv,
+    hour12: input.hour12,
     interactionMode,
     running,
     attachmentBlobs: input.attachmentBlobs,
@@ -104,6 +119,7 @@ export function buildTurnItemCallbacks(
     supportsDocNode: input.supportsDocNode,
     supportsJsonNode: input.supportsJsonNode,
     planComments,
+    planEdits,
     liveCommandOutputs: input.liveCommandOutputs,
     pendingRuntimeRequestIds: input.pendingRuntimeRequestIds,
     primaryPendingAskId: input.primaryPendingAskId,
@@ -256,15 +272,16 @@ export function buildTurnItemCallbacks(
     onOpenUrl: (url, how) => {
       openUrlInTern(url, how);
     },
-    onImplementPlan: () => {
+    onImplementPlan: (markdown, edited) => {
       if (!activeThreadId) return;
       const tid = activeThreadId;
+      const prompt = formatImplementPlanPrompt(edited ? markdown : undefined);
       void (async () => {
         try {
           if (interactionMode === "plan") {
             await client.setInteractionMode(tid, "default");
           }
-          await client.sendMessage(tid, "Implement the plan.", {
+          await client.sendMessage(tid, prompt, {
             dispatchMode: "auto",
           });
         } catch (err) {
@@ -274,10 +291,15 @@ export function buildTurnItemCallbacks(
       })();
     },
     onSavePlan: input.onSavePlan,
-    onSendPlanComments: (sourceItemId, _markdown, comments) => {
+    onPlanEdit: input.onPlanEdit,
+    onPlanResetEdit: input.onPlanResetEdit,
+    onPlanEditingChange: input.onPlanEditingChange,
+    onPlanComment: input.onPlanComment,
+    onPlanUncomment: input.onPlanUncomment,
+    onSendPlanComments: (sourceItemId, markdown, comments, edited) => {
       if (!activeThreadId || comments.length === 0) return;
       const tid = activeThreadId;
-      const prompt = formatPlanCommentsPrompt(comments);
+      const prompt = formatPlanCommentsPrompt(comments, edited ? markdown : undefined);
       void client
         .sendMessage(tid, prompt, { dispatchMode: running ? "steer" : "auto" })
         .then(() => {

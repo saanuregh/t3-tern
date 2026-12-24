@@ -74,7 +74,7 @@ describe("OSC 7501 Program Status formatting", () => {
     expect(decodedMsg).toBe("🚀".repeat(512));
   });
 
-  test("emits sanitized model and positive tokens matching Tern 1.0.1", () => {
+  test("emits sanitized model and positive tokens matching Tern 1.0.3", () => {
     const seq = formatOsc7501("working", {
       model: "claude:opus 4.6/fast",
       tokens: 1234.4,

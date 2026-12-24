@@ -172,6 +172,7 @@ export function renderThreadOverlayLayer(
           extraOptions: d.extraModelOptions,
           supportedRuntimeModes: d.supportedRuntimeModes,
           supportsPlanMode: d.supportsPlanMode,
+          supportsPickerTap: ctx.supportsPickerTap,
           runtimeMode: d.runtimeMode,
           interactionMode: d.interactionMode,
           onScope: (scope) => {
@@ -203,6 +204,7 @@ export function renderThreadOverlayLayer(
           currentMode: d.runtimeMode,
           selectedId: ui.runtimePickerSelected,
           supportedModes: d.supportedRuntimeModes,
+          supportsPickerTap: ctx.supportsPickerTap,
           onSelect: (mode) => {
             ui.runtimePickerSelected = mode;
             ctx.render();
@@ -408,8 +410,13 @@ export function renderThreadOverlayLayer(
           query: workspaceSheets.attachPickerQuery,
           selectedPath: workspaceSheets.attachPickerSelectedPath,
           loading: workspaceSheets.isAttachPickerLoading(),
+          supportsWindow: ctx.supportsWindow,
+          supportsPickerTap: ctx.supportsPickerTap,
+          windowRange: workspaceSheets.getAttachPickerWindowRange(),
+          onRange: (from, to) => workspaceSheets.setAttachPickerWindowRange(from, to),
           onSelect: (relPath) => {
             workspaceSheets.attachPickerSelectedPath = relPath;
+            workspaceSheets.ensureAttachSelectionInWindow(relPath);
             ctx.render();
           },
           onPick: (relPath) => {

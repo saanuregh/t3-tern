@@ -1,6 +1,6 @@
 /**
  * Zero-dependency ACP v1 server over stdio backed by `T3Backend` (`MuxT3Client` / `T3Client`).
- * Supports Tern 1.0.1's native Agent pane (`agents.custom` / `tern acp t3`), including:
+ * Supports Tern 1.0.3's native Agent pane (`agents.custom` / `tern acp t3`), including:
  * - Incremental streaming (`agent_message_chunk`, `agent_thought_chunk`, native `diff` & shell boxes)
  * - `session/cancel`, `session/load|resume|list|fork|close|delete`, `_session/steering`
  * - `configOptions` (`model`, `thought_level`, `mode`, `runtime`, `project`, `workspace`) with live sync
@@ -10,6 +10,7 @@
  *   `_auth/status_update`, `session_info_update`, `plan_update`, `compaction_update`, and `notice`
  */
 
+import pkg from "../../package.json";
 import type { T3Backend, T3SubscriptionHandle } from "../t3/backend.ts";
 import {
   extractAvailableModels,
@@ -52,6 +53,7 @@ import {
   buildTurnQuotaMeta,
   buildUsageUpdate,
   buildUserInputElicitationParams,
+  decodeAcpEffortValue,
   decodeModelValue,
   EXTRA_MODEL_OPT_PREFIX,
   extractPromptInput,
@@ -65,7 +67,7 @@ import {
   type TurnItemTrackingState,
 } from "./translate.ts";
 
-const AGENT_VERSION = "0.4.0";
+const AGENT_VERSION = pkg.version;
 
 interface ActiveTurnState {
   readonly priorRunIds: Set<string>;
@@ -1036,7 +1038,12 @@ export class T3AcpServer {
         if (!ctrl || !session.modelSelection || typeof value !== "string") {
           rejected = true;
         } else {
-          const nextSel = applyEffortChoice(session.modelSelection, ctrl.descriptor, value);
+          const decodedChoiceId = decodeAcpEffortValue(value, ctrl.choices);
+          const nextSel = applyEffortChoice(
+            session.modelSelection,
+            ctrl.descriptor,
+            decodedChoiceId,
+          );
           if (session.threadId) {
             await this.#backend.setModelSelection(session.threadId, nextSel);
           }

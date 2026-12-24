@@ -30,7 +30,7 @@
     "test:e2e:tern": "bun scripts/e2e-tern.ts"
   },
   "dependencies": {
-    "@stencil-hq/tern": "^0.2.0"
+    "@stencil-hq/tern": "^1.0.3"
   },
   "devDependencies": {
     "@types/bun": "^1.3.0",

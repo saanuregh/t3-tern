@@ -50,6 +50,33 @@ export function ternWebFrameHeight(frameHeight: number): number | string {
   return frameHeight <= TERN_WEB_MAX_PX_HEIGHT ? frameHeight : TERN_WEB_TALL_VH_HEIGHT;
 }
 
+function isExpiredWaitTool(
+  item: DynamicToolTurnItem,
+  t3ToolId: string | null,
+  hasInlineImages: boolean,
+): boolean {
+  if (hasInlineImages) return false;
+  const rawStatus = item.status as string;
+  if (rawStatus === "expired" || rawStatus === "timed_out") return true;
+  if (rawStatus === "pending" || rawStatus === "running" || rawStatus === "waiting") return false;
+  const isWaitTool =
+    t3ToolId === "t3_thread_wait" || /(?:^|[_.:/-])wait(?:$|[_.:/-])/i.test(item.toolName ?? "");
+  if (!isWaitTool) return false;
+  const out = item.output;
+  if (out && typeof out === "object" && !Array.isArray(out)) {
+    const rec = out as Record<string, unknown>;
+    if (
+      rec.timedOut === true ||
+      rec.expired === true ||
+      rec.status === "timed_out" ||
+      rec.status === "expired"
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function renderDynamicToolItem(
   item: DynamicToolTurnItem,
   ctx: DynamicToolRenderContext,
@@ -62,6 +89,8 @@ export function renderDynamicToolItem(
     const mdEl = renderLinkedMd({
       key: "md",
       text: sentMessage,
+      cwd: cb.cwd,
+      isRemote: cb.isRemote,
       onOpenThreadLink: cb.onOpenThreadLink,
     });
     return useOmp ? (
@@ -314,6 +343,40 @@ export function renderDynamicToolItem(
     display.rawCommand && display.rawCommand !== toolTarget && display.rawCommand.length > 0,
   );
 
+  if (isExpiredWaitTool(item, t3ToolId, hasInlineImages)) {
+    return (
+      <tool
+        key={key}
+        name={toolName}
+        title={toolTitle}
+        target={toolTarget}
+        targetKind={display.targetKind}
+        status="done"
+        expired
+        note="timed out"
+        took={timing.took}
+        frame="inline"
+      />
+    );
+  }
+
+  const fileMenuEntries = canOpenFile
+    ? [
+        { id: "open-file", label: "Open in File block", icon: "file" as const },
+        { id: "preview-file", label: "Preview beside chat", icon: "eye" as const },
+        { id: "open-file-split", label: "Open in new split", icon: "split" as const },
+        { id: "open-file-tab", label: "Open in new tab", icon: "tabs-h" as const },
+        "-" as const,
+        { id: "copy", label: "Copy path", icon: "copy" as const },
+      ]
+    : undefined;
+  const urlMenuEntries = canOpenUrl
+    ? [
+        { id: "open-url", label: "Open in Browser block", icon: "globe" as const },
+        { id: "copy", label: "Copy URL", icon: "copy" as const },
+      ]
+    : undefined;
+
   return (
     <tool
       key={key}
@@ -340,24 +403,10 @@ export function renderDynamicToolItem(
               : undefined
       }
       actions={
-        canOpenFile
-          ? {
-              menu: [
-                { id: "open-file", label: "Open in File block", icon: "file" },
-                { id: "preview-file", label: "Preview beside chat", icon: "eye" },
-                { id: "open-file-split", label: "Open in new split", icon: "split" },
-                { id: "open-file-tab", label: "Open in new tab", icon: "tabs-h" },
-                "-",
-                { id: "copy", label: "Copy path", icon: "copy" },
-              ],
-            }
-          : canOpenUrl
-            ? {
-                menu: [
-                  { id: "open-url", label: "Open in Browser block", icon: "globe" },
-                  { id: "copy", label: "Copy URL", icon: "copy" },
-                ],
-              }
+        fileMenuEntries
+          ? { menu: fileMenuEntries, hold: fileMenuEntries }
+          : urlMenuEntries
+            ? { menu: urlMenuEntries, hold: urlMenuEntries }
             : undefined
       }
       onAction={

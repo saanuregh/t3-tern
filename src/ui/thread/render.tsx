@@ -1,4 +1,4 @@
-import type { Surface } from "@stencil-hq/tern";
+import type { CommentEvent, Surface, UncommentEvent } from "@stencil-hq/tern";
 import { isActiveRunStatus, type T3Backend } from "../../t3/backend.ts";
 import { resolveProviderVisual } from "../../t3/inbox.ts";
 import {
@@ -18,8 +18,8 @@ import {
   resolveActivePlanFollowUp,
   resolveProviderAndLimitBanner,
 } from "../composer/banners.tsx";
+import { deriveContextMeterAndUsage } from "../composer/modelOptions.ts";
 import {
-  deriveContextMeterProps,
   resolveComposerProviderQualifier,
   resolveEffortControl,
   resolveExtraModelOptions,
@@ -28,6 +28,7 @@ import {
   resolveProviderCapabilities,
 } from "../composer/ompDock.tsx";
 import {
+  formatImplementPlanPrompt,
   isRuntimeRequestTurnItemPending,
   isSecretRequestTurnItemPending,
   renderProjectedTurnItem,
@@ -59,6 +60,19 @@ export interface RenderThreadSurfaceInput {
   readonly supportsWebNode: boolean;
   readonly supportsDocNode: boolean;
   readonly supportsJsonNode: boolean;
+  readonly supportsTray?: boolean;
+  readonly supportsWindow?: boolean;
+  readonly supportsPickerTap?: boolean;
+  readonly hour12?: boolean;
+  readonly onPlanEdit?: (
+    sourceItemId: string,
+    nextMarkdown: string,
+    originalMarkdown: string,
+  ) => void;
+  readonly onPlanResetEdit?: (sourceItemId: string) => void;
+  readonly onPlanEditingChange?: (sourceItemId: string, editing: boolean) => void;
+  readonly onPlanComment?: (sourceItemId: string, event: CommentEvent) => void;
+  readonly onPlanUncomment?: (sourceItemId: string, event: UncommentEvent) => void;
   readonly state: ThreadPaneState;
   readonly assets: ThreadAssetManager;
   readonly commandOutput: CommandOutputManager;
@@ -237,6 +251,7 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
     currentCwd,
     isRemoteEnv,
     remoteSshHost,
+    hour12: ctx.hour12,
     interactionMode,
     running,
     supportsWebNode: ctx.supportsWebNode,
@@ -245,6 +260,7 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
     attachmentBlobs: assets.attachmentBlobs,
     assetUrls: assets.assetUrls,
     planComments: state.planComments,
+    planEdits: state.planEdits,
     liveCommandOutputs: commandOutput.liveCommandOutputs,
     pendingRuntimeRequestIds,
     primaryPendingAskId: pendingAsk?.id ?? null,
@@ -264,6 +280,11 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
     onSavePlan: ctx.quickFlows
       ? (markdown) => ctx.quickFlows?.openSavePlanModal(markdown)
       : undefined,
+    onPlanEdit: ctx.onPlanEdit,
+    onPlanResetEdit: ctx.onPlanResetEdit,
+    onPlanEditingChange: ctx.onPlanEditingChange,
+    onPlanComment: ctx.onPlanComment,
+    onPlanUncomment: ctx.onPlanUncomment,
     loadDiffs: (tab) => workspaceSheets.loadDiffs(tab),
     forkCurrentThread: (runId) => actions.forkCurrentThread(runId),
     editAndRewindPrompt: (text, prevRunId) => actions.editAndRewindPrompt(text, prevRunId),
@@ -452,7 +473,7 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
         null,
     );
   })();
-  const ctxMeter = deriveContextMeterProps(projection);
+  const { meter: ctxMeter, usage: ctxUsage } = deriveContextMeterAndUsage(projection);
   const hasDraftContent = draft.text.trim().length > 0 || pendingAttachments.length > 0;
   const isWorktree = Boolean(thread?.worktreePath ?? shellThread?.worktreePath);
   const checkoutKindLabel = isRemoteEnv
@@ -504,12 +525,13 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
         draftEmpty: !hasDraftContent,
         onImplement: () => {
           state.dismissedPlanFollowUpIds.add(activePlanFollowUp.itemId);
+          const prompt = formatImplementPlanPrompt(state.planEdits.get(activePlanFollowUp.itemId));
           void (async () => {
             try {
               if (interactionMode === "plan") {
                 await client.setInteractionMode(activeThreadId, "default");
               }
-              await client.sendMessage(activeThreadId, "Implement the plan.", {
+              await client.sendMessage(activeThreadId, prompt, {
                 dispatchMode: "auto",
               });
             } catch (err) {
@@ -600,6 +622,7 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
       runtimeMode,
       supportedRuntimeModes: providerCaps.supportedRuntimeModes,
       supportsPlanMode: providerCaps.supportsPlanMode,
+      supportsTray: ctx.supportsTray,
       draftEditorMode: state.draftEditorMode,
       isSettled,
       isPinned: Boolean(shellThread?.pinnedAt),
@@ -616,6 +639,7 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
       currentCwd,
       checkoutKindLabel,
       ctxMeter,
+      ctxUsage,
       primaryPr,
       primaryIssue,
       linkedIssues,
@@ -672,6 +696,7 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
         }
       },
       onFocusEditor: () => {
+        state.editingPlanDocItemId = null;
         if (activeModal === "none") ctx.focusEditor();
       },
       onEditDraft: (ev) => {

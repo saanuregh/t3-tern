@@ -91,6 +91,7 @@ export interface ModalKeySheetsSlice {
   attachPickerQuery: string;
   attachPickerSelectedPath: string | undefined;
   getAttachPickerEntries(): readonly ProjectEntry[];
+  ensureAttachSelectionInWindow?: (selectedPath: string) => void;
   refreshAttachFilePicker(): void;
   attachPickedPath?: (relPath: string) => Promise<void>;
   branchSheetTab: "branches" | "pr";
@@ -218,7 +219,24 @@ export function filterPaletteItems(
   query: string,
 ): readonly PaletteItem[] {
   const q = query.trim();
-  if (q.length === 0) return items;
+  if (q.length === 0) {
+    const groupOrder: string[] = [];
+    const byGroup = new Map<string, PaletteItem[]>();
+    for (const item of items) {
+      let bucket = byGroup.get(item.group);
+      if (!bucket) {
+        bucket = [];
+        byGroup.set(item.group, bucket);
+        groupOrder.push(item.group);
+      }
+      bucket.push(item);
+    }
+    const grouped: PaletteItem[] = [];
+    for (const g of groupOrder) {
+      grouped.push(...byGroup.get(g)!);
+    }
+    return grouped;
+  }
   return items
     .map((item) => ({
       item,
@@ -663,6 +681,7 @@ export const SHEET_SPECS: Readonly<Record<Exclude<ThreadModalKind, "none">, Shee
           sheets.attachPickerSelectedPath,
           (path) => {
             sheets.attachPickerSelectedPath = path;
+            if (path) sheets.ensureAttachSelectionInWindow?.(path);
           },
           ctx.render,
         )

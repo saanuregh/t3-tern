@@ -1,4 +1,5 @@
 import { connect, type Key, type Surface } from "@stencil-hq/tern";
+import pkg from "../../../package.json";
 import {
   extractAvailableModels,
   isActiveRunStatus,
@@ -20,7 +21,7 @@ import {
   prependThreadHistory,
   type ThreadStreamState,
 } from "../../t3/reducers.ts";
-import { createOsc5522FilteredInput } from "../composer/clipboardPaste.ts";
+import { createOsc5522ClipboardController } from "../composer/clipboardPaste.ts";
 import { clearDraft, createDraft, insertDraftText } from "../composer/draft.ts";
 import {
   loadDraftEditorMode,
@@ -49,6 +50,7 @@ import {
   writeOsc7501,
 } from "../tern/ternBlocks.ts";
 import { createRenderScheduler, TurnItemRenderCache } from "../turn/cache.ts";
+import { formatImplementPlanPrompt } from "../turn/renderTurnItem.tsx";
 import { resolveActivePlanFollowUp } from "../composer/banners.tsx";
 import { createThreadActions } from "./actions.ts";
 import { createThreadQuickFlows } from "./quickFlows.ts";
@@ -56,7 +58,8 @@ import { createThreadAssetManager, writeOsc52Copy } from "./assets.ts";
 import { createCommandOutputManager } from "./commandOutput.ts";
 import { THREAD_SURFACE_CSS, type ComposerToastNotice } from "./composer.tsx";
 import {
-  applyPlanCommentRawEvent,
+  applyPlanCommentEvent,
+  applyPlanUncommentEvent,
   openThreadShellForEnv,
   readGitBranchForCwd,
   resolveRemoteSshHost,
@@ -111,22 +114,22 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     | null = null;
   let onClipboardText: ((text: string) => void) | null = null;
 
-  const filteredPaste = createOsc5522FilteredInput({
+  const clipboard = createOsc5522ClipboardController({
     onImagePaste: (ev) => onClipboardImage?.(ev),
     onTextPaste: (text) => onClipboardText?.(text),
   });
 
   const session = await connect({
     app: "t3-tern",
-    version: "0.4.0",
+    version: pkg.version,
     features: ["edit", "undo", "send"],
-    input: filteredPaste.input,
+    input: process.stdin,
     output: process.stdout,
     exitHooks: true,
   });
 
   if (!session) {
-    filteredPaste.dispose();
+    clipboard.disable();
     const snapshot = await client.waitForShellSnapshot();
     const projectsById = new Map(snapshot.projects.map((p) => [p.id, p.title]));
     const threads = sortThreadsForPicker(snapshot.threads).slice(0, 20);
@@ -142,11 +145,12 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     return;
   }
 
-  filteredPaste.enable();
+  clipboard.enable();
 
   const surface: Surface = session.open({
     mode: "inline",
     role: "omp.session",
+    chat: true,
     font: "sans",
     title: `T3 Code · ${client.descriptor.label}`,
     closable: true,
@@ -219,6 +223,8 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     questionAttachments: new Map(),
     secretDrafts: new Map(),
     planComments: new Map(),
+    planEdits: new Map(),
+    editingPlanDocItemId: null,
     turnItemCache: new TurnItemRenderCache(),
   };
 
@@ -330,6 +336,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
   };
 
   const setModal = (next: ThreadModalKind): void => {
+    if (next !== "none") state.editingPlanDocItemId = null;
     state.activeModal = next;
     render();
     if (next === "none") focusEditor();
@@ -843,6 +850,8 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     state.collapsedOverrides.clear();
     state.questionSteps.clear();
     state.planComments.clear();
+    state.planEdits.clear();
+    state.editingPlanDocItemId = null;
     commandOutput.clear();
     state.promptSuggestion = null;
     state.manuallyMarkedUnread = false;
@@ -1071,7 +1080,8 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
           if (mode === "plan") {
             await client.setInteractionMode(tid, "default").catch(() => {});
           }
-          await client.sendMessage(tid, "Implement the plan.", { dispatchMode: "auto" });
+          const prompt = formatImplementPlanPrompt(state.planEdits.get(plan.itemId));
+          await client.sendMessage(tid, prompt, { dispatchMode: "auto" });
           return true;
         }
       }
@@ -1603,6 +1613,50 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
       supportsWebNode,
       supportsDocNode,
       supportsJsonNode,
+      supportsTray: session.caps.features.includes("tray"),
+      supportsWindow: session.caps.features.includes("window"),
+      supportsPickerTap: session.caps.features.includes("picker-tap"),
+      hour12: session.caps.hour12,
+      onPlanEdit: (sourceItemId, nextMarkdown, originalMarkdown) => {
+        if (nextMarkdown === originalMarkdown) {
+          if (!state.planEdits.delete(sourceItemId)) return;
+        } else if (state.planEdits.get(sourceItemId) === nextMarkdown) {
+          return;
+        } else {
+          state.planEdits.set(sourceItemId, nextMarkdown);
+        }
+        render();
+      },
+      onPlanResetEdit: (sourceItemId) => {
+        if (state.planEdits.delete(sourceItemId)) {
+          notify("Restored original plan");
+          render();
+        }
+      },
+      onPlanEditingChange: (sourceItemId, editing) => {
+        if (editing) {
+          state.editingPlanDocItemId = sourceItemId;
+        } else if (state.editingPlanDocItemId === sourceItemId) {
+          state.editingPlanDocItemId = null;
+        }
+      },
+      onPlanComment: (sourceItemId, ev) => {
+        if (
+          applyPlanCommentEvent(
+            sourceItemId,
+            ev,
+            state.planComments,
+            () => `pc_${++planCommentSeq}`,
+          )
+        ) {
+          render();
+        }
+      },
+      onPlanUncomment: (sourceItemId, ev) => {
+        if (applyPlanUncommentEvent(sourceItemId, ev, state.planComments)) {
+          render();
+        }
+      },
       state,
       assets,
       commandOutput,
@@ -1784,6 +1838,10 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
 
   try {
     for await (const input of session) {
+      if (input.type === "clipboard") {
+        clipboard.handlePacket(input.bytes);
+        continue;
+      }
       if (input.type === "event") {
         if (input.event.ev === "error") {
           state.lastError = `Tern TSP error: ${input.event.msg}`;
@@ -1791,13 +1849,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
         } else if (input.event.ev === "visible") {
           paneVisible = input.event.visible;
           if (paneVisible && !isCurrentThreadRunning()) recordVisitIfNeeded(false);
-        } else if (
-          applyPlanCommentRawEvent(
-            input.event.raw as Record<string, unknown> | undefined,
-            state.planComments,
-            () => `pc_${++planCommentSeq}`,
-          )
-        ) {
+        } else if (input.event.ev === "features") {
           render();
         }
         continue;
@@ -1808,6 +1860,19 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
       if (state.activeModal !== "none") {
         handleModalKey(key);
         continue;
+      }
+
+      if (state.editingPlanDocItemId !== null) {
+        const editingId = state.editingPlanDocItemId;
+        const stillMounted =
+          !state.collapsedOverrides.get(`plan_collapse:${editingId}`) &&
+          Boolean(
+            state.threadState?.projection?.visibleTurnItems.some(
+              (r) => r.sourceItemId === editingId && r.item.type === "proposed_plan",
+            ),
+          );
+        if (stillMounted) continue;
+        state.editingPlanDocItemId = null;
       }
 
       const currentPendingAsk = askAndPalette.getCurrentPendingAsk();
@@ -1876,7 +1941,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     search.dispose();
     renderScheduler.dispose();
     writeOsc7501("clear");
-    filteredPaste.dispose();
+    clipboard.disable();
     commandOutput.clear();
     await closeSubscription(worktreeSetupSub);
     await closeSubscription(promptSuggestionSub);

@@ -511,7 +511,16 @@ export function renderOmpQueuedRunsRow(
   const isEditingThis = editingQueuedRunId === first.id;
 
   return (
-    <row key="queue_row" role="omp.queue" gap="xs" align="center">
+    <row
+      key="queue_row"
+      role="omp.queue"
+      gap="xs"
+      align="center"
+      actions={onCancelQueuedRun ? { swipe: { left: "cancel-queued" } } : undefined}
+      onAction={
+        onCancelQueuedRun ? { "cancel-queued": () => onCancelQueuedRun(first.id) } : undefined
+      }
+    >
       <badge key="q_cnt" tone="accent">
         {`${queued.length} queued`}
       </badge>

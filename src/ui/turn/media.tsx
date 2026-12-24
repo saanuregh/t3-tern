@@ -30,12 +30,17 @@ export function renderLinkedMd(input: {
   readonly key: string;
   readonly text: string;
   readonly stream?: boolean;
+  readonly cwd?: string | null;
+  readonly isRemote?: boolean;
   readonly onOpenThreadLink?: (threadId: ThreadId) => void;
 }): JSX.Element {
   return node("md", {
     key: input.key,
     text: input.text,
+    icons: true,
     ...(input.stream ? { stream: true } : {}),
+    ...(!input.isRemote && input.cwd ? { cwd: input.cwd } : {}),
+    ...(input.isRemote ? { run: false } : {}),
     ...(input.onOpenThreadLink
       ? {
           links: ["conversation", "t3"],
@@ -351,6 +356,7 @@ export const T3_MCP_FRIENDLY_LABELS: Record<
   t3_thread_read: { title: "Read thread", name: "message" },
   t3_thread_launch: { title: "Launch thread", name: "message" },
   t3_thread_send: { title: "Send to thread", name: "message" },
+  t3_thread_wait: { title: "Wait for thread", name: "clock" },
   t3_thread_organize: { title: "Organize thread", name: "message" },
   t3_thread_handoff: { title: "Thread handoff", name: "message" },
   pull_request_create: { title: "Create pull request", name: "git" },

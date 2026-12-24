@@ -1,4 +1,11 @@
-import type { AgentStatus, Json, JSX, Status } from "@stencil-hq/tern";
+import type {
+  AgentStatus,
+  CommentEvent,
+  Json,
+  JSX,
+  Status,
+  UncommentEvent,
+} from "@stencil-hq/tern";
 import {
   toEpochMs,
   type OrchestrationV2ProjectedTurnItem,
@@ -47,20 +54,118 @@ export interface PlanDocComment {
   readonly note: string;
 }
 
-export function extractPlanDocItemId(nodeId: string): string | null {
-  const match = /(?:^|\.)ti_([^.]+)\.pc\.plan_doc$/.exec(nodeId);
-  return match?.[1] ?? null;
-}
-
-export function formatPlanCommentsPrompt(comments: readonly PlanDocComment[]): string {
-  const lines = ["Please revise the proposed plan based on these review comments:"];
+export function formatPlanCommentsPrompt(
+  comments: readonly PlanDocComment[],
+  editedMarkdown?: string,
+): string {
+  const lines = [
+    editedMarkdown
+      ? "Please revise the proposed plan using my inline edits and these review comments:"
+      : "Please revise the proposed plan based on these review comments:",
+  ];
   comments.forEach((c, idx) => {
     const quote = c.quote.trim().replace(/\s+/g, " ");
     lines.push("");
     lines.push(`${idx + 1}. On "${quote}":`);
     lines.push(`   ${c.note.trim()}`);
   });
+  if (editedMarkdown) {
+    lines.push("");
+    lines.push("Updated plan draft:");
+    lines.push("");
+    lines.push(editedMarkdown.trim());
+  }
   return lines.join("\n");
+}
+
+export function formatImplementPlanPrompt(editedMarkdown?: string): string {
+  if (editedMarkdown && editedMarkdown.trim().length > 0) {
+    return `Implement this updated plan:\n\n${editedMarkdown.trim()}`;
+  }
+  return "Implement the plan.";
+}
+
+const CODE_LANG_BY_EXT: Readonly<Record<string, string>> = {
+  ts: "ts",
+  tsx: "tsx",
+  mts: "ts",
+  cts: "ts",
+  js: "js",
+  jsx: "jsx",
+  mjs: "js",
+  cjs: "js",
+  json: "json",
+  jsonc: "json",
+  luau: "lua",
+  lua: "lua",
+  rs: "rust",
+  py: "python",
+  go: "go",
+  sh: "bash",
+  bash: "bash",
+  zsh: "bash",
+  md: "markdown",
+  css: "css",
+  scss: "scss",
+  html: "html",
+  xml: "xml",
+  svg: "xml",
+  yaml: "yaml",
+  yml: "yaml",
+  toml: "toml",
+  sql: "sql",
+  c: "c",
+  h: "c",
+  cc: "cpp",
+  cpp: "cpp",
+  hpp: "cpp",
+  java: "java",
+  kt: "kotlin",
+  swift: "swift",
+  rb: "ruby",
+  nix: "nix",
+  zig: "zig",
+};
+
+function inferCodeLangFromPath(fileName: string): string | undefined {
+  const base = fileName.split("/").pop() ?? fileName;
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0 || dot === base.length - 1) return undefined;
+  return CODE_LANG_BY_EXT[base.slice(dot + 1).toLowerCase()];
+}
+
+export function buildSearchCodeExcerpt(
+  hits: readonly { readonly line?: number; readonly preview?: string }[],
+  limit: number,
+): {
+  readonly text: string;
+  readonly nums: number[];
+  readonly marks: { readonly line: number; readonly tone: "accent" }[];
+} | null {
+  const byLine = new Map<number, string>();
+  for (const hit of hits) {
+    if (
+      typeof hit.line !== "number" ||
+      !Number.isInteger(hit.line) ||
+      hit.line < 1 ||
+      !hit.preview
+    ) {
+      continue;
+    }
+    const trimmed = hit.preview.replace(/\r?\n/g, " ").trimEnd();
+    if (trimmed.length === 0) continue;
+    if (!byLine.has(hit.line)) {
+      byLine.set(hit.line, trimmed.length > 200 ? `${trimmed.slice(0, 199)}…` : trimmed);
+      if (byLine.size >= limit) break;
+    }
+  }
+  if (byLine.size === 0) return null;
+  const sorted = [...byLine.entries()].sort((a, b) => a[0] - b[0]);
+  return {
+    text: sorted.map(([, lineText]) => lineText).join("\n"),
+    nums: sorted.map(([lineNum]) => lineNum),
+    marks: sorted.map(([lineNum]) => ({ line: lineNum, tone: "accent" as const })),
+  };
 }
 
 function isInteractiveJsonValue(value: unknown): value is Json {
@@ -81,6 +186,8 @@ export interface TurnItemRenderCallbacks {
   readonly cwd?: string | null;
   /** True when the thread belongs to a remote T3 Code host (disables local `file://` hrefs). */
   readonly isRemote?: boolean;
+  /** Window clock format preference reported by Tern's `hello` reply (`session.caps.hour12`). */
+  readonly hour12?: boolean;
   /** Map of T3 attachment IDs (plus `toolimg:<itemId>:<idx>` and `mdimg:<path>`) to Tern session blob IDs. */
   readonly attachmentBlobs?: ReadonlyMap<string, string>;
   /** Map of minted signed asset URLs keyed by `html:<id>`, `mcp:<id>`, `rec:<id>`. */
@@ -93,6 +200,8 @@ export interface TurnItemRenderCallbacks {
   readonly supportsJsonNode?: boolean;
   /** Active margin comments on `proposed_plan` `<doc>` items, keyed by `row.sourceItemId`. */
   readonly planComments?: ReadonlyMap<string, readonly PlanDocComment[]>;
+  /** Edited markdown overrides for `proposed_plan` `<doc edit>` items, keyed by `row.sourceItemId`. */
+  readonly planEdits?: ReadonlyMap<string, string>;
   /** Live ANSI output streams for expanded running `command_execution` items, keyed by `row.sourceItemId`. */
   readonly liveCommandOutputs?: ReadonlyMap<string, string>;
   /** Pending runtime request IDs from `projection.runtimeRequests`, ensuring active prompts never collapse as answered. */
@@ -177,12 +286,22 @@ export interface TurnItemRenderCallbacks {
   readonly onOpenShell?: () => void;
   readonly onOpenThreadLink?: (threadId: ThreadId) => void;
   readonly onAnnotatedImage?: (event: AnnotatedImageEvent) => void;
-  readonly onImplementPlan?: (markdown: string) => void;
+  readonly onImplementPlan?: (markdown: string, edited?: boolean) => void;
   readonly onSavePlan?: (markdown: string) => void;
+  readonly onPlanEdit?: (
+    sourceItemId: string,
+    nextMarkdown: string,
+    originalMarkdown: string,
+  ) => void;
+  readonly onPlanResetEdit?: (sourceItemId: string) => void;
+  readonly onPlanEditingChange?: (sourceItemId: string, editing: boolean) => void;
+  readonly onPlanComment?: (sourceItemId: string, event: CommentEvent) => void;
+  readonly onPlanUncomment?: (sourceItemId: string, event: UncommentEvent) => void;
   readonly onSendPlanComments?: (
     sourceItemId: string,
     markdown: string,
     comments: readonly PlanDocComment[],
+    edited?: boolean,
   ) => void;
   readonly onOpenCheckpointDiffs?: (tab: "thread" | "checkpoints") => void;
   readonly onCopyText?: (text: string) => void;
@@ -278,10 +397,14 @@ function computeToolTiming(item: {
   return { took: Math.max(0, endMs - startMs), at: startMs };
 }
 
-function formatShortTime(value: unknown): string | undefined {
+function formatShortTime(value: unknown, hour12?: boolean): string | undefined {
   const ms = toEpochMs(value);
   if (ms === null) return undefined;
-  return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return new Date(ms).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    ...(hour12 !== undefined ? { hour12 } : {}),
+  });
 }
 
 function truncateText(text: string, maxChars: number): string {
@@ -309,7 +432,7 @@ export function renderProjectedTurnItem(
   }
 
   const key = `ti_${row.sourceItemId}`;
-  const time = formatShortTime(item.startedAt ?? item.updatedAt);
+  const time = formatShortTime(item.startedAt ?? item.updatedAt, cb.hour12);
   const useOmp = (cb.skin ?? "omp") === "omp";
 
   if (item.deferredWork && item.deferredWork.cursor && item.deferredWork.itemCount > 0) {
@@ -387,29 +510,33 @@ export function renderProjectedTurnItem(
         cb.attachmentBlobs,
         cb.onAnnotatedImage,
       );
-      const userMenu =
+      const userMenuEntries =
         item.text.length > 0 &&
         (cb.onCopyText || cb.onQuoteText || (cb.onForkFromRun && item.runId))
-          ? {
-              menu: [
-                ...(cb.onCopyText
-                  ? [{ id: "copy-msg", label: "Copy message", icon: "copy" as const }]
-                  : []),
-                ...(cb.onEditUserPrompt && item.text.length > 0
-                  ? [{ id: "edit-msg", label: "Edit & rewind", icon: "pencil" as const }]
-                  : []),
-                ...(cb.onQuoteText
-                  ? [{ id: "quote-msg", label: "Quote into composer", icon: "message" as const }]
-                  : []),
-                ...(cb.onForkFromRun && item.runId
-                  ? [
-                      "-" as const,
-                      { id: "fork-here", label: "Fork thread from here", icon: "branch" as const },
-                    ]
-                  : []),
-              ],
-            }
+          ? [
+              ...(cb.onCopyText
+                ? [
+                    { id: "copy-msg", label: "Copy message", icon: "copy" as const },
+                    { id: "copy", hidden: true },
+                  ]
+                : []),
+              ...(cb.onEditUserPrompt && item.text.length > 0
+                ? [{ id: "edit-msg", label: "Edit & rewind", icon: "pencil" as const }]
+                : []),
+              ...(cb.onQuoteText
+                ? [{ id: "quote-msg", label: "Quote into composer", icon: "message" as const }]
+                : []),
+              ...(cb.onForkFromRun && item.runId
+                ? [
+                    "-" as const,
+                    { id: "fork-here", label: "Fork thread from here", icon: "branch" as const },
+                  ]
+                : []),
+            ]
           : undefined;
+      const userMenu = userMenuEntries
+        ? { menu: userMenuEntries, hold: userMenuEntries }
+        : undefined;
       const prevRunForUser = item.runId ? cb.previousRunIdByRun?.get(item.runId) : undefined;
       const userActionHandlers = userMenu
         ? {
@@ -559,6 +686,8 @@ export function renderProjectedTurnItem(
               ? renderLinkedMd({
                   key: "md",
                   text: displayText,
+                  cwd: cb.cwd,
+                  isRemote: cb.isRemote,
                   onOpenThreadLink: cb.onOpenThreadLink,
                 })
               : null}
@@ -578,6 +707,8 @@ export function renderProjectedTurnItem(
             ? renderLinkedMd({
                 key: "md",
                 text: displayText,
+                cwd: cb.cwd,
+                isRemote: cb.isRemote,
                 onOpenThreadLink: cb.onOpenThreadLink,
               })
             : null}
@@ -615,30 +746,36 @@ export function renderProjectedTurnItem(
               key: "md",
               text: displayMarkdown.length > 0 ? displayMarkdown : isLiveStream ? "…" : "",
               stream: isLiveStream,
+              cwd: cb.cwd,
+              isRemote: cb.isRemote,
               onOpenThreadLink: cb.onOpenThreadLink,
             })
           : null;
-      const asstMenu =
+      const asstMenuEntries =
         !item.streaming &&
         item.text.length > 0 &&
         (cb.onCopyText || cb.onQuoteText || (cb.onForkFromRun && item.runId))
-          ? {
-              menu: [
-                ...(cb.onCopyText
-                  ? [{ id: "copy-msg", label: "Copy Markdown", icon: "copy" as const }]
-                  : []),
-                ...(cb.onQuoteText
-                  ? [{ id: "quote-msg", label: "Quote into composer", icon: "message" as const }]
-                  : []),
-                ...(cb.onForkFromRun && item.runId
-                  ? [
-                      "-" as const,
-                      { id: "fork-here", label: "Fork thread from here", icon: "branch" as const },
-                    ]
-                  : []),
-              ],
-            }
+          ? [
+              ...(cb.onCopyText
+                ? [
+                    { id: "copy-msg", label: "Copy Markdown", icon: "copy" as const },
+                    { id: "copy", hidden: true },
+                  ]
+                : []),
+              ...(cb.onQuoteText
+                ? [{ id: "quote-msg", label: "Quote into composer", icon: "message" as const }]
+                : []),
+              ...(cb.onForkFromRun && item.runId
+                ? [
+                    "-" as const,
+                    { id: "fork-here", label: "Fork thread from here", icon: "branch" as const },
+                  ]
+                : []),
+            ]
           : undefined;
+      const asstMenu = asstMenuEntries
+        ? { menu: asstMenuEntries, hold: asstMenuEntries }
+        : undefined;
       const asstActionHandlers = asstMenu
         ? {
             "copy-msg": () => cb.onCopyText?.(item.text),
@@ -713,7 +850,13 @@ export function renderProjectedTurnItem(
                 onToggle={(ev) => cb.onToggleCollapse(key, ev.collapsed ?? !collapsed)}
               >
                 {item.text.trim().length > 0 ? (
-                  <md key="md" stream={isLiveThought}>
+                  <md
+                    key="md"
+                    icons
+                    stream={isLiveThought}
+                    cwd={!cb.isRemote && cb.cwd ? cb.cwd : undefined}
+                    run={cb.isRemote ? false : undefined}
+                  >
                     {item.text}
                   </md>
                 ) : null}
@@ -804,7 +947,7 @@ export function renderProjectedTurnItem(
           collapsible={hasBody}
           collapsed={collapsed}
           preview={isRunning ? { tail: 10 } : { tail: 6 }}
-          actions={menuItems.length > 0 ? { menu: menuItems } : undefined}
+          actions={menuItems.length > 0 ? { menu: menuItems, hold: menuItems } : undefined}
           onAction={
             menuItems.length > 0
               ? {
@@ -877,6 +1020,23 @@ export function renderProjectedTurnItem(
       const fileHref = cb.isRemote ? undefined : toFileHref(item.fileName, cb.cwd);
       const canOpen = Boolean(cb.onOpenFile) && item.operation !== "delete";
       const timing = computeToolTiming(item);
+      const fileChangeMenuEntries = canOpen
+        ? [
+            { id: "open-file", label: "Open in File block", icon: "file" as const },
+            { id: "preview-file", label: "Preview beside chat", icon: "eye" as const },
+            { id: "open-file-split", label: "Open in new split", icon: "split" as const },
+            { id: "open-file-tab", label: "Open in new tab", icon: "tabs-h" as const },
+            ...(cb.onAskAbout
+              ? [
+                  "-" as const,
+                  { id: "ask-file", label: "Ask agent about file", icon: "message" as const },
+                ]
+              : []),
+            "-" as const,
+            { id: "copy", label: "Copy path", icon: "copy" as const },
+          ]
+        : undefined;
+      const isDiffStreaming = status === "running" || status === "pending";
       return withTspProps(
         <tool
           key={key}
@@ -904,23 +1064,8 @@ export function renderProjectedTurnItem(
                 : undefined
           }
           actions={
-            canOpen
-              ? {
-                  menu: [
-                    { id: "open-file", label: "Open in File block", icon: "file" },
-                    { id: "preview-file", label: "Preview beside chat", icon: "eye" },
-                    { id: "open-file-split", label: "Open in new split", icon: "split" },
-                    { id: "open-file-tab", label: "Open in new tab", icon: "tabs-h" },
-                    ...(cb.onAskAbout
-                      ? [
-                          "-" as const,
-                          { id: "ask-file", label: "Ask agent about file", icon: "message" },
-                        ]
-                      : []),
-                    "-",
-                    { id: "copy", label: "Copy path", icon: "copy" },
-                  ],
-                }
+            fileChangeMenuEntries
+              ? { menu: fileChangeMenuEntries, hold: fileChangeMenuEntries }
               : undefined
           }
           onAction={
@@ -950,7 +1095,13 @@ export function renderProjectedTurnItem(
           {!cb.isRemote && item.operation !== "delete" && isMediaFilePath(item.fileName) ? (
             <media key="media" path={item.fileName} />
           ) : item.diffStr ? (
-            <diff key="diff" path={item.fileName} text={truncateText(item.diffStr, 8000)} />
+            <diff
+              key="diff"
+              path={item.fileName}
+              mode="auto"
+              stream={isDiffStreaming}
+              text={truncateText(item.diffStr, 8000)}
+            />
           ) : item.newStr ? (
             <code key="code" path={item.fileName}>
               {truncateText(item.newStr, 4000)}
@@ -1077,15 +1228,31 @@ export function renderProjectedTurnItem(
                         {String(hits.length)}
                       </badge>
                     </row>
-                    {hits.slice(0, collapsed ? 2 : 5).map((hit, hIdx) =>
-                      hit.preview ? (
-                        <text key={`p_${hIdx}`} tone="muted" truncate="end">
-                          {hit.line
-                            ? `  ${hit.line}: ${hit.preview.trim()}`
-                            : `  ${hit.preview.trim()}`}
-                        </text>
-                      ) : null,
-                    )}
+                    {(() => {
+                      const limit = collapsed ? 2 : 5;
+                      const excerpt = buildSearchCodeExcerpt(hits, limit);
+                      if (excerpt) {
+                        return (
+                          <code
+                            key="hits"
+                            lang={inferCodeLangFromPath(fileName)}
+                            nums={excerpt.nums}
+                            marks={excerpt.marks}
+                          >
+                            {excerpt.text}
+                          </code>
+                        );
+                      }
+                      return hits.slice(0, limit).map((hit, hIdx) =>
+                        hit.preview ? (
+                          <text key={`p_${hIdx}`} tone="muted" truncate="end">
+                            {hit.line
+                              ? `  ${hit.line}: ${hit.preview.trim()}`
+                              : `  ${hit.preview.trim()}`}
+                          </text>
+                        ) : null,
+                      );
+                    })()}
                   </col>
                 );
               })}
@@ -1126,24 +1293,41 @@ export function renderProjectedTurnItem(
           onToggle={(ev) => cb.onToggleCollapse(key, ev.collapsed ?? !collapsed)}
         >
           {count > 0 ? (
-            <col key="ws_res" role="omp.tool.sources" gap="none">
+            <col key="ws_res" gap="xs">
               {results.slice(0, 12).map((res, idx) => {
                 const safeHref =
                   res.url && /^https?:\/\//i.test(res.url.trim()) ? res.url.trim() : undefined;
+                const cleanTitle =
+                  compactSingleLineTarget(res.title ?? res.url ?? "Result", 84) ?? "Result";
+                const cleanSnippet = compactSingleLineTarget(res.snippet, 180);
+                if (safeHref) {
+                  return (
+                    <text
+                      key={`wr_${idx}`}
+                      cite="pill"
+                      spans={[
+                        { t: `${idx + 1}. `, s: "muted" },
+                        {
+                          t: cleanTitle,
+                          href: safeHref,
+                          cite: {
+                            href: safeHref,
+                            title: cleanTitle,
+                            n: idx + 1,
+                            ...(cleanSnippet ? { snippet: cleanSnippet } : {}),
+                          },
+                        },
+                      ]}
+                    />
+                  );
+                }
                 return (
-                  <row
-                    key={`wr_${idx}`}
-                    role="omp.tool.source"
-                    gap="xs"
-                    align="center"
-                    href={safeHref}
-                    actions={safeHref ? { click: "open", menu: ["open", "copy"] } : undefined}
-                  >
+                  <row key={`wr_${idx}`} role="omp.tool.source" gap="xs" align="center">
                     <badge key="n" tone="muted">
                       {String(idx + 1)}
                     </badge>
                     <text key="t" truncate="end" grow={1}>
-                      {compactSingleLineTarget(res.title ?? res.url ?? "Result", 84) ?? "Result"}
+                      {cleanTitle}
                     </text>
                   </row>
                 );

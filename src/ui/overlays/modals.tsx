@@ -12,6 +12,7 @@ export { renderBranchAndPrSheet, renderRemoteFileSheet } from "./sheets.tsx";
 import { isActiveRunStatus, type ModelChoice } from "../../t3/backend.ts";
 import { applyNativeEdit, createDraft } from "../composer/draft.ts";
 import type { MentionCandidate } from "../composer/mentions.ts";
+import { resolveChoiceGlyphLevel } from "../composer/modelOptions.ts";
 import {
   resolveEffortControl,
   resolveExtraModelOptions,
@@ -215,6 +216,7 @@ export function renderUnifiedModelOverlay(input: {
   readonly extraOptions?: readonly ResolvedExtraModelOption[];
   readonly supportedRuntimeModes?: readonly RuntimeMode[];
   readonly supportsPlanMode?: boolean;
+  readonly supportsPickerTap?: boolean;
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
   readonly onScope?: (scope: string) => void;
@@ -307,12 +309,26 @@ export function renderUnifiedModelOverlay(input: {
       ? input.selectedEffortId
       : effectiveEffortControl?.currentId;
 
+  const usedStepIds = new Set<string>();
+  const choiceIdToStepId = new Map<string, string>();
+  const stepIdToChoiceId = new Map<string, string>();
+  const levelSteps = effortChoices.map((c) => {
+    const glyph = resolveChoiceGlyphLevel(c.id, effortChoices);
+    const canUseGlyphId =
+      !usedStepIds.has(glyph) && (glyph !== "auto" || /^(auto|default)$/i.test(c.id));
+    const stepId = canUseGlyphId ? glyph : c.id;
+    usedStepIds.add(stepId);
+    choiceIdToStepId.set(c.id, stepId);
+    stepIdToChoiceId.set(stepId, c.id);
+    return { id: stepId, label: c.label };
+  });
+
   const levelProp: Record<string, import("@stencil-hq/tern").Json> | undefined =
-    effectiveEffortControl && effortChoices.length > 0 && activeEffortId
+    effectiveEffortControl && levelSteps.length > 0 && activeEffortId
       ? {
           label: effectiveEffortControl.descriptor.label || "Thinking",
-          steps: effortChoices.map((c) => ({ id: c.id, label: c.label })),
-          value: activeEffortId,
+          steps: levelSteps,
+          value: choiceIdToStepId.get(activeEffortId) ?? activeEffortId,
           keys: ["left", "right"],
         }
       : undefined;
@@ -337,6 +353,7 @@ export function renderUnifiedModelOverlay(input: {
       size="md"
       layout="rows"
       preview="none"
+      tap={input.supportsPickerTap ? "select" : undefined}
       icon="search"
       placeholder="Search models…"
       noun="models"
@@ -346,6 +363,9 @@ export function renderUnifiedModelOverlay(input: {
       selected={activeModelId}
       current={input.currentModelId ? [input.currentModelId] : undefined}
       total={input.models.length}
+      tabs={tabs}
+      tab={tabs ? activeScope : undefined}
+      strip={stripItems.length > 0 ? { label: "Options", items: stripItems } : undefined}
       items={items}
       order={order}
       actions={[
@@ -373,7 +393,8 @@ export function renderUnifiedModelOverlay(input: {
         },
         level: (ev) => {
           if (typeof ev.value === "string" && effectiveEffortControl) {
-            input.onPickEffort(ev.value, forOtherChoice);
+            const choiceId = stepIdToChoiceId.get(ev.value) ?? ev.value;
+            input.onPickEffort(choiceId, forOtherChoice);
           }
         },
         strip: (ev) => {
@@ -399,9 +420,7 @@ export function renderUnifiedModelOverlay(input: {
     {
       anchor: "composer",
       density: "snug",
-      ...(tabs ? { tabs, tab: activeScope } : {}),
       ...(levelProp ? { level: levelProp } : {}),
-      ...(stripItems.length > 0 ? { strip: { label: "Options", items: stripItems } } : {}),
     },
   );
 }
@@ -412,6 +431,10 @@ function renderSimpleListPicker<T extends string>(spec: {
   title: string;
   noun: string;
   items: PickerItem[];
+  order?: readonly string[];
+  total?: number;
+  window?: { readonly at: number; readonly size: number };
+  tap?: "activate" | "select";
   selected?: T;
   current?: T[];
   query?: string;
@@ -422,6 +445,7 @@ function renderSimpleListPicker<T extends string>(spec: {
   cancel?: string;
   onSelect: (id: T) => void;
   onPick: (id: T) => void;
+  onRange?: (from: number, to: number) => void;
   onClear?: () => void;
   onClose: () => void;
 }): JSX.Element {
@@ -432,6 +456,7 @@ function renderSimpleListPicker<T extends string>(spec: {
       size={spec.size}
       layout="rows"
       preview="none"
+      tap={spec.tap}
       title={spec.title}
       noun={spec.noun}
       placeholder={spec.placeholder}
@@ -441,8 +466,10 @@ function renderSimpleListPicker<T extends string>(spec: {
       focus="list"
       selected={spec.selected}
       current={spec.current}
+      total={spec.total}
       items={spec.items}
-      order={spec.items.map((item) => item.id)}
+      order={spec.order ?? spec.items.map((item) => item.id)}
+      window={spec.window}
       empty={spec.empty}
       actions={[
         { id: primaryId, label: primaryLabel, keys: ["enter"], primary: true },
@@ -450,6 +477,7 @@ function renderSimpleListPicker<T extends string>(spec: {
       ]}
       onSelect={(ev) => spec.onSelect(ev.item as T)}
       onActivate={(ev) => spec.onPick(ev.item as T)}
+      onRange={spec.onRange ? (ev) => spec.onRange?.(ev.from, ev.to) : undefined}
       onAction={{
         [primaryId]: () => spec.selected && spec.onPick(spec.selected),
         ...(spec.onClear ? { clear: spec.onClear } : {}),
@@ -463,6 +491,7 @@ export function renderRuntimeModePicker(input: {
   readonly currentMode: RuntimeMode;
   readonly selectedId: RuntimeMode;
   readonly supportedModes?: readonly RuntimeMode[];
+  readonly supportsPickerTap?: boolean;
   readonly onSelect: (mode: RuntimeMode) => void;
   readonly onPick: (mode: RuntimeMode) => void;
   readonly onClose: () => void;
@@ -484,6 +513,7 @@ export function renderRuntimeModePicker(input: {
       size="md"
       layout="cards"
       preview="none"
+      tap={input.supportsPickerTap ? "select" : undefined}
       title="Runtime permission mode"
       icon="shield"
       noun="modes"
@@ -537,7 +567,7 @@ export function renderMentionPopup(input: {
     if (hit) input.onPick(hit);
   };
 
-  return withTspProps(
+  return (
     <overlay
       key="mention_popup"
       role="omp.autocomplete"
@@ -545,6 +575,7 @@ export function renderMentionPopup(input: {
       size="md"
       head={`${prefix}${input.query || "…"}`}
       meta="Tab / Enter to insert"
+      actions={input.onClose ? { outside: "close" } : undefined}
       end={
         input.onClose ? (
           <button
@@ -588,10 +619,12 @@ export function renderMentionPopup(input: {
           />
         ))}
       </list>
-    </overlay>,
-    { lightDismiss: true },
+    </overlay>
   );
 }
+
+const ATTACH_WINDOW_THRESHOLD = 80;
+const ATTACH_WINDOW_DEFAULT_COUNT = 60;
 
 export function renderAttachFilePicker(input: {
   readonly cwd: string;
@@ -599,23 +632,44 @@ export function renderAttachFilePicker(input: {
   readonly query: string;
   readonly selectedPath?: string;
   readonly loading: boolean;
+  readonly supportsWindow?: boolean;
+  readonly supportsPickerTap?: boolean;
+  readonly windowRange?: { readonly at: number; readonly count: number };
+  readonly onRange?: (from: number, to: number) => void;
   readonly onSelect: (relPath: string) => void;
   readonly onPick: (relPath: string) => void;
   readonly onClear: () => void;
   readonly onClose: () => void;
 }): JSX.Element {
-  const items: PickerItem[] = input.entries
-    .filter((e) => e.kind === "file")
-    .map((entry) => ({
-      id: entry.path,
-      label: entry.path.split("/").pop() ?? entry.path,
-      detail: entry.path,
-      icon: /\.(png|jpe?g|webp|gif|svg)$/i.test(entry.path) ? "file-image" : "file",
-    }));
+  const allFiles = input.entries.filter((e) => e.kind === "file");
   const selectedId =
-    input.selectedPath && items.some((item) => item.id === input.selectedPath)
+    input.selectedPath && allFiles.some((entry) => entry.path === input.selectedPath)
       ? input.selectedPath
-      : items[0]?.id;
+      : allFiles[0]?.path;
+
+  const toItem = (entry: ProjectEntry): PickerItem => ({
+    id: entry.path,
+    label: entry.path.split("/").pop() ?? entry.path,
+    detail: entry.path,
+    icon: /\.(png|jpe?g|webp|gif|svg)$/i.test(entry.path) ? "file-image" : "file",
+  });
+
+  const useWindow = input.supportsWindow === true && allFiles.length > ATTACH_WINDOW_THRESHOLD;
+  let items: PickerItem[];
+  let order: string[] | undefined;
+  let windowProp: { readonly at: number; readonly size: number } | undefined;
+
+  if (useWindow) {
+    const count = Math.max(20, input.windowRange?.count ?? ATTACH_WINDOW_DEFAULT_COUNT);
+    const maxStart = Math.max(0, allFiles.length - count);
+    const at = Math.max(0, Math.min(maxStart, input.windowRange?.at ?? 0));
+    const slice = allFiles.slice(at, Math.min(allFiles.length, at + count));
+    items = slice.map(toItem);
+    order = items.map((item) => item.id);
+    windowProp = { at, size: allFiles.length };
+  } else {
+    items = allFiles.map(toItem);
+  }
 
   return renderSimpleListPicker({
     key: "attach_file_picker",
@@ -625,7 +679,11 @@ export function renderAttachFilePicker(input: {
     placeholder: "Filter files… (tip: @file mentions or paste images directly in composer)",
     query: input.query,
     state: input.loading ? "loading" : "ready",
+    total: allFiles.length,
     items,
+    order,
+    window: windowProp,
+    tap: input.supportsPickerTap ? "select" : undefined,
     selected: selectedId,
     empty: input.loading
       ? "Loading workspace files…"
@@ -635,6 +693,7 @@ export function renderAttachFilePicker(input: {
     primary: ["attach", "Attach"],
     onSelect: input.onSelect,
     onPick: input.onPick,
+    onRange: useWindow ? input.onRange : undefined,
     onClear: input.onClear,
     onClose: input.onClose,
   });
@@ -660,12 +719,13 @@ export function renderProjectPicker(input: {
     filtered.find((p) => p.id === input.currentProjectId)?.id ??
     filtered[0]?.id;
 
-  return withTspProps(
+  return (
     <overlay
       key="proj_picker"
       modal
       size="md"
       head="Switch project"
+      actions={{ outside: "close" }}
       foot={
         <row key="pp_foot" gap="sm" align="center">
           <text key="pp_h" tone="muted">
@@ -722,8 +782,7 @@ export function renderProjectPicker(input: {
           )}
         </scroll>
       </col>
-    </overlay>,
-    { lightDismiss: true },
+    </overlay>
   );
 }
 
@@ -743,23 +802,37 @@ export function renderActionPalette(input: {
     ? input.selectedId
     : filtered[0]?.id;
 
-  const groupOrder: string[] = [];
-  const seenGroups = new Set<string>();
-  for (const item of filtered) {
-    if (!seenGroups.has(item.group)) {
-      seenGroups.add(item.group);
-      groupOrder.push(item.group);
-    }
-  }
-  const groups: PickerGroup[] = groupOrder.map((g) => ({ group: g, label: g }));
-
   const pickerItems: PickerItem[] = filtered.map((item) => ({
     id: item.id,
     label: item.label,
     detail: item.detail,
-    group: item.group,
     ...(item.shortcut ? { badges: [{ text: item.shortcut, tone: "muted" as const }] } : {}),
   }));
+
+  const order: (string | PickerGroup)[] = [];
+  if (input.query.trim().length === 0) {
+    const countsByGroup = new Map<string, number>();
+    for (const item of filtered) {
+      countsByGroup.set(item.group, (countsByGroup.get(item.group) ?? 0) + 1);
+    }
+    const showGroupHeaders = countsByGroup.size > 1;
+    let lastGroup: string | undefined;
+    for (const item of filtered) {
+      if (showGroupHeaders && item.group !== lastGroup) {
+        lastGroup = item.group;
+        order.push({
+          group: item.group,
+          label: item.group,
+          count: countsByGroup.get(item.group)!,
+        });
+      }
+      order.push(item.id);
+    }
+  } else {
+    for (const item of filtered) {
+      order.push(item.id);
+    }
+  }
 
   return withTspProps(
     <picker
@@ -778,7 +851,7 @@ export function renderActionPalette(input: {
       state="ready"
       empty="No matching actions"
       items={pickerItems}
-      order={pickerItems.map((i) => i.id)}
+      order={order}
       actions={[
         {
           id: "run",
@@ -803,7 +876,7 @@ export function renderActionPalette(input: {
         close: () => input.onClose(),
       }}
     />,
-    { anchor: "composer", groups: groups as unknown as import("@stencil-hq/tern").Json },
+    { anchor: "composer" },
   );
 }
 
@@ -843,7 +916,7 @@ export function renderSecretSheet(input: {
     input.onClose();
   };
 
-  return withTspProps(
+  return (
     <overlay
       key="secret_sheet"
       side="bottom"
@@ -851,6 +924,7 @@ export function renderSecretSheet(input: {
       modal
       head={`Enter secret · ${input.label}`}
       meta="Tab next field · Enter save · Esc cancel"
+      actions={{ outside: "close" }}
       end={
         <button key="close_sec" size="sm" variant="quiet" keys={["esc"]} onClick={handleClose}>
           Cancel
@@ -921,7 +995,6 @@ export function renderSecretSheet(input: {
           </button>
         </buttons>
       </col>
-    </overlay>,
-    { lightDismiss: true },
+    </overlay>
   );
 }

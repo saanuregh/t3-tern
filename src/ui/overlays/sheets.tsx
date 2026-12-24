@@ -7,7 +7,6 @@ import type {
   VcsRef,
 } from "../../t3/contracts.ts";
 import { applyNativeEdit, createDraft } from "../composer/draft.ts";
-import { withTspProps } from "../tern/tspProps.ts";
 import { extractListItemKey, listItemNodeId } from "./modals.tsx";
 
 const BRANCH_LIST_NODE_ID = "layer.branch_pr_sheet.bp_root.bp_br.bp_scroll.bp_list";
@@ -35,7 +34,7 @@ export function renderRemoteFileSheet(input: {
         : `${input.file.byteLength} B`
       : null;
 
-  return withTspProps(
+  return (
     <overlay
       key="remote_file_sheet"
       side="right"
@@ -44,6 +43,7 @@ export function renderRemoteFileSheet(input: {
       modal
       head={displayPath}
       meta={input.hostLabel}
+      actions={{ outside: "close" }}
       end={
         <button
           key="rfs_close"
@@ -122,20 +122,40 @@ export function renderRemoteFileSheet(input: {
         ) : input.file ? (
           <scroll key="rfs_scroll" grow={1}>
             {isMarkdown ? (
-              <md key="rfs_md">{input.file.contents}</md>
+              <md key="rfs_md" icons run={input.isRemote ? false : undefined}>
+                {input.file.contents}
+              </md>
             ) : (
-              withTspProps(
-                <code key="rfs_code" path={displayPath}>
-                  {input.file.contents}
-                </code>,
-                { lines: true },
-              )
+              (() => {
+                const lineCount = input.file.contents.split("\n").length;
+                const validTargetLine =
+                  typeof input.line === "number" &&
+                  Number.isInteger(input.line) &&
+                  input.line >= 1 &&
+                  input.line <= lineCount
+                    ? input.line
+                    : undefined;
+                return (
+                  <code
+                    key="rfs_code"
+                    path={displayPath}
+                    numbers
+                    marks={
+                      validTargetLine !== undefined
+                        ? [{ line: validTargetLine, tone: "accent" }]
+                        : undefined
+                    }
+                    overview={validTargetLine !== undefined || lineCount > 40 ? true : undefined}
+                  >
+                    {input.file.contents}
+                  </code>
+                );
+              })()
             )}
           </scroll>
         ) : null}
       </col>
-    </overlay>,
-    { lightDismiss: true },
+    </overlay>
   );
 }
 
@@ -178,7 +198,7 @@ export function renderBranchAndPrSheet(input: {
       ? input.selectedRef
       : filteredRefs[0]?.name;
 
-  return withTspProps(
+  return (
     <overlay
       key="branch_pr_sheet"
       side="right"
@@ -187,6 +207,7 @@ export function renderBranchAndPrSheet(input: {
       modal
       head="Git branch & PR"
       meta={input.currentBranch}
+      actions={{ outside: "close" }}
       end={
         <button
           key="bp_close"
@@ -451,7 +472,6 @@ export function renderBranchAndPrSheet(input: {
           </col>
         )}
       </col>
-    </overlay>,
-    { lightDismiss: true },
+    </overlay>
   );
 }

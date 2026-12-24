@@ -315,7 +315,7 @@ end
 
 local function open_card_menu(ui: any, t: InboxThread, bucket: string, ev: any)
 	-- Render an in-DOM context menu inside the sidebar instead of calling `ui.menu`
-	-- (which triggers Tern 1.0.1's `stencil-freeze` main-thread lockup inside `sidebar.panel`).
+	-- (host-drawn popups are not supported inside `sidebar.panel` window mounts).
 	local cy = if type(ev) == "table" and type(ev.clientY) == "number" then ev.clientY else nil
 	local pos = if cy ~= nil
 		then (if cy < 260 then "top" elseif cy > 500 then "bot" else "mid")

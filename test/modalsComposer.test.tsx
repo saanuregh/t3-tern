@@ -5,11 +5,15 @@ import type { ModelChoice, T3Backend } from "../src/t3/backend.ts";
 import type { OrchestrationProjectShell, ProjectId, RunId, ThreadId } from "../src/t3/contracts.ts";
 import { createDraft } from "../src/ui/composer/draft.ts";
 import {
+  mapEffortToGlyphLevel,
   resolveComposerProviderQualifier,
   resolveComposerProviderQualifierIcon,
+  resolveEffortControl,
 } from "../src/ui/composer/modelOptions.ts";
 import {
   filterModelsForPicker,
+  renderActionPalette,
+  renderAttachFilePicker,
   renderBranchAndPrSheet,
   renderMentionPopup,
   renderProjectPicker,
@@ -17,6 +21,7 @@ import {
   renderSecretSheet,
   renderUnifiedModelOverlay,
 } from "../src/ui/overlays/modals.tsx";
+import { renderThreadSearchSheet } from "../src/ui/overlays/quickModals.tsx";
 import {
   renderOmpWorkTapeOverlay,
   renderQuietSubagentsPill,
@@ -165,6 +170,7 @@ describe("native model picker, project picker, and composer dock", () => {
         currentId: "high",
         currentLabel: "High",
         glyphLevel: "high",
+        glyphLevels: ["low", "high"],
       },
       selectedEffortId: "high",
       fastModeControl: {
@@ -1343,5 +1349,466 @@ describe("native model picker, project picker, and composer dock", () => {
     expect(noPlanItems.some((i) => i.id === "plan")).toBe(false);
     expect(noPlanItems.some((i) => i.id === "perm:auto-accept-edits")).toBe(false);
     expect(noPlanItems.some((i) => i.id === "perm:auto" && i.checked === true)).toBe(true);
+  });
+
+  test("Tern 1.0.3 effort levels, tray capability fallback, grouped action palette, and outside-close overlays", () => {
+    // 1. mapEffortToGlyphLevel handles "persistent" and resolveEffortControl deduplicates glyphLevels
+    expect(mapEffortToGlyphLevel("persistent")).toBe("persistent");
+    const ctrl = resolveEffortControl(
+      {
+        providers: [
+          {
+            instanceId: "prov_1",
+            models: [
+              {
+                slug: "model_1",
+                capabilities: {
+                  optionDescriptors: [
+                    {
+                      id: "effort",
+                      label: "Effort",
+                      type: "select",
+                      options: [
+                        { id: "low", label: "Low" },
+                        { id: "medium", label: "Medium", isDefault: true },
+                        { id: "high", label: "High" },
+                        { id: "persistent", label: "Persistent" },
+                      ],
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      } as never,
+      { instanceId: "prov_1" as never, model: "model_1" },
+    );
+    expect(ctrl?.glyphLevels).toEqual(["low", "medium", "high", "persistent"]);
+
+    // 2. Composer passes levels onto <effort> and falls back to t3.agents.pill when supportsTray is false
+    const activeProj = {
+      thread: { activeProviderThreadId: null },
+      providerThreads: [],
+      runs: [],
+      turnItems: [],
+      subagents: [
+        {
+          id: "sub_live",
+          driver: "claudeAgent",
+          origin: "app_owned",
+          prompt: "Audit build",
+          status: "running",
+          childThreadId: null,
+          startedAt: "2026-12-23T10:00:00.000Z",
+        },
+      ],
+    } as never;
+
+    const dockWithTray = renderThreadComposerDock(
+      makeBaseDockProps({
+        effortControl: ctrl,
+        supportsTray: true,
+        projection: activeProj,
+      }),
+    );
+    const effortNode = findNode(dockWithTray, (n) => n.kind === "effort");
+    expect((effortNode?.props as Record<string, unknown> | undefined)?.levels).toEqual([
+      "low",
+      "medium",
+      "high",
+      "persistent",
+    ]);
+    expect(
+      findNode(dockWithTray, (n) => (n.props as Record<string, unknown>)?.role === "omp.tray"),
+    ).not.toBeNull();
+
+    const dockNoTray = renderThreadComposerDock(
+      makeBaseDockProps({
+        effortControl: ctrl,
+        supportsTray: false,
+        projection: activeProj,
+      }),
+    );
+    expect(
+      findNode(dockNoTray, (n) => (n.props as Record<string, unknown>)?.role === "omp.tray"),
+    ).toBeNull();
+    expect(
+      findNode(dockNoTray, (n) => (n.props as Record<string, unknown>)?.role === "t3.agents.pill"),
+    ).not.toBeNull();
+
+    // 3. Action palette emits PickerGroup headers in order when unfiltered, and keeps flat relevance order when filtered
+    const paletteItems = [
+      { id: "a1", label: "Model", detail: "Pick model", group: "Thread", run: () => {} },
+      { id: "a2", label: "Diffs", detail: "Open diffs", group: "Inspect", run: () => {} },
+      { id: "a3", label: "Diff model", detail: "Compare", group: "Thread", run: () => {} },
+    ];
+    const palette = renderActionPalette({
+      items: paletteItems,
+      query: "",
+      selectedId: "a1",
+      onSelect: () => {},
+      onPick: () => {},
+      onClear: () => {},
+      onClose: () => {},
+    }) as unknown as Record<string, unknown>;
+    const pProps = (palette.props ?? {}) as Record<string, unknown>;
+    expect(pProps.groups).toBeUndefined();
+    expect(pProps.order).toEqual([
+      { group: "Thread", label: "Thread", count: 2 },
+      "a1",
+      "a3",
+      { group: "Inspect", label: "Inspect", count: 1 },
+      "a2",
+    ]);
+    const pItems = (pProps.items ?? []) as Record<string, unknown>[];
+    expect(pItems.every((i) => !("group" in i))).toBe(true);
+
+    const filteredPalette = renderActionPalette({
+      items: paletteItems,
+      query: "diff",
+      selectedId: undefined,
+      onSelect: () => {},
+      onPick: () => {},
+      onClear: () => {},
+      onClose: () => {},
+    }) as unknown as Record<string, unknown>;
+    const fpOrder = ((filteredPalette.props ?? {}) as Record<string, unknown>).order as unknown[];
+    expect(fpOrder.every((entry) => typeof entry === "string")).toBe(true);
+    expect(fpOrder).toEqual(["a2", "a3"]);
+
+    // 4. Overlays use typed actions.outside="close" instead of legacy lightDismiss
+    const projectOverlay = renderProjectPicker({
+      projects: [],
+      currentProjectId: null,
+      query: "",
+      selectedId: undefined,
+      onSelect: () => {},
+      onPick: () => {},
+      onClear: () => {},
+      onClose: () => {},
+    }) as unknown as Record<string, unknown>;
+    const poProps = (projectOverlay.props ?? {}) as Record<string, unknown>;
+    expect((poProps.actions as { outside?: string } | undefined)?.outside).toBe("close");
+    expect(poProps.lightDismiss).toBeUndefined();
+
+    // 5. Model picker keeps snug preview="none" and sets tap="select" when supportsPickerTap is enabled
+    const modelTap = renderUnifiedModelOverlay({
+      models: [
+        {
+          id: "claude::opus",
+          providerInstanceId: "claude" as ModelChoice["providerInstanceId"],
+          providerLabel: "Claude",
+          driver: "claudeAgent",
+          model: "claude-opus-4-6",
+          name: "Claude Opus 4.6",
+          ready: true,
+        },
+      ],
+      currentModelId: "claude::opus",
+      query: "",
+      selectedModelId: "claude::opus",
+      effortControl: ctrl,
+      selectedEffortId: "medium",
+      fastModeControl: null,
+      supportsPickerTap: true,
+      runtimeMode: "auto",
+      interactionMode: "default",
+      onSelectModel: () => {},
+      onPickModel: () => {},
+      onPickEffort: () => {},
+      onToggleFast: () => {},
+      onPickRuntimeMode: () => {},
+      onTogglePlan: () => {},
+      onClearQuery: () => {},
+      onClose: () => {},
+    }) as unknown as Record<string, unknown>;
+    const mtProps = (modelTap.props ?? {}) as Record<string, unknown>;
+    expect(mtProps.preview).toBe("none");
+    expect(mtProps.tap).toBe("select");
+
+    // 5b. Antigravity top-step `xhigh` ("Extra") maps to blazing `max` glyph in composer & picker slider,
+    //     while translating slider picks back to the real `"xhigh"` option ID; Claude keeps `xhigh` distinct from `max`
+    const agConfig = {
+      providers: [
+        {
+          instanceId: "antigravity",
+          driver: "antigravity",
+          displayName: "Antigravity",
+          enabled: true,
+          status: "ready",
+          models: [
+            {
+              slug: "gemini-4-neon",
+              name: "Gemini Neon",
+              capabilities: {
+                optionDescriptors: [
+                  {
+                    id: "thought_level",
+                    label: "Thinking Level",
+                    type: "select",
+                    currentValue: "xhigh",
+                    options: [
+                      { id: "low", label: "Low" },
+                      { id: "medium", label: "Medium" },
+                      { id: "high", label: "High" },
+                      { id: "xhigh", label: "Extra" },
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
+        },
+        {
+          instanceId: "claudeAgent",
+          driver: "claudeAgent",
+          displayName: "Claude",
+          enabled: true,
+          status: "ready",
+          models: [
+            {
+              slug: "claude-opus-5-5",
+              name: "Claude Opus 5.5",
+              capabilities: {
+                optionDescriptors: [
+                  {
+                    id: "effort",
+                    label: "Reasoning",
+                    type: "select",
+                    currentValue: "xhigh",
+                    options: [
+                      { id: "low", label: "Low" },
+                      { id: "medium", label: "Medium" },
+                      { id: "high", label: "High" },
+                      { id: "xhigh", label: "Extra High" },
+                      { id: "max", label: "Max" },
+                      { id: "ultrathink", label: "Ultrathink" },
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    } as never;
+
+    const agEffort = resolveEffortControl(agConfig, {
+      instanceId: "antigravity" as never,
+      model: "gemini-4-neon",
+      options: [{ id: "thought_level", value: "xhigh" }],
+    });
+    expect(agEffort?.glyphLevel).toBe("max");
+    expect(agEffort?.glyphLevels).toEqual(["low", "medium", "high", "max"]);
+
+    const claudeXhigh = resolveEffortControl(agConfig, {
+      instanceId: "claudeAgent" as never,
+      model: "claude-opus-5-5",
+      options: [{ id: "effort", value: "xhigh" }],
+    });
+    expect(claudeXhigh?.glyphLevel).toBe("xhigh");
+    const claudeUltra = resolveEffortControl(agConfig, {
+      instanceId: "claudeAgent" as never,
+      model: "claude-opus-5-5",
+      options: [{ id: "effort", value: "ultrathink" }],
+    });
+    expect(claudeUltra?.glyphLevel).toBe("max");
+
+    const pickedEfforts: string[] = [];
+    const agPicker = renderUnifiedModelOverlay({
+      serverConfig: agConfig,
+      currentModelSelection: {
+        instanceId: "antigravity" as never,
+        model: "gemini-4-neon",
+        options: [{ id: "thought_level", value: "xhigh" }],
+      },
+      models: [
+        {
+          id: "antigravity::gemini-4-neon",
+          providerInstanceId: "antigravity" as ModelChoice["providerInstanceId"],
+          providerLabel: "Antigravity",
+          driver: "antigravity",
+          model: "gemini-4-neon",
+          name: "Gemini Neon",
+          ready: true,
+        },
+      ],
+      currentModelId: "antigravity::gemini-4-neon",
+      query: "",
+      selectedModelId: "antigravity::gemini-4-neon",
+      effortControl: agEffort,
+      selectedEffortId: "xhigh",
+      fastModeControl: null,
+      runtimeMode: "auto",
+      interactionMode: "default",
+      onSelectModel: () => {},
+      onPickModel: () => {},
+      onPickEffort: (id) => pickedEfforts.push(id),
+      onToggleFast: () => {},
+      onPickRuntimeMode: () => {},
+      onTogglePlan: () => {},
+      onClearQuery: () => {},
+      onClose: () => {},
+    }) as unknown as Record<string, unknown>;
+    const agLevel = ((agPicker.props ?? {}) as Record<string, unknown>).level as {
+      value: string;
+      steps: Array<{ id: string; label: string }>;
+    };
+    expect(agLevel.value).toBe("max");
+    expect(agLevel.steps).toEqual([
+      { id: "low", label: "Low" },
+      { id: "medium", label: "Medium" },
+      { id: "high", label: "High" },
+      { id: "max", label: "Extra" },
+    ]);
+    (
+      (agPicker.handlers as Record<string, unknown>)?.onAction as Record<
+        string,
+        (ev: { value: string }) => void
+      >
+    )?.level?.({ value: "max" });
+    expect(pickedEfforts).toEqual(["xhigh"]);
+
+    // 6. Attach file picker virtualizes large file lists via window + onRange + tap="select"
+    const manyEntries = Array.from({ length: 120 }, (_, i) => ({
+      path: `src/file-${String(i).padStart(3, "0")}.ts`,
+      kind: "file" as const,
+      score: 1,
+    }));
+    const requestedRanges: Array<[number, number]> = [];
+    const attachWindowed = renderAttachFilePicker({
+      cwd: "/work/app",
+      entries: manyEntries,
+      query: "",
+      selectedPath: "src/file-025.ts",
+      loading: false,
+      supportsWindow: true,
+      supportsPickerTap: true,
+      windowRange: { at: 20, count: 30 },
+      onRange: (from, to) => requestedRanges.push([from, to]),
+      onSelect: () => {},
+      onPick: () => {},
+      onClear: () => {},
+      onClose: () => {},
+    }) as unknown as Record<string, unknown>;
+    const awProps = (attachWindowed.props ?? {}) as Record<string, unknown>;
+    expect(awProps.window).toEqual({ at: 20, size: 120 });
+    expect(awProps.total).toBe(120);
+    expect(awProps.tap).toBe("select");
+    expect((awProps.items as unknown[]).length).toBe(30);
+    (
+      attachWindowed.handlers as { onRange?: (ev: { from: number; to: number }) => void }
+    )?.onRange?.({ from: 40, to: 80 });
+    expect(requestedRanges).toEqual([[40, 80]]);
+
+    // 7. Composer status segs attach structured hovercards (context window, PR, issue)
+    const dockHover = renderThreadComposerDock(
+      makeBaseDockProps({
+        ctxMeter: { value: 0.42, label: "42%", total: "200k" },
+        ctxUsage: {
+          usedTokens: 84_000,
+          maxTokens: 200_000,
+          inputTokens: 70_000,
+          outputTokens: 14_000,
+        },
+        primaryPr: {
+          number: 99,
+          url: "https://github.com/org/repo/pull/99",
+          snapshot: { title: "Upgrade Tern SDK", state: "OPEN", checksState: "SUCCESS" } as never,
+        },
+        linkedIssues: [
+          {
+            displayKey: "ENG-42",
+            title: "Adopt Tern 1.0.3",
+            url: "https://linear.app/issue/ENG-42",
+          },
+        ],
+      }),
+    );
+    const ctxSeg = findNode(
+      dockHover,
+      (n) => (n.props as Record<string, unknown>)?.key === "foot_ctx",
+    );
+    const prSeg = findNode(
+      dockHover,
+      (n) => (n.props as Record<string, unknown>)?.key === "foot_pr",
+    );
+    const issSeg = findNode(
+      dockHover,
+      (n) => (n.props as Record<string, unknown>)?.key === "foot_iss_0",
+    );
+    expect(JSON.stringify((ctxSeg?.props as Record<string, unknown>)?.hovercard)).toContain(
+      "Context window",
+    );
+    expect(JSON.stringify((prSeg?.props as Record<string, unknown>)?.hovercard)).toContain(
+      "Upgrade Tern SDK",
+    );
+    expect(JSON.stringify((issSeg?.props as Record<string, unknown>)?.hovercard)).toContain(
+      "Adopt Tern 1.0.3",
+    );
+
+    // 8. Find-in-thread embeds Prev/Next match buttons natively inside <input buttons>
+    const stepped: number[] = [];
+    const searchSheet = renderThreadSearchSheet({
+      query: "foo",
+      loading: false,
+      error: null,
+      result: {
+        totalMatches: 3,
+        activeIndex: 0,
+        matches: [
+          { itemId: "i1", snippet: "foo 1" },
+          { itemId: "i2", snippet: "foo 2" },
+        ],
+      } as never,
+      selectedIndex: 0,
+      onChangeQuery: () => {},
+      onSelectIndex: () => {},
+      onStep: (d) => stepped.push(d),
+      onCopySnippet: () => {},
+      onClose: () => {},
+    }) as unknown as Record<string, unknown>;
+    const searchInput = findNode(searchSheet, (n) => n.kind === "input");
+    const inputButtons = ((searchInput?.props as Record<string, unknown>)?.buttons ?? []) as Array<{
+      act: string;
+    }>;
+    expect(inputButtons.map((b) => b.act)).toEqual(["prev", "next"]);
+    const inputOnAction = (searchInput?.handlers as Record<string, unknown>)?.onAction as Record<
+      string,
+      () => void
+    >;
+    inputOnAction.prev?.();
+    inputOnAction.next?.();
+    expect(stepped).toEqual([-1, 1]);
+
+    // 9. Pending composer attachments strip scopes transition="layout" with stable motionKeys
+    const attDock = renderThreadComposerDock(
+      makeBaseDockProps({
+        pendingAttachments: [
+          {
+            id: "att-1",
+            type: "image",
+            name: "diagram.png",
+            mimeType: "image/png",
+            sizeBytes: 1200,
+          },
+          {
+            id: "att-2",
+            type: "file",
+            name: "notes.md",
+            mimeType: "text/markdown",
+            sizeBytes: 340,
+          },
+        ],
+      }),
+    );
+    const attRow = findNode(
+      attDock,
+      (n) => (n.props as Record<string, unknown>)?.key === "pending_imgs",
+    );
+    expect((attRow?.props as Record<string, unknown>)?.transition).toBe("layout");
+    const attChildren = (attRow?.children ?? []) as Array<{ props?: Record<string, unknown> }>;
+    expect(attChildren.map((c) => c.props?.motionKey)).toEqual(["att_att-1", "att_att-2"]);
   });
 });

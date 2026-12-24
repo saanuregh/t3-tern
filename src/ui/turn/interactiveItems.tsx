@@ -1,10 +1,4 @@
-import {
-  node,
-  type AgentStatus,
-  type ChecklistStatus,
-  type JSX,
-  type Status,
-} from "@stencil-hq/tern";
+import { type AgentStatus, type ChecklistStatus, type JSX, type Status } from "@stencil-hq/tern";
 import type {
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2TurnItem,
@@ -64,6 +58,7 @@ export function renderInteractiveTurnItem(
               ? ("denied" as const)
               : undefined;
       if (!isPending) {
+        const isExpired = (item.status as string) === "expired";
         return (
           <tool
             key={key}
@@ -71,8 +66,10 @@ export function renderInteractiveTurnItem(
             title={isCmd ? "Run" : "Approval"}
             target={headerTarget}
             targetKind={isCmd && !isLongOrMultilineCmd ? "command" : undefined}
-            status={ctx.mapToolStatus(item.status)}
+            status={isExpired ? "done" : ctx.mapToolStatus(item.status)}
             approved={approvedChip}
+            expired={isExpired || undefined}
+            note={isExpired ? "timed out" : undefined}
             frame="inline"
           />
         );
@@ -174,6 +171,20 @@ export function renderInteractiveTurnItem(
       const draftAnswers = cb.questionDrafts.get(item.requestId) ?? {};
       if (!isPending) {
         const resolvedAnswers = item.answers ?? {};
+        const isExpired =
+          (item.status as string) === "expired" && Object.keys(resolvedAnswers).length === 0;
+        if (isExpired) {
+          return (
+            <tool
+              key={key}
+              title="Questions"
+              status="done"
+              expired
+              note="timed out"
+              frame="inline"
+            />
+          );
+        }
         const qaItems = item.questions.map((q) => {
           const raw = resolvedAnswers[q.id];
           const val = Array.isArray(raw) ? raw.join(", ") : typeof raw === "string" ? raw : "—";
@@ -396,22 +407,38 @@ export function renderInteractiveTurnItem(
 
     case "proposed_plan": {
       const comments = cb.planComments?.get(row.sourceItemId) ?? [];
+      const editedMarkdown = cb.planEdits?.get(row.sourceItemId);
+      const activeMarkdown = editedMarkdown ?? item.markdown;
+      const isEdited = editedMarkdown !== undefined && editedMarkdown !== item.markdown;
       const useDoc = cb.supportsDocNode === true;
       const isPrimaryPlan = cb.primaryPendingAskId === `plan:${row.sourceItemId}`;
-      const lineCount = item.markdown.split("\n").length;
+      const lineCount = activeMarkdown.split("\n").length;
       const isLongPlan = lineCount > 18;
       const collapseKey = `plan_collapse:${row.sourceItemId}`;
       const isCollapsed = isLongPlan && (cb.collapsedOverrides.get(collapseKey) ?? false);
       const previewMarkdown = isCollapsed
-        ? `${item.markdown.split("\n").slice(0, 12).join("\n")}\n\n_… ${lineCount - 12} more lines_`
-        : item.markdown;
+        ? `${activeMarkdown.split("\n").slice(0, 12).join("\n")}\n\n_… ${lineCount - 12} more lines_`
+        : activeMarkdown;
       return (
         <card
           key={key}
           head="Proposed plan"
+          meta={isEdited ? "Edited" : undefined}
           tone="accent"
           end={
             <buttons key="ptools" size="sm">
+              {isEdited && cb.onPlanResetEdit ? (
+                <button
+                  key="reset_plan"
+                  size="sm"
+                  variant="quiet"
+                  icon="undo"
+                  title="Discard inline edits and restore original plan"
+                  onClick={() => cb.onPlanResetEdit?.(row.sourceItemId)}
+                >
+                  Reset
+                </button>
+              ) : null}
               {cb.onCopyText ? (
                 <button
                   key="copy_plan"
@@ -419,7 +446,7 @@ export function renderInteractiveTurnItem(
                   variant="quiet"
                   icon="copy"
                   title="Copy plan markdown"
-                  onClick={() => cb.onCopyText?.(item.markdown)}
+                  onClick={() => cb.onCopyText?.(activeMarkdown)}
                 >
                   Copy
                 </button>
@@ -431,7 +458,7 @@ export function renderInteractiveTurnItem(
                   variant="quiet"
                   icon="save"
                   title="Save plan to a file in the workspace"
-                  onClick={() => cb.onSavePlan?.(item.markdown)}
+                  onClick={() => cb.onSavePlan?.(activeMarkdown)}
                 >
                   Save…
                 </button>
@@ -453,23 +480,36 @@ export function renderInteractiveTurnItem(
         >
           <col key="pc" gap="sm">
             {useDoc && !isCollapsed ? (
-              node(
-                "doc" as never,
-                {
-                  key: "plan_doc",
-                  text: item.markdown,
-                  comment: true,
-                  comments: comments.map((c) => ({
-                    id: c.id,
-                    quote: c.quote,
-                    ...(c.at !== undefined ? { at: c.at } : {}),
-                    note: c.note,
-                  })),
-                  label: "Proposed plan",
-                } as never,
-              )
+              <doc
+                key="plan_doc"
+                text={activeMarkdown}
+                edit={Boolean(cb.onPlanEdit)}
+                comment
+                comments={comments.map((c) => ({
+                  id: c.id,
+                  quote: c.quote,
+                  ...(c.at !== undefined ? { at: c.at } : {}),
+                  note: c.note,
+                }))}
+                aria="Proposed plan"
+                onChange={(ev) => {
+                  if (typeof ev.text === "string") {
+                    cb.onPlanEdit?.(row.sourceItemId, ev.text, item.markdown);
+                  }
+                }}
+                onEditing={(ev) => cb.onPlanEditingChange?.(row.sourceItemId, Boolean(ev.on))}
+                onComment={(ev) => cb.onPlanComment?.(row.sourceItemId, ev)}
+                onUncomment={(ev) => cb.onPlanUncomment?.(row.sourceItemId, ev)}
+              />
             ) : (
-              <md key="md">{previewMarkdown}</md>
+              <md
+                key="md"
+                icons
+                cwd={!cb.isRemote && cb.cwd ? cb.cwd : undefined}
+                run={cb.isRemote ? false : undefined}
+              >
+                {previewMarkdown}
+              </md>
             )}
             {cb.onImplementPlan || (comments.length > 0 && cb.onSendPlanComments) ? (
               <row key="pbar" gap="sm" align="center" wrap>
@@ -482,7 +522,12 @@ export function renderInteractiveTurnItem(
                       icon="message"
                       keys={isPrimaryPlan ? ["ctrl", "1"] : undefined}
                       onClick={() =>
-                        cb.onSendPlanComments?.(row.sourceItemId, item.markdown, comments)
+                        cb.onSendPlanComments?.(
+                          row.sourceItemId,
+                          activeMarkdown,
+                          comments,
+                          isEdited,
+                        )
                       }
                     >
                       {`Send ${comments.length} comment${comments.length === 1 ? "" : "s"}`}
@@ -501,15 +546,17 @@ export function renderInteractiveTurnItem(
                             : ["ctrl", "1"]
                           : undefined
                       }
-                      onClick={() => cb.onImplementPlan?.(item.markdown)}
+                      onClick={() => cb.onImplementPlan?.(activeMarkdown, isEdited)}
                     >
-                      Implement plan
+                      {isEdited ? "Implement edited plan" : "Implement plan"}
                     </button>
                   ) : null}
                 </buttons>
                 {useDoc && !isCollapsed && comments.length === 0 ? (
                   <text key="phint" tone="muted">
-                    Select text to add margin comments
+                    {cb.onPlanEdit
+                      ? "Double-click to edit · Select text to comment"
+                      : "Select text to add margin comments"}
                   </text>
                 ) : null}
               </row>
@@ -568,15 +615,18 @@ export function renderInteractiveTurnItem(
       }
       const target = compactSingleLineTarget(item.label, 72);
       if (!isPending) {
+        const isExpired = item.secretStatus === "expired";
         return (
           <tool
             key={key}
             name="secret"
             title="Secret"
             target={target}
-            meta={[item.secretStatus]}
-            status={item.secretStatus === "saved" ? "done" : "cancelled"}
-            approved={item.secretStatus === "saved" ? "once" : "denied"}
+            meta={isExpired ? undefined : [item.secretStatus]}
+            status={isExpired ? "done" : item.secretStatus === "saved" ? "done" : "cancelled"}
+            approved={isExpired ? undefined : item.secretStatus === "saved" ? "once" : "denied"}
+            expired={isExpired || undefined}
+            note={isExpired ? "timed out" : undefined}
             frame="inline"
           />
         );
@@ -680,14 +730,25 @@ export function renderInteractiveTurnItem(
           />
         );
       }
+      const isExpired = item.handoffStatus === "expired" && !item.failure;
       return (
         <tool
           key={key}
           name="handoff"
           title="Thread handoff"
           target={target}
-          meta={[item.handoffStatus]}
-          status={item.handoffStatus === "accepted" ? "done" : isPending ? "running" : "cancelled"}
+          meta={isExpired ? undefined : [item.handoffStatus]}
+          status={
+            isExpired
+              ? "done"
+              : item.handoffStatus === "accepted"
+                ? "done"
+                : isPending
+                  ? "running"
+                  : "cancelled"
+          }
+          expired={isExpired || undefined}
+          note={isExpired ? "timed out" : undefined}
           frame="inline"
         >
           {item.failure ? (
@@ -767,14 +828,25 @@ export function renderInteractiveTurnItem(
           />
         );
       }
+      const isExpired = item.linkStatus === "expired";
       return (
         <tool
           key={key}
           name="link"
           title="Environment link"
           target={target}
-          meta={[item.linkStatus]}
-          status={item.linkStatus === "linked" ? "done" : isPending ? "running" : "cancelled"}
+          meta={isExpired ? undefined : [item.linkStatus]}
+          status={
+            isExpired
+              ? "done"
+              : item.linkStatus === "linked"
+                ? "done"
+                : isPending
+                  ? "running"
+                  : "cancelled"
+          }
+          expired={isExpired || undefined}
+          note={isExpired ? "timed out" : undefined}
           frame="inline"
         />
       );
@@ -804,14 +876,25 @@ export function renderInteractiveTurnItem(
           />
         );
       }
+      const isExpired = item.feedbackStatus === "expired";
       return (
         <tool
           key={key}
           name="feedback"
           title="Feedback"
           target="T3 team"
-          meta={[item.feedbackStatus]}
-          status={item.feedbackStatus === "sent" ? "done" : isPending ? "running" : "cancelled"}
+          meta={isExpired ? undefined : [item.feedbackStatus]}
+          status={
+            isExpired
+              ? "done"
+              : item.feedbackStatus === "sent"
+                ? "done"
+                : isPending
+                  ? "running"
+                  : "cancelled"
+          }
+          expired={isExpired || undefined}
+          note={isExpired ? "timed out" : undefined}
           frame="inline"
         />
       );

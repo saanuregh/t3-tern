@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Live headless Tern 1.0.1 E2E smoke harness against an isolated throwaway mock T3 Code server.
+ * Live headless Tern 1.0.3 E2E smoke harness against an isolated throwaway mock T3 Code server.
  *
  * Isolates all state (TERN_CONFIG_DIR, TERN_DAEMON_SOCKET, T3_URL, T3_TOKEN,
  * T3_TERN_ENVS_FILE, T3_TERN_SOCKET, T3_TERN_NO_TOKEN_CACHE) so real user threads,
@@ -563,7 +563,7 @@ async function main(): Promise<void> {
     console.log(`[e2e] 5/5 Thread Tab TSP surface rendered "${MOCK_THREAD_TITLE}" OK`);
 
     await ctl(["quit"], 5_000).catch(() => {});
-    console.log(`[e2e] PASS — all live headless Tern 1.0.1 smoke checks succeeded.`);
+    console.log(`[e2e] PASS — all live headless Tern 1.0.3 smoke checks succeeded.`);
   } finally {
     if (ternProc && ternProc.exitCode === null) {
       await ctl(["quit"], 2_000).catch(() => {});

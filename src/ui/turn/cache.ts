@@ -111,7 +111,7 @@ export class TurnItemRenderCache {
       lastLiveItemId,
       previousRunIdByRun,
     };
-    const envSig = `${callbacks.authorLabel}\0${callbacks.cwd ?? ""}\0${callbacks.isRemote ? "1" : "0"}\0${callbacks.deferPendingRequestsToDock ? "1" : "0"}\0${callbacks.skin ?? "omp"}\0${callbacks.supportsWebNode === false ? "0" : "1"}\0${callbacks.supportsDocNode ? "1" : "0"}\0${callbacks.supportsJsonNode === false ? "0" : "1"}`;
+    const envSig = `${callbacks.authorLabel}\0${callbacks.cwd ?? ""}\0${callbacks.isRemote ? "1" : "0"}\0${callbacks.hour12 === undefined ? "" : callbacks.hour12 ? "12" : "24"}\0${callbacks.deferPendingRequestsToDock ? "1" : "0"}\0${callbacks.skin ?? "omp"}\0${callbacks.supportsWebNode === false ? "0" : "1"}\0${callbacks.supportsDocNode ? "1" : "0"}\0${callbacks.supportsJsonNode === false ? "0" : "1"}`;
     const isRunning = callbacks.running ?? (callbacks.activeRunIds?.size ?? 0) > 0;
     const seenIds = new Set<string>();
     const out: JSX.Element[] = [];
@@ -129,6 +129,7 @@ export class TurnItemRenderCache {
         attempts: turnFooterContext.attempts,
         providerTurns: turnFooterContext.providerTurns,
         replyText: lastAssistantTextByRun.get(runId),
+        hour12: callbacks.hour12,
         onCopyReply: callbacks.onCopyText,
       };
       const metrics = computeTurnUsageFooterMetrics(footerInput);
@@ -207,7 +208,9 @@ export class TurnItemRenderCache {
         rowContextSig = `${item.runId && interruptResultRunIds.has(item.runId) ? "r" : ""}${deferredExpanding}`;
       } else if (item.type === "proposed_plan") {
         const isPrimaryPlan = callbacks.primaryPendingAskId === `plan:${id}` ? "P" : "";
-        rowContextSig = `${isPrimaryPlan}|m:${callbacks.interactionMode ?? ""}|r:${isRunning ? "1" : "0"}|${deferredExpanding}`;
+        const planCollapsed = callbacks.collapsedOverrides.get(`plan_collapse:${id}`) ? "1" : "0";
+        const planEditText = callbacks.planEdits?.get(id) ?? "";
+        rowContextSig = `${isPrimaryPlan}|c:${planCollapsed}|e:${planEditText}|m:${callbacks.interactionMode ?? ""}|r:${isRunning ? "1" : "0"}|${deferredExpanding}`;
       } else if (item.type === "user_input_request") {
         const currentStep =
           item.questions.length > 0

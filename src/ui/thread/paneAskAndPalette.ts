@@ -25,7 +25,7 @@ import {
   type ThreadActionId,
 } from "../keys/threadActions.ts";
 import { RUNTIME_MODES } from "../overlays/modals.tsx";
-import { formatPlanCommentsPrompt } from "../turn/renderTurnItem.tsx";
+import { formatImplementPlanPrompt, formatPlanCommentsPrompt } from "../turn/renderTurnItem.tsx";
 import type { ThreadActions } from "./actions.ts";
 import { writeOsc52Copy } from "./assets.ts";
 import { isDraftActive, type ThreadPaneState } from "./state.ts";
@@ -316,10 +316,11 @@ export function createPaneAskAndPalette(deps: PaneAskAndPaletteDeps): PaneAskAnd
 
     if (ask.kind === "plan") {
       const sourceItemId = ask.sourceItemId;
+      const editedMarkdown = sourceItemId ? state.planEdits.get(sourceItemId) : undefined;
       if (opt.value === "send-comments" && sourceItemId) {
         const comments = state.planComments.get(sourceItemId) ?? [];
         if (comments.length > 0) {
-          const prompt = formatPlanCommentsPrompt(comments);
+          const prompt = formatPlanCommentsPrompt(comments, editedMarkdown);
           void client
             .sendMessage(tid, prompt, {
               dispatchMode: deps.isCurrentThreadRunning() ? "steer" : "auto",
@@ -334,6 +335,7 @@ export function createPaneAskAndPalette(deps: PaneAskAndPaletteDeps): PaneAskAnd
             });
         }
       } else {
+        const prompt = formatImplementPlanPrompt(editedMarkdown);
         void (async () => {
           try {
             const curMode =
@@ -343,7 +345,7 @@ export function createPaneAskAndPalette(deps: PaneAskAndPaletteDeps): PaneAskAnd
             if (curMode === "plan") {
               await client.setInteractionMode(tid, "default");
             }
-            await client.sendMessage(tid, "Implement the plan.", { dispatchMode: "auto" });
+            await client.sendMessage(tid, prompt, { dispatchMode: "auto" });
           } catch (err) {
             deps.setError(err);
             deps.render();

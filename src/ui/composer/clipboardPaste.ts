@@ -1,14 +1,11 @@
-import { PassThrough } from "node:stream";
-import type { TermInput } from "@stencil-hq/tern";
-
-const IMAGE_MIME_PRIORITY = ["image/png", "image/webp", "image/jpeg", "image/gif"] as const;
-
-const TEXT_MIME_PRIORITY = ["text/plain;charset=utf-8", "text/plain"] as const;
-
 export const ENABLE_OSC_5522 = "\x1b[?5522h";
 export const DISABLE_OSC_5522 = "\x1b[?5522l";
 export const MAX_OSC_5522_PASTE_BYTES = 16 * 1024 * 1024;
+
+const IMAGE_MIME_PRIORITY = ["image/png", "image/webp", "image/jpeg", "image/gif"] as const;
+const TEXT_MIME_PRIORITY = ["text/plain;charset=utf-8", "text/plain"] as const;
 const DEFAULT_IN_FLIGHT_TTL_MS = 30_000;
+const decoder = new TextDecoder();
 
 export interface PastedImageEvent {
   readonly mimeType: string;
@@ -69,16 +66,15 @@ function mimeExtension(mime: string): string {
 }
 
 /**
- * Stateful OSC 5522 paste protocol handler.
- * Splits OSC 5522 packets out of a byte stream and passes all other bytes through untouched.
+ * Stateful OSC 5522 paste protocol handler consuming decoded packet bodies
+ * (`{ type: "clipboard", bytes }`) delivered natively by `@stencil-hq/tern` 1.0.3+.
  */
-export class Osc5522Interceptor {
+export class Osc5522ClipboardHandler {
   readonly #cb: Osc5522Callbacks;
   readonly #maxBytes: number;
   readonly #staleTtlMs: number;
   readonly #now: () => number;
-  #buffer = "";
-  #inFlight = new Map<string, PendingRead>();
+  readonly #inFlight = new Map<string, PendingRead>();
   #readSeq = 0;
   #pasteSeq = 0;
   #pendingOfferPw: string | null = null;
@@ -96,117 +92,20 @@ export class Osc5522Interceptor {
     return this.#inFlight.size;
   }
 
-  /** Clears buffered/in-flight paste reads when disabling the interceptor. */
-  disable(): void {
+  /** Clears pending offer and in-flight paste reads. */
+  reset(): void {
     this.#inFlight.clear();
     this.#pendingOfferPw = null;
     this.#pendingOfferTypes = [];
-    this.#buffer = "";
-  }
-
-  /** True when trailing bytes are held waiting to see if they start `\x1b]5522;`. */
-  hasHeldPrefix(): boolean {
-    return this.#buffer.length > 0 && !this.#buffer.startsWith("\x1b]5522;");
-  }
-
-  /** True when an incomplete `\x1b]5522;` packet is awaiting its ST/BEL terminator. */
-  hasIncompletePacket(): boolean {
-    return this.#buffer.startsWith("\x1b]5522;");
-  }
-
-  /** Flushes any held partial prefix bytes (e.g. a standalone Escape key `\x1b`). */
-  flushHeldPrefix(): Buffer {
-    if (!this.hasHeldPrefix()) return Buffer.alloc(0);
-    const out = Buffer.from(this.#buffer, "latin1");
-    this.#buffer = "";
-    return out;
-  }
-
-  /** Drops a stalled/truncated incomplete OSC 5522 packet so stdin can never deadlock. */
-  dropStalledPacket(): void {
-    if (this.hasIncompletePacket()) {
-      this.#buffer = "";
-    }
   }
 
   /**
-   * Feeds raw bytes from stdin, handles any complete OSC 5522 packets,
-   * and returns the remaining non-5522 bytes to forward to Tern's TSP session.
+   * Processes one OSC 5522 packet body (the bytes after `5522;` and before BEL/ST)
+   * as yielded by `@stencil-hq/tern`'s `SessionInput` (`type: "clipboard"`).
    */
-  feed(chunk: Buffer | Uint8Array | string): Buffer {
-    const rawBytes = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : Buffer.from(chunk);
-    const text = rawBytes.toString("latin1");
-    this.#buffer += text;
-
-    const passParts: string[] = [];
-    const prefix = "\x1b]5522;";
-
-    while (this.#buffer.length > 0) {
-      const idx = this.#buffer.indexOf(prefix);
-      if (idx < 0) {
-        // Check if buffer ends with a partial prefix of `\x1b]5522;`
-        let hold = 0;
-        for (let len = Math.min(prefix.length - 1, this.#buffer.length); len > 0; len -= 1) {
-          if (prefix.startsWith(this.#buffer.slice(-len))) {
-            hold = len;
-            break;
-          }
-        }
-        if (hold < this.#buffer.length) {
-          passParts.push(this.#buffer.slice(0, this.#buffer.length - hold));
-        }
-        this.#buffer = hold > 0 ? this.#buffer.slice(-hold) : "";
-        break;
-      }
-
-      if (idx > 0) {
-        passParts.push(this.#buffer.slice(0, idx));
-      }
-
-      // Find ST (\x1b\\) or BEL (\x07) terminator
-      const afterPrefix = idx + prefix.length;
-      const stIdx = this.#buffer.indexOf("\x1b\\", afterPrefix);
-      const belIdx = this.#buffer.indexOf("\x07", afterPrefix);
-      let endIdx = -1;
-      let termLen = 0;
-      if (stIdx >= 0 && (belIdx < 0 || stIdx < belIdx)) {
-        endIdx = stIdx;
-        termLen = 2;
-      } else if (belIdx >= 0) {
-        endIdx = belIdx;
-        termLen = 1;
-      }
-
-      if (endIdx < 0) {
-        // Wait for more bytes (unless impossibly huge > 16 MB)
-        if (this.#buffer.length - idx > 16 * 1024 * 1024) {
-          this.#buffer = "";
-        } else {
-          this.#buffer = this.#buffer.slice(idx);
-        }
-        break;
-      }
-
-      const body = this.#buffer.slice(afterPrefix, endIdx);
-      this.#buffer = this.#buffer.slice(endIdx + termLen);
-      this.#handlePacket(body);
-    }
-
-    return Buffer.from(passParts.join(""), "latin1");
-  }
-
-  #evictStaleInFlight(): void {
-    if (this.#inFlight.size === 0) return;
-    const cutoff = this.#now() - this.#staleTtlMs;
-    for (const [id, entry] of this.#inFlight) {
-      if (entry.createdAtMs < cutoff) {
-        this.#inFlight.delete(id);
-      }
-    }
-  }
-
-  #handlePacket(body: string): void {
+  handlePacket(packet: Uint8Array | string): void {
     this.#evictStaleInFlight();
+    const body = typeof packet === "string" ? packet : decoder.decode(packet);
     const semi = body.indexOf(";");
     const metaRaw = semi >= 0 ? body.slice(0, semi) : body;
     const payload = semi >= 0 ? body.slice(semi + 1) : "";
@@ -285,6 +184,16 @@ export class Osc5522Interceptor {
     }
   }
 
+  #evictStaleInFlight(): void {
+    if (this.#inFlight.size === 0) return;
+    const cutoff = this.#now() - this.#staleTtlMs;
+    for (const [id, entry] of this.#inFlight) {
+      if (entry.createdAtMs < cutoff) {
+        this.#inFlight.delete(id);
+      }
+    }
+  }
+
   #requestBestPasteType(pw: string, offeredTypes: readonly string[]): void {
     const lowerMap = new Map(offeredTypes.map((t) => [t.toLowerCase(), t]));
 
@@ -329,22 +238,21 @@ export class Osc5522Interceptor {
   }
 }
 
-/**
- * Wraps `process.stdin` with an OSC 5522 filter stream compatible with `@stencil-hq/tern`'s `TermInput`,
- * so clipboard image/text paste events never leak into the TSP key decoder.
- */
-export function createOsc5522FilteredInput(callbacks: {
-  readonly onImagePaste: (event: PastedImageEvent) => void;
-  readonly onTextPaste: (text: string) => void;
-}): {
-  readonly input: TermInput;
+export interface Osc5522ClipboardController {
   readonly enable: () => void;
   readonly disable: () => void;
-  readonly dispose: () => void;
-} {
-  const stdin = process.stdin;
-  const pass = new PassThrough();
-  const interceptor = new Osc5522Interceptor({
+  readonly handlePacket: (packet: Uint8Array) => void;
+}
+
+/**
+ * Manages OSC 5522 mode toggling (`CSI ? 5522 h/l`) and processes clipboard packets
+ * routed out of stdin by `@stencil-hq/tern`'s native `InputParser`.
+ */
+export function createOsc5522ClipboardController(callbacks: {
+  readonly onImagePaste: (event: PastedImageEvent) => void;
+  readonly onTextPaste: (text: string) => void;
+}): Osc5522ClipboardController {
+  const handler = new Osc5522ClipboardHandler({
     writeOutput: (chunk) => {
       if (process.stdout.isTTY) process.stdout.write(chunk);
     },
@@ -352,92 +260,23 @@ export function createOsc5522FilteredInput(callbacks: {
     onTextPaste: callbacks.onTextPaste,
   });
 
-  let prefixFlushTimer: ReturnType<typeof setTimeout> | null = null;
-  let stalledPacketTimer: ReturnType<typeof setTimeout> | null = null;
-
-  const clearTimers = () => {
-    if (prefixFlushTimer !== null) {
-      clearTimeout(prefixFlushTimer);
-      prefixFlushTimer = null;
-    }
-    if (stalledPacketTimer !== null) {
-      clearTimeout(stalledPacketTimer);
-      stalledPacketTimer = null;
-    }
-  };
-
-  const onStdinData = (chunk: Buffer | string) => {
-    clearTimers();
-    const rest = interceptor.feed(chunk);
-    if (rest.byteLength > 0) {
-      pass.write(rest);
-    }
-    if (interceptor.hasHeldPrefix()) {
-      prefixFlushTimer = setTimeout(() => {
-        prefixFlushTimer = null;
-        const flushed = interceptor.flushHeldPrefix();
-        if (flushed.byteLength > 0) {
-          pass.write(flushed);
-        }
-      }, 25);
-    } else if (interceptor.hasIncompletePacket()) {
-      stalledPacketTimer = setTimeout(() => {
-        stalledPacketTimer = null;
-        interceptor.dropStalledPacket();
-      }, 2_000);
-    }
-  };
-  stdin.on("data", onStdinData);
-
   let enabled = false;
 
-  const input: TermInput = {
-    get isTTY() {
-      return Boolean(stdin.isTTY);
-    },
-    get isRaw() {
-      return Boolean(stdin.isRaw);
-    },
-    setRawMode(mode: boolean) {
-      stdin.setRawMode?.(mode);
-    },
-    on(event: "data", listener: (chunk: Buffer | string) => void) {
-      pass.on(event, listener);
-    },
-    off(event: "data", listener: (chunk: Buffer | string) => void) {
-      pass.off(event, listener);
-    },
-    resume() {
-      stdin.resume();
-      pass.resume();
-    },
-    pause() {
-      pass.pause();
-      stdin.pause();
-    },
-  };
-
-  const disable = () => {
-    clearTimers();
-    interceptor.disable();
-    if (enabled && process.stdout.isTTY) {
-      enabled = false;
-      process.stdout.write(DISABLE_OSC_5522);
-    }
-  };
-
   return {
-    input,
     enable() {
       if (enabled || !process.stdout.isTTY) return;
       enabled = true;
       process.stdout.write(ENABLE_OSC_5522);
     },
-    disable,
-    dispose() {
-      disable();
-      stdin.off("data", onStdinData);
-      pass.end();
+    disable() {
+      handler.reset();
+      if (enabled && process.stdout.isTTY) {
+        enabled = false;
+        process.stdout.write(DISABLE_OSC_5522);
+      }
+    },
+    handlePacket(packet: Uint8Array) {
+      handler.handlePacket(packet);
     },
   };
 }

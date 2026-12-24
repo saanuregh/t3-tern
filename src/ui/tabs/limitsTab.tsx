@@ -682,18 +682,34 @@ export async function runLimitsTab(options: LimitsTabOptions): Promise<void> {
                   ]}
                 />
 
-                {usage.dailySeries.length > 1 ? (
-                  <card key="us_chart_card" head="Daily spend">
-                    <chart
-                      key="us_chart"
-                      kind="area"
-                      size="md"
-                      unit="$"
-                      labels={usage.dailySeries.map((d) => d.label)}
-                      series={usage.dailySeries}
-                    />
-                  </card>
-                ) : null}
+                {usage.dailySeries.length > 1
+                  ? (() => {
+                      const avgDailyUsd = usage.totalCostUsd / usage.dailySeries.length;
+                      return (
+                        <card key="us_chart_card" head="Daily spend">
+                          <chart
+                            key="us_chart"
+                            kind="area"
+                            size="md"
+                            unit="$"
+                            labels={usage.dailySeries.map((d) => d.label)}
+                            series={usage.dailySeries}
+                            marks={
+                              avgDailyUsd > 0
+                                ? [
+                                    {
+                                      value: avgDailyUsd,
+                                      tone: "muted",
+                                      title: `Daily avg ${formatUsd(avgDailyUsd)}`,
+                                    },
+                                  ]
+                                : undefined
+                            }
+                          />
+                        </card>
+                      );
+                    })()
+                  : null}
 
                 {perHostRows.length > 1 ? (
                   <card key="us_host_card" head="Spend by host">

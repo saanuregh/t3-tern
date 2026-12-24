@@ -1,5 +1,5 @@
 /** @jsxImportSource @stencil-hq/tern */
-import { node, type ActionEvent, type EditEvent, type JSX, type MenuEntry } from "@stencil-hq/tern";
+import type { EditEvent, JSX, MenuEntry, Node } from "@stencil-hq/tern";
 import type {
   OrchestrationV2PendingBackgroundTask,
   OrchestrationV2PromptSuggestion,
@@ -10,7 +10,9 @@ import type {
   ThreadId,
   ThreadIssueLink,
   ThreadPullRequestLink,
+  ThreadTokenUsageSnapshot,
 } from "../../t3/contracts.ts";
+import { renderContextUsageHovercard } from "../composer/contextSheet.tsx";
 
 import { computeDraftDecorations, type DraftState } from "../composer/draft.ts";
 import type { DraftEditorMode } from "../composer/draftEditor.ts";
@@ -75,10 +77,18 @@ export const THREAD_SURFACE_CSS = `
   background: var(--sf-composer-bg, light-dark(rgb(255 255 255 / 88%), rgb(40 44 52 / 72%)));
   font-size: 12.5px;
 }
-.sf-width-wide [data-role="t3.composer.banner"] {
+[data-role="omp.queue"] {
+  width: min(736px, calc(100% - 32px));
+  margin: 0 auto 4px auto;
+  padding: 2px 4px;
+  box-sizing: border-box;
+}
+.sf-width-wide [data-role="t3.composer.banner"],
+.sf-width-wide [data-role="omp.queue"] {
   width: min(856px, calc(100% - 32px));
 }
-.sf-width-full [data-role="t3.composer.banner"] {
+.sf-width-full [data-role="t3.composer.banner"],
+.sf-width-full [data-role="omp.queue"] {
   width: calc(100% - 32px);
 }
 [data-role="t3.ask.dock"] {
@@ -876,6 +886,8 @@ export interface ThreadComposerDockProps {
   readonly runtimeMode: RuntimeMode;
   readonly supportedRuntimeModes?: readonly RuntimeMode[];
   readonly supportsPlanMode?: boolean;
+  /** Whether Tern's `tray` feature is active (falls back to compact pill when user disables Agents tray). */
+  readonly supportsTray?: boolean;
   readonly draftEditorMode?: DraftEditorMode;
   readonly isSettled?: boolean;
   readonly isPinned?: boolean;
@@ -892,6 +904,7 @@ export interface ThreadComposerDockProps {
   readonly currentCwd: string | null;
   readonly checkoutKindLabel: string;
   readonly ctxMeter: ReturnType<typeof deriveContextMeterProps>;
+  readonly ctxUsage?: ThreadTokenUsageSnapshot | null;
   readonly primaryPr?: Pick<ThreadPullRequestLink, "number" | "url" | "snapshot" | "watch">;
   readonly primaryIssue?: Pick<ThreadIssueLink, "displayKey" | "title" | "url">;
   readonly linkedIssues?: readonly Pick<ThreadIssueLink, "displayKey" | "title" | "url">[];
@@ -1151,8 +1164,10 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
     lastToast,
   } = props;
 
+  const traySupported = props.supportsTray !== false;
   const quietAgentsPill = renderQuietSubagentsPill({
     projection,
+    includeActive: !traySupported,
     onOpenSheet: () => props.onOpenAgentsSheet(),
   });
   const activityRow = renderOmpActivityRow({
@@ -1166,7 +1181,10 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
     onStop: () => props.onStopRun(),
     trailingNode: quietAgentsPill,
   });
-  const showSeparateAgentsStrip = !(activityRow !== null && quietAgentsPill !== null);
+  const showSeparateAgentsStrip =
+    traySupported && !(activityRow !== null && quietAgentsPill !== null);
+  const showStandaloneAgentsPill =
+    !traySupported && activityRow === null && quietAgentsPill !== null;
   const composerActive = Boolean(activeThreadId || props.draftMode);
 
   const hasPendingInDock = pendingRequestNodes.length > 0;
@@ -1343,6 +1361,49 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
                   prUrl ? "Click to open PR" : null,
                 ].filter((p): p is string => Boolean(p));
 
+                const prKvItems: { readonly k: string; readonly v: string }[] = [];
+                if (rawState) prKvItems.push({ k: "State", v: rawState });
+                if (snap?.reviewDecision) {
+                  prKvItems.push({
+                    k: "Review",
+                    v: snap.reviewDecision.toLowerCase().replace(/_/g, " "),
+                  });
+                }
+                if (failedCount > 0) {
+                  prKvItems.push({
+                    k: "Failed",
+                    v: watch!.failedChecks!.slice(0, 4).join(", "),
+                  });
+                } else if (checksState) {
+                  prKvItems.push({ k: "Checks", v: checksState });
+                }
+                if (isWatching) {
+                  prKvItems.push({
+                    k: "Watch",
+                    v: watch?.until ? `until ${watch.until}` : "active",
+                  });
+                }
+                const prHovercard = (
+                  <col gap="xs">
+                    <text
+                      spans={[
+                        {
+                          t: `PR #${primaryPr.number}`,
+                          s:
+                            prTone === "error"
+                              ? "error strong"
+                              : prTone === "success"
+                                ? "success strong"
+                                : "strong",
+                        },
+                        ...(snap?.title ? [{ t: ` · ${snap.title}`, s: "strong" }] : []),
+                      ]}
+                    />
+                    {prKvItems.length > 0 ? <kv items={prKvItems} /> : null}
+                    {prUrl ? <text spans={[{ t: "Click to open PR", s: "muted" }]} /> : null}
+                  </col>
+                ) as unknown as Node;
+
                 return (
                   <seg
                     key="foot_pr"
@@ -1350,6 +1411,7 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
                     tone={prTone}
                     priority={2}
                     title={tipParts.join(" · ")}
+                    hovercard={prHovercard}
                     href={prUrl}
                     actions={prUrl ? { click: "open", menu: ["open", "copy"] } : undefined}
                   >
@@ -1365,12 +1427,22 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
               : []
           ).map((iss, idx) => {
             const issUrl = iss.url?.trim() || undefined;
+            const issHovercard = iss.title
+              ? ((
+                  <col gap="xs">
+                    <text spans={[{ t: iss.displayKey, s: "accent strong" }]} />
+                    <text wrap="word">{iss.title}</text>
+                    {issUrl ? <text spans={[{ t: "Click to open issue", s: "muted" }]} /> : null}
+                  </col>
+                ) as unknown as Node)
+              : undefined;
             return (
               <seg
                 key={`foot_iss_${idx}`}
                 icon="link"
                 priority={1}
                 title={`Open ${iss.displayKey}${iss.title ? ` — ${iss.title}` : ""}`}
+                hovercard={issHovercard}
                 href={issUrl}
                 actions={issUrl ? { click: "open", menu: ["open", "copy"] } : undefined}
               >
@@ -1384,6 +1456,10 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
               side="right"
               priority={1}
               title={`Context window: ${ctxMeter.label}${ctxMeter.total ? ` / ${ctxMeter.total}` : ""} — click for breakdown & /compact`}
+              hovercard={
+                renderContextUsageHovercard(props.ctxUsage, props.modelLabel) as unknown as
+                  Node | undefined
+              }
               onClick={
                 props.onOpenContextBreakdown ? () => props.onOpenContextBreakdown?.() : undefined
               }
@@ -1440,17 +1516,22 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
         onCancelQueuedRun: (q) => props.onCancelQueuedRun(q),
       })}
 
-      {showSeparateAgentsStrip
-        ? renderMinimalSubagentStrip({
-            projection,
-            childShellsById,
-            forceQuiet: hasPendingInDock,
-            onOpenSheet: () => props.onOpenAgentsSheet(),
-            onOpenChildThread: (childId) => props.onOpenChildThread(childId),
-            onOpenRemoteChild: props.onOpenRemoteChild,
-            onStopChildThread: (childId) => props.onStopChildThread(childId),
-          })
-        : null}
+      {showSeparateAgentsStrip ? (
+        renderMinimalSubagentStrip({
+          projection,
+          childShellsById,
+          forceQuiet: hasPendingInDock,
+          onOpenSheet: () => props.onOpenAgentsSheet(),
+          onOpenChildThread: (childId) => props.onOpenChildThread(childId),
+          onOpenRemoteChild: props.onOpenRemoteChild,
+          onStopChildThread: (childId) => props.onStopChildThread(childId),
+        })
+      ) : showStandaloneAgentsPill ? (
+        <row key="agents_pill_row" role="omp.hud.activity" gap="sm" align="center">
+          <spacer key="ap_sp" grow={1} />
+          {quietAgentsPill}
+        </row>
+      ) : null}
 
       {hasPendingInDock ? (
         <col key="pending_reqs" role="t3.ask.dock" gap="none">
@@ -1522,10 +1603,19 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
 
           {pendingAttachments.length > 0
             ? withTspProps(
-                <row key="pending_imgs" role="t3.composer.attachments" gap="xs" align="center" wrap>
+                <row
+                  key="pending_imgs"
+                  role="t3.composer.attachments"
+                  gap="xs"
+                  align="center"
+                  wrap
+                  transition="layout"
+                  transitionMs={160}
+                >
                   {pendingAttachments.map((att) => (
                     <attachment
                       key={att.id}
+                      motionKey={`att_${att.id}`}
                       variant="chip"
                       name={att.name}
                       mime={att.mimeType}
@@ -1549,6 +1639,7 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
                 key="ed"
                 text={draft.text}
                 cursor={draft.cursor}
+                ghost={editorGhost ?? ""}
                 sendable={props.pendingAsk?.kind !== "question"}
                 maxLines={8}
                 placeholder={
@@ -1573,7 +1664,6 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
               />,
               {
                 markdown: true,
-                ghost: editorGhost ?? "",
                 ...(editorDecor.length > 0
                   ? {
                       decor: editorDecor.map((d) => ({
@@ -1620,9 +1710,18 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
                         />
                       ) : null}
                       {effortControl
-                        ? withTspProps(<effort key="ef_ic" level={effortControl.glyphLevel} />, {
-                            composerPart: "effort",
-                          })
+                        ? withTspProps(
+                            <effort
+                              key="ef_ic"
+                              level={effortControl.glyphLevel}
+                              levels={
+                                effortControl.glyphLevels.length > 0
+                                  ? effortControl.glyphLevels
+                                  : undefined
+                              }
+                            />,
+                            { composerPart: "effort" },
+                          )
                         : null}
                       {fastModeControl?.active ? <icon key="fast_ic" name="bolt" /> : null}
                       <icon key="mchev" name="chev" />
@@ -1911,25 +2010,25 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
         },
       )}
 
-      {lastToast
-        ? (node("toast", {
-            key: `toast_${lastToast.id}`,
-            text: lastToast.text,
-            ...(lastToast.tone ? { tone: lastToast.tone } : {}),
-            ttl: lastToast.action ? 5500 : 3500,
-            ...(lastToast.action
+      {lastToast ? (
+        <toast
+          key={`toast_${lastToast.id}`}
+          text={lastToast.text}
+          tone={lastToast.tone}
+          ttl={lastToast.action ? 5500 : 3500}
+          action={lastToast.action}
+          label={lastToast.label}
+          onAction={
+            lastToast.action
               ? {
-                  action: lastToast.action,
-                  ...(lastToast.label ? { label: lastToast.label } : {}),
-                  onAction: {
-                    [lastToast.action]: (_ev: ActionEvent) => {
-                      lastToast.onAction?.();
-                    },
+                  [lastToast.action]: () => {
+                    lastToast.onAction?.();
                   },
                 }
-              : {}),
-          }) as unknown as JSX.Element)
-        : null}
+              : undefined
+          }
+        />
+      ) : null}
     </col>
   );
 }

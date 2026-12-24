@@ -80,7 +80,7 @@ function expandPluginCommandKeys(
   return out;
 }
 
-describe("global plugin keymap conflict checks against real Tern 1.0.1", () => {
+describe("global plugin keymap conflict checks against real Tern 1.0.3", () => {
   test("negative control: alt+t>a IS rejected by the live PC keymap (disasm.search_text)", () => {
     const pcTern = Object.keys(pcKeymapFixture.presets.tern);
     const clash = pcTern.find((k) => sequencesOverlap("alt+t>a", k));
