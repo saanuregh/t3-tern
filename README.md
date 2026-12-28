@@ -2,20 +2,24 @@
 
 Native [Tern](https://github.com/stencil-hq/tern) UI, ACP v1 adapter, and companion Luau plugin for [T3 Code](https://github.com/pingdotgg/t3code), shipped as a standalone native binary with no runtime dependencies.
 
-> Targets **T3 Code `0.1.17`** (Orchestration v2) and **Tern `1.0+`** ([Tern docs](https://docs.stencil.so/tern/)).
+> Targets **T3 Code `0.1.17`** (Orchestration v2) and **Tern `1.0.3+`** ([Tern docs](https://docs.stencil.so/tern/)).
 
-![t3-tern inside Tern](docs/screenshot.png)
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshot-light.png">
+  <img alt="T3 Code inbox sidebar beside a chat thread in Tern, with provider profile badges, tool calls, and a checkpoint" src="docs/screenshot.png">
+</picture>
 
 ## Highlights
 
-- **Persistent Inbox sidebar & Thread-as-Tabs**: Native Tern left sidebar (group by project, swipe to settle/pin, multi-host filter) with instant in-place tab switching, middle-click/Ctrl-click new tab, double-click split, and Draft Threads (`t3-tern new`, created on first message).
+- **Persistent Inbox sidebar & Thread-as-Tabs**: Native Tern left sidebar (group by project, swipe to settle/pin, multi-host filter, provider icons with profile badges) with instant in-place tab switching, middle-click/Ctrl-click new tab, double-click split, and Draft Threads (`t3-tern new`, created on first message).
 - **Rich native chat UI**: Composer-anchored Model & Effort picker (`Ctrl+M`), unified permissions & thread options menu, `<doc>` plans with margin comments, live `<web>` HTML visuals & MCP Apps, inline image zoom/annotation, interactive checkpoints & diffs (`Ctrl+D`), and subagent drawer (`Alt+G`).
+- **Thread tools**: Full-history find (`/find`), context window breakdown (`/usage`), prompt stash (`/stash`, `/stashes`), archived threads (`/archived`), and composer mentions for files (`@`) and pull requests (`#`).
 - **Multi-host tabs**: Dedicated `workflows`, `limits`, and `schedules` tabs across local and paired remote T3 Code hosts, plus Tern GitHub block integration and `t3-thread://` / `t3code://` link routing.
 - **Shared mux daemon & ACP mode**: Auto-started Unix-socket mux shares one WebSocket per host across tabs, sidebar, and widgets; optional `t3-tern acp install` registers T3 Code inside Tern's built-in Agent pane (`tern acp t3`).
 
 ## Install
 
-Requires **Tern `1.0+`** and a running **T3 Code** server/app. Linux (`x64`/`arm64`) and macOS (`arm64`/`x64`) — no Bun or Node.js required:
+Requires **Tern `1.0.3+`** and a running **T3 Code** server/app. Linux (`x64`/`arm64`) and macOS (`arm64`/`x64`) — no Bun or Node.js required:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/saanuregh/t3-tern/main/scripts/install.sh | sh
@@ -41,6 +45,7 @@ t3-tern thread <id|latest> [--pinned]       # jump to a thread
 t3-tern new [--project <id>] [--worktree|--local] [--branch <name>]
 t3-tern workflows | limits | schedules      # multi-host dedicated tabs
 t3-tern ls [--all] | check | keys           # list threads / diagnostics / full keymap
+t3-tern send <id|latest> <message>          # message a thread (reads stdin without <message>)
 
 # Multi-host (get a pairing code in T3 Code Remote Settings, or run `env sync` for linked peers)
 t3-tern env add https://host.ts.net:3774 --pair <code> [--label vps] [--ssh host]
@@ -84,4 +89,5 @@ bun run build:standalone  # standalone binary -> dist/t3-tern
 bun run build             # compact Bun AOT program -> dist/t3-tern.aot
 bun run install:global    # build, link ~/.local/bin/t3-tern & ./plugin
 bun run check             # typecheck (TS + Luau) + lint + test
+bun run screenshot        # retake both README screenshots (needs Tern; demo data only)
 ```

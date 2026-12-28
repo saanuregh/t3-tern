@@ -127,7 +127,18 @@ end
       if (!ready) {
         throw new Error(`Headless tern serve failed to become ready for preset ${preset}`);
       }
-      const runOut = runSync(["tern", "ctl", "--control", ctlSock, "plugins", "run", `plugin.keymap-probe.dump_${preset}`], childEnv);
+      const runOut = runSync(
+        [
+          "tern",
+          "ctl",
+          "--control",
+          ctlSock,
+          "plugins",
+          "run",
+          `plugin.keymap-probe.dump_${preset}`,
+        ],
+        childEnv,
+      );
       if (runOut) console.log(`ctl run (${preset}): ${runOut}`);
 
       let raw: string;
@@ -136,7 +147,9 @@ end
       } catch (e) {
         server.kill();
         const errText = await new Response(server.stderr).text();
-        throw new Error(`${e instanceof Error ? e.message : String(e)}\n--- tern serve stderr ---\n${errText.slice(0, 2000)}`);
+        throw new Error(
+          `${e instanceof Error ? e.message : String(e)}\n--- tern serve stderr ---\n${errText.slice(0, 2000)}`,
+        );
       }
       const parsed = JSON.parse(raw) as Record<string, string | string[]>;
       const sorted: Record<string, string | string[]> = {};
