@@ -386,6 +386,18 @@ export function renderThreadOverlayLayer(
           childShellsById: d.childShellsById,
           onOpenChildThread: (childId) => void ctx.selectThread(childId),
           onOpenRemoteChild: ctx.openRemoteSubagent,
+          onRetry: (prompt, title) => {
+            if (!activeThreadId) return;
+            void client
+              .sendMessage(activeThreadId, prompt, {
+                dispatchMode: ctx.isCurrentThreadRunning() ? "steer" : "auto",
+              })
+              .then(() => ctx.notify(`Asked the main agent to retry "${title}"`))
+              .catch((err) => {
+                setError(err);
+                ctx.render();
+              });
+          },
           onClose,
         }),
       );

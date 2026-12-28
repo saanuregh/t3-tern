@@ -563,24 +563,36 @@ export function renderSubagentsSheet(input: {
   );
 }
 
+/** T3 Code has no retry command, and a rerun in the subagent's own thread never reaches its parent. */
+function retrySubagentPrompt(row: FormattedSubagentRow): string {
+  const threadId = row.childThreadId ?? row.remoteChild?.threadId;
+  return `The subagent "${trayRowName(row)}"${threadId ? ` (thread ${threadId})` : ""} failed. Please run that task again.`;
+}
+
 export function renderOmpWorkTapeOverlay(input: {
   readonly projection: OrchestrationV2ThreadProjection | null;
   readonly childShellsById?: ReadonlyMap<ThreadId, Pick<OrchestrationV2ThreadShell, "title">>;
   readonly onOpenChildThread: (childThreadId: ThreadId) => void;
   readonly onOpenRemoteChild?: (remote: OrchestrationV2RemoteTaskChild) => void;
+  /** Sends `prompt` to the thread that started the subagent. */
+  readonly onRetry: (prompt: string, title: string) => void;
   readonly onClose: () => void;
 }): JSX.Element | null {
   const subagents = input.projection?.subagents ?? [];
   if (subagents.length === 0) return null;
 
+  const rows = formatTrayRows(subagents, input.childShellsById);
+  const laneRef = (sub: OrchestrationV2Subagent): string =>
+    sub.childThreadId ?? sub.remoteChild?.threadId ?? sub.id;
+
   const now = Date.now();
   let earliest = now;
-  const lanes = formatTrayRows(subagents, input.childShellsById).map((row) => {
+  const lanes = rows.map((row) => {
     const sub = row.subagent;
     const t0 = toEpochMs(sub.startedAt) ?? now - 5_000;
     const t1 = toEpochMs(sub.completedAt) ?? undefined;
     if (t0 < earliest) earliest = t0;
-    const ref = sub.childThreadId ?? sub.remoteChild?.threadId ?? sub.id;
+    const ref = laneRef(sub);
     const status = mapSubagentTrayStatus(sub.status);
     const spanState =
       sub.status === "failed"
@@ -638,6 +650,12 @@ export function renderOmpWorkTapeOverlay(input: {
             input.onClose();
             input.onOpenRemoteChild(hit.remoteChild);
           }
+        },
+        "tray.retry": (ev: ActionEvent) => {
+          const row = rows.find((r) => r.isFailed && laneRef(r.subagent) === ev.value);
+          if (!row) return;
+          input.onClose();
+          input.onRetry(retrySubagentPrompt(row), row.title);
         },
         "fleet.tape": (ev: ActionEvent) => {
           if (ev.value === "off") input.onClose();

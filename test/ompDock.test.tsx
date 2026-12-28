@@ -417,13 +417,15 @@ describe("Tern native omp dock and prefs components", () => {
         },
       ],
     } as unknown as Parameters<typeof renderOmpWorkTapeOverlay>[0]["projection"];
+    const events: string[] = [];
     const childShellsById = new Map([["child-2" as ThreadId, { title: "Docs refresh" }]]);
 
     const tape = renderOmpWorkTapeOverlay({
       projection: fakeProjection,
       childShellsById,
       onOpenChildThread: () => {},
-      onClose: () => {},
+      onRetry: (prompt) => events.push(prompt),
+      onClose: () => events.push("close"),
     }) as unknown as Node;
     const tapeJson = tape.toJSON();
     expect(tapeJson.k).toBe("overlay");
@@ -447,6 +449,18 @@ describe("Tern native omp dock and prefs components", () => {
       onOpenChildThread: () => {},
     }) as unknown as Node;
     expect(collect(tray.toJSON(), "omp.tray.card", "ref")).toEqual(["sa3", "sa1", "sa2"]);
+
+    const retry = (value: string) => {
+      const tapeNode = tape.children?.[0] as unknown as Node;
+      void tapeNode.handlers?.onAction?.["tray.retry"]?.({ value } as never);
+    };
+    retry("child-1");
+    expect(events).toEqual([]);
+    retry("child-3");
+    expect(events).toEqual([
+      "close",
+      'The subagent "Run the build · vps" (thread child-3) failed. Please run that task again.',
+    ]);
   });
 
   test("resolves reasoning effort control, maps glyph levels, and updates modelSelection options", () => {
