@@ -150,6 +150,21 @@ export function formatSubagentRows(
   });
 }
 
+/** Rows in the order Tern's tray shows them; the timeline must list its lanes in the same order. */
+function formatTrayRows(
+  subagents: readonly OrchestrationV2Subagent[],
+  childShellsById?: ReadonlyMap<ThreadId, Pick<OrchestrationV2ThreadShell, "title">>,
+): FormattedSubagentRow[] {
+  // Sort Error -> Active -> Done -> Cancelled (matches Tern `view/tray.rs`)
+  const rank = (r: FormattedSubagentRow) =>
+    r.isFailed ? 0 : r.isActive ? 1 : r.status === "completed" ? 2 : 3;
+  return formatSubagentRows(subagents, childShellsById).sort((a, b) => rank(a) - rank(b));
+}
+
+function trayRowName(row: FormattedSubagentRow): string {
+  return row.remoteChild ? `${row.title} · ${row.remoteChild.label}` : row.title;
+}
+
 export function renderMinimalSubagentStrip(input: {
   readonly projection: OrchestrationV2ThreadProjection | null;
   readonly childShellsById?: ReadonlyMap<ThreadId, Pick<OrchestrationV2ThreadShell, "title">>;
@@ -162,13 +177,7 @@ export function renderMinimalSubagentStrip(input: {
   const subagents = input.projection?.subagents ?? [];
   if (subagents.length === 0) return null;
 
-  const rows = formatSubagentRows(subagents, input.childShellsById);
-  // Sort Error -> Active -> Done -> Cancelled (matches Tern `view/tray.rs`)
-  const sorted = [...rows].sort((a, b) => {
-    const rank = (r: FormattedSubagentRow) =>
-      r.isFailed ? 0 : r.isActive ? 1 : r.status === "completed" ? 2 : 3;
-    return rank(a) - rank(b);
-  });
+  const sorted = formatTrayRows(subagents, input.childShellsById);
   const activeRows = sorted.filter((r) => r.isActive);
   const failedCount = sorted.filter((r) => r.isFailed).length;
   const total = sorted.length;
@@ -222,7 +231,7 @@ export function renderMinimalSubagentStrip(input: {
             : row.status === "completed"
               ? "success"
               : "warning";
-        const displayName = row.remoteChild ? `${row.title} · ${row.remoteChild.label}` : row.title;
+        const displayName = trayRowName(row);
         const doingLine =
           row.preview ?? (row.isActive ? "Working…" : row.isFailed ? "Failed" : "Completed");
         const modelLabel = row.subagent.model?.trim() || null;
@@ -556,6 +565,7 @@ export function renderSubagentsSheet(input: {
 
 export function renderOmpWorkTapeOverlay(input: {
   readonly projection: OrchestrationV2ThreadProjection | null;
+  readonly childShellsById?: ReadonlyMap<ThreadId, Pick<OrchestrationV2ThreadShell, "title">>;
   readonly onOpenChildThread: (childThreadId: ThreadId) => void;
   readonly onOpenRemoteChild?: (remote: OrchestrationV2RemoteTaskChild) => void;
   readonly onClose: () => void;
@@ -565,7 +575,8 @@ export function renderOmpWorkTapeOverlay(input: {
 
   const now = Date.now();
   let earliest = now;
-  const lanes = subagents.map((sub) => {
+  const lanes = formatTrayRows(subagents, input.childShellsById).map((row) => {
+    const sub = row.subagent;
     const t0 = toEpochMs(sub.startedAt) ?? now - 5_000;
     const t1 = toEpochMs(sub.completedAt) ?? undefined;
     if (t0 < earliest) earliest = t0;
@@ -594,11 +605,7 @@ export function renderOmpWorkTapeOverlay(input: {
         key: `lane_${sub.id}`,
         role: "omp.tape.lane",
         ref,
-        name: sub.remoteChild
-          ? `${sub.remoteChild.label} · ${sub.driver}`
-          : sub.origin === "app_owned"
-            ? "Subagent"
-            : sub.driver,
+        name: trayRowName(row),
         kind: "agent",
         status,
       },

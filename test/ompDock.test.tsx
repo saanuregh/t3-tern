@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Node, plain } from "@stencil-hq/tern";
 import { buildConfigOptions } from "../src/acp/translate.ts";
-import type { ServerConfig } from "../src/t3/contracts.ts";
+import type { ServerConfig, ThreadId } from "../src/t3/contracts.ts";
 
 import {
   applyEffortChoice,
@@ -394,18 +394,59 @@ describe("Tern native omp dock and prefs components", () => {
           childThreadId: "child-1",
           startedAt: "2026-12-21T13:00:00.000Z",
         },
+        {
+          id: "sa2",
+          origin: "app_owned",
+          driver: "codex",
+          status: "completed",
+          prompt: "Update the docs",
+          childThreadId: "child-2",
+          startedAt: "2026-12-21T13:01:00.000Z",
+          completedAt: "2026-12-21T13:02:00.000Z",
+        },
+        {
+          id: "sa3",
+          origin: "app_owned",
+          driver: "codex",
+          status: "failed",
+          prompt: "Run the build",
+          childThreadId: null,
+          remoteChild: { threadId: "child-3", label: "vps" },
+          startedAt: "2026-12-21T13:00:30.000Z",
+          completedAt: "2026-12-21T13:01:00.000Z",
+        },
       ],
     } as unknown as Parameters<typeof renderOmpWorkTapeOverlay>[0]["projection"];
+    const childShellsById = new Map([["child-2" as ThreadId, { title: "Docs refresh" }]]);
 
     const tape = renderOmpWorkTapeOverlay({
       projection: fakeProjection,
+      childShellsById,
       onOpenChildThread: () => {},
       onClose: () => {},
     }) as unknown as Node;
     const tapeJson = tape.toJSON();
     expect(tapeJson.k).toBe("overlay");
     expect(tapeJson.p?.role).toBe("omp.overlay.tape");
-    expect(JSON.stringify(tapeJson)).toContain('"omp.tape.lane"');
+
+    const collect = (value: unknown, role: string, prop: string): unknown[] => {
+      if (value === null || typeof value !== "object") return [];
+      const p = (value as { p?: Record<string, unknown> }).p;
+      const own = p?.role === role ? [p[prop]] : [];
+      return [...own, ...Object.values(value).flatMap((v) => collect(v, role, prop))];
+    };
+    expect(collect(tapeJson, "omp.tape.lane", "name")).toEqual([
+      "Run the build · vps",
+      "Audit authentication flow",
+      "Docs refresh",
+    ]);
+    const tray = renderMinimalSubagentStrip({
+      projection: fakeProjection,
+      childShellsById,
+      onOpenSheet: () => {},
+      onOpenChildThread: () => {},
+    }) as unknown as Node;
+    expect(collect(tray.toJSON(), "omp.tray.card", "ref")).toEqual(["sa3", "sa1", "sa2"]);
   });
 
   test("resolves reasoning effort control, maps glyph levels, and updates modelSelection options", () => {

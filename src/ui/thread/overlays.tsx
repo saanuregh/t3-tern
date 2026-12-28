@@ -383,6 +383,7 @@ export function renderThreadOverlayLayer(
       return wrap(
         renderOmpWorkTapeOverlay({
           projection: d.projection,
+          childShellsById: d.childShellsById,
           onOpenChildThread: (childId) => void ctx.selectThread(childId),
           onOpenRemoteChild: ctx.openRemoteSubagent,
           onClose,
