@@ -1006,6 +1006,8 @@ export type OrchestrationV2TurnItem =
         readonly header?: string;
         readonly question: string;
         readonly multiSelect?: boolean;
+        /** `false`: only the listed options are valid; the server cancels on any other answer. */
+        readonly allowCustomAnswer?: boolean;
         readonly options: readonly {
           readonly label: string;
           readonly value?: string;

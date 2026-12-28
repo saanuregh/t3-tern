@@ -535,7 +535,7 @@ describe("Thread Tab keymap invariants & safety", () => {
             question: "Which features?",
             multiSelect: true,
             options: [
-              { label: "Dark mode", description: "" },
+              { label: "Dark mode", value: "dark", description: "" },
               { label: "Sync", description: "" },
             ],
           },
@@ -543,9 +543,10 @@ describe("Thread Tab keymap invariants & safety", () => {
             id: "target",
             header: "Target",
             question: "Which target?",
+            allowCustomAnswer: false,
             options: [
-              { label: "Linux", description: "" },
-              { label: "macOS", description: "" },
+              { label: "Linux", value: "linux", description: "" },
+              { label: "macOS", value: "darwin", description: "" },
             ],
           },
         ],
@@ -553,6 +554,7 @@ describe("Thread Tab keymap invariants & safety", () => {
     } as never;
 
     const submitted: Array<{ threadId: string; requestId: string; answers: unknown }> = [];
+    const notices: string[] = [];
     const state = {
       activeThreadId: "th_1",
       draftMode: false,
@@ -588,7 +590,7 @@ describe("Thread Tab keymap invariants & safety", () => {
       openThreadShell: () => {},
       setModal: () => {},
       render: () => {},
-      notify: () => {},
+      notify: (message) => void notices.push(message),
       setError: () => {},
       actionHandlers: () => ({}) as never,
     });
@@ -613,6 +615,13 @@ describe("Thread Tab keymap invariants & safety", () => {
     expect(submitted.length).toBe(0);
     expect(state.questionSteps.get(fullRequestId)).toBe(1);
 
+    // A choice-only question refuses typed text that is not one of its options
+    state.draft.text = "BeOS";
+    ctrl.handleAskSubmitText("BeOS");
+    expect(submitted.length).toBe(0);
+    expect(state.draft.text).toBe("BeOS");
+    expect(notices).toEqual(["Choose one of the listed options (Ctrl+1–2)"]);
+
     // Step 1: pick option 2 ("macOS") -> now submits BOTH answers under full colon-separated requestId
     ctrl.handleAskOption(2);
     expect(submitted).toEqual([
@@ -620,8 +629,8 @@ describe("Thread Tab keymap invariants & safety", () => {
         threadId: "th_1",
         requestId: fullRequestId,
         answers: {
-          features: ["Dark mode"],
-          target: "macOS",
+          features: ["dark"],
+          target: "darwin",
         },
       },
     ]);

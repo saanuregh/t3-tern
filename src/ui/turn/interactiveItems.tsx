@@ -218,7 +218,10 @@ export function renderInteractiveTurnItem(
         typeof cb.primaryPendingAskId === "string" &&
         cb.primaryPendingAskId.startsWith(`${item.requestId}:`);
       const composerText = isPrimaryQ ? (cb.composerDraftText ?? "").trim() : "";
-      const hasComposerCustom = composerText.length > 0 && !/^[1-9]$/.test(composerText);
+      const hasComposerCustom =
+        activeQuestion.allowCustomAnswer !== false &&
+        composerText.length > 0 &&
+        !/^[1-9]$/.test(composerText);
       const isMulti = activeQuestion.multiSelect === true;
       const rawSelected = draftAnswers[activeQuestion.id];
       const selectedValues: readonly string[] = Array.isArray(rawSelected)

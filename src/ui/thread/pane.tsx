@@ -1206,7 +1206,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     setDraftEditorMode,
     setModal,
     render: () => render(),
-    notify: (msg) => notify(msg),
+    notify,
     setError: handleStreamError,
     actionHandlers: () => actionHandlers,
     hasPendingAttachments: () => assets.pendingAttachments.length > 0,

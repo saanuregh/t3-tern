@@ -10,6 +10,7 @@ import type {
 } from "../../t3/contracts.ts";
 import { clearDraft } from "../composer/draft.ts";
 import { resolveProviderCapabilities } from "../composer/ompDock.tsx";
+import type { ComposerToastNotice } from "./composer.tsx";
 import { derivePendingAsk, isCardGuardActive, type PendingAsk } from "../keys/ask.ts";
 import type {
   PaletteItem,
@@ -44,7 +45,7 @@ export interface PaneAskAndPaletteDeps {
   ) => void;
   readonly setModal: (next: ThreadModalKind) => void;
   readonly render: () => void;
-  readonly notify: (message: string) => void;
+  readonly notify: (message: string, opts?: Pick<ComposerToastNotice, "tone">) => void;
   readonly setError: (err: unknown) => void;
   readonly actionHandlers: () => ThreadActionHandlers;
   readonly hasPendingAttachments?: () => boolean;
@@ -384,6 +385,19 @@ export function createPaneAskAndPalette(deps: PaneAskAndPaletteDeps): PaneAskAnd
     const requestId = ask.requestId;
     const qId = ask.questionId;
     if (!requestId || !qId) return;
+    if (!ask.takesText) {
+      const typed = text.trim().toLowerCase();
+      const match = ask.options.find((opt) => opt.label.trim().toLowerCase() === typed);
+      if (!match) {
+        deps.notify(`Choose one of the listed options (Ctrl+1–${ask.options.length})`, {
+          tone: "warning",
+        });
+        return;
+      }
+      clearDraft(state.draft);
+      handleAskOption(match.index);
+      return;
+    }
     clearDraft(state.draft);
     recordQuestionAnswer(ask, requestId, qId, text);
   };

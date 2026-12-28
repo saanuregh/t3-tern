@@ -696,10 +696,42 @@ export class T3AcpServer {
     session: AcpSessionState,
     item: Extract<OrchestrationV2TurnItem, { readonly type: "user_input_request" }>,
     key: string,
+    closingStopsTurn = false,
   ): void {
     const tid = session.threadId;
     const reqId = item.requestId as RuntimeRequestId | undefined;
     if (!tid || !reqId) return;
+
+    const isOpen = () => session.openClientRequests.get(key) === rpcId;
+    const warn = (err: unknown, description: string) =>
+      this.#sendSessionUpdate(session.sessionId, {
+        sessionUpdate: "notice",
+        severity: "warning",
+        title: err instanceof Error ? err.message : String(err),
+        description,
+      });
+    // The turn waits for an answer, so a refused one must bring the question back.
+    const askAgain = (err: unknown, description: string, nextCloseStopsTurn: boolean) => {
+      if (this.#sessions.get(session.sessionId) !== session) return;
+      if (session.activeTurn?.cancelled) return;
+      warn(err, description);
+      this.#bridgeUserInputRequest(session, item, key, nextCloseStopsTurn);
+      // Withdraws it again if it was answered elsewhere in the meantime.
+      if (session.latestProjection) {
+        this.#reconcileInteractiveRequests(session, session.latestProjection);
+      }
+    };
+    const dismiss = async () => {
+      if (closingStopsTurn) {
+        await this.#backend.stopThread(tid);
+        return;
+      }
+      try {
+        await this.#backend.dismissUserInput?.(tid, reqId);
+      } catch (err) {
+        askAgain(err, "Close the question again to stop the turn.", true);
+      }
+    };
 
     const params = buildUserInputElicitationParams(session.sessionId, item);
     const { id: rpcId, promise } = this.#conn.callClientWithId<AcpElicitationResponse>(
@@ -709,25 +741,29 @@ export class T3AcpServer {
     session.openClientRequests.set(key, rpcId);
 
     void promise
-      .then((res) => {
-        if (session.openClientRequests.get(key) !== rpcId) return;
-        session.openClientRequests.delete(key);
-        const parsed = parseUserInputElicitationResponse(item, res);
-        if (parsed.action === "accept") {
-          return this.#backend.respondUserInput(tid, reqId, parsed.answers);
-        }
-        if (this.#backend.dismissUserInput) {
-          return this.#backend.dismissUserInput(tid, reqId);
-        }
-        return undefined;
-      })
-      .catch(() => {
-        if (session.openClientRequests.get(key) !== rpcId) return;
-        session.openClientRequests.delete(key);
-        if (this.#backend.dismissUserInput) {
-          void this.#backend.dismissUserInput(tid, reqId).catch(() => {});
-        }
-      });
+      .then(
+        async (res) => {
+          if (!isOpen()) return;
+          session.openClientRequests.delete(key);
+          const parsed = parseUserInputElicitationResponse(item, res);
+          if (parsed.action === "dismiss") {
+            await dismiss();
+            return;
+          }
+          try {
+            await this.#backend.respondUserInput(tid, reqId, parsed.answers);
+          } catch (err) {
+            askAgain(err, "Your answer was not accepted. Try again.", closingStopsTurn);
+          }
+        },
+        async (err) => {
+          if (!isOpen()) return;
+          session.openClientRequests.delete(key);
+          warn(err, "The question could not be shown. Answer it in T3 Code or stop the turn.");
+          await this.#backend.dismissUserInput?.(tid, reqId).catch(() => {});
+        },
+      )
+      .catch((err) => warn(err, "The turn may still be running."));
   }
 
   #bridgeSecretRequest(

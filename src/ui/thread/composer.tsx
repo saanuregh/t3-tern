@@ -1696,7 +1696,9 @@ export function renderThreadComposerDock(props: ThreadComposerDockProps): JSX.El
                     : props.draftLaunching
                       ? "Starting thread…"
                       : props.pendingAsk?.kind === "question"
-                        ? "Type a custom answer…"
+                        ? props.pendingAsk.takesText
+                          ? "Type a custom answer…"
+                          : `Choose an option above (Ctrl+1–${props.pendingAsk.options.length})…`
                         : props.pendingAsk?.kind === "approval"
                           ? "Type feedback to decline…"
                           : props.pendingAsk?.kind === "secret"

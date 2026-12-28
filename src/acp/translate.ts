@@ -1255,11 +1255,13 @@ export function buildUserInputElicitationParams(
           })),
         },
       };
-      properties[`${q.id}__other`] = {
-        type: "string",
-        title: `${title} — Other`,
-        description: "Optional custom answer",
-      };
+      if (q.allowCustomAnswer !== false) {
+        properties[`${q.id}__other`] = {
+          type: "string",
+          title: `${title} — Other`,
+          description: "Optional custom answer",
+        };
+      }
       continue;
     }
 
@@ -1273,11 +1275,13 @@ export function buildUserInputElicitationParams(
         ...(o.description ? { description: o.description } : {}),
       })),
     };
-    properties[`${q.id}__other`] = {
-      type: "string",
-      title: `${title} — Other`,
-      description: "Your own answer instead",
-    };
+    if (q.allowCustomAnswer !== false) {
+      properties[`${q.id}__other`] = {
+        type: "string",
+        title: `${title} — Other`,
+        description: "Your own answer instead",
+      };
+    }
   }
 
   const firstQuestion = item.questions[0];

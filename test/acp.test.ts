@@ -701,7 +701,7 @@ describe("Tern ACP settings installer", () => {
 });
 
 describe("T3AcpServer end-to-end JSON-RPC stdio round-trips", () => {
-  function createHarness() {
+  function createHarness(options: { readonly refuseDismiss?: string } = {}) {
     const outbound: Record<string, unknown>[] = [];
     const threadListeners = new Map<string, (state: ThreadStreamState) => void>();
     const calls: { readonly op: string; readonly args: readonly unknown[] }[] = [];
@@ -765,6 +765,7 @@ describe("T3AcpServer end-to-end JSON-RPC stdio round-trips", () => {
       },
       dismissUserInput: async (tid: ThreadId, reqId: string) => {
         calls.push({ op: "dismissUserInput", args: [tid, reqId] });
+        if (options.refuseDismiss) throw new Error(options.refuseDismiss);
         return { sequence: 11 };
       },
       answerSecretRequest: async (tid: ThreadId, itemId: string, payload: unknown) => {
@@ -1479,6 +1480,57 @@ describe("T3AcpServer end-to-end JSON-RPC stdio round-trips", () => {
         exit_code: 0,
       });
       expect(h.outbound.at(-1)?.params).toMatchObject({ sessionId: "thr_child" });
+    } finally {
+      await h.server.close();
+    }
+  });
+
+  test("brings back a question that needs an answer, and stops the turn when it is closed again", async () => {
+    const h = createHarness({ refuseDismiss: "This question needs an answer." });
+    const threadId = mockShellSnapshot.threads[0]!.id;
+    const asked = () => h.outbound.filter((m) => m.method === "elicitation/create");
+    const ops = () => h.calls.map((c) => c.op);
+    try {
+      const loading = h.rpc("session/load", { sessionId: threadId });
+      await Bun.sleep(5);
+      h.emitProjection(threadId, {
+        visibleTurnItems: [
+          {
+            sourceThreadId: threadId,
+            sourceItemId: "q",
+            item: {
+              id: "q",
+              type: "user_input_request",
+              status: "waiting",
+              requestId: "req_q",
+              questions: [
+                {
+                  id: "color",
+                  question: "Which colour?",
+                  allowCustomAnswer: false,
+                  options: [{ label: "Green", value: "g" }],
+                },
+              ],
+            },
+          } as never,
+        ],
+      });
+      await loading;
+      expect(asked()).toHaveLength(1);
+      const schema = (asked()[0]!.params as { requestedSchema: { properties: object } })
+        .requestedSchema;
+      expect(Object.keys(schema.properties)).toEqual(["color"]);
+
+      h.replyClient(asked()[0]!.id as string, { action: "cancel" });
+      await Bun.sleep(5);
+      expect(asked()).toHaveLength(2);
+      expect(ops()).toEqual(["dismissUserInput"]);
+      expect(JSON.stringify(h.outbound)).toContain("Close the question again to stop the turn.");
+
+      h.replyClient(asked()[1]!.id as string, { action: "cancel" });
+      await Bun.sleep(5);
+      expect(asked()).toHaveLength(2);
+      expect(ops()).toEqual(["dismissUserInput", "stopThread"]);
     } finally {
       await h.server.close();
     }

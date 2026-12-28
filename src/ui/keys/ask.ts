@@ -97,7 +97,7 @@ export function derivePendingAsk(input: {
         const opts: PendingAskOption[] = activeQ.options.slice(0, 9).map((opt, idx) => ({
           index: idx + 1,
           label: opt.label,
-          value: opt.label,
+          value: opt.value ?? opt.label,
           ...(idx === 0 ? { tone: "primary" as const } : {}),
         }));
         const existingVal = input.questionDrafts?.get(item.requestId)?.[activeQ.id];
@@ -113,7 +113,7 @@ export function derivePendingAsk(input: {
           requestId: item.requestId,
           title: activeQ.question,
           options: opts,
-          takesText: true,
+          takesText: activeQ.allowCustomAnswer !== false || opts.length === 0,
           multiSelect: activeQ.multiSelect === true,
           hasSelectedAnswer,
           questionId: activeQ.id,
