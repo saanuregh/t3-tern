@@ -416,8 +416,9 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     );
     itemDetails.sync(
       state.threadState?.projection,
-      state.collapsedOverrides,
-      commandOutput.liveCommandOutputs,
+      (id) =>
+        state.collapsedOverrides.get(`ti_${id}`) === false &&
+        !commandOutput.liveCommandOutputs.get(id),
     );
   };
 

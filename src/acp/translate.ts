@@ -28,6 +28,12 @@ import {
   resolveFastModeControl,
   resolveProviderCapabilities,
 } from "../ui/composer/modelOptions.ts";
+import { isBodyWithheld } from "../ui/thread/itemDetails.ts";
+import {
+  describeMissingBody,
+  type TurnItemDetail,
+  withFetchedBody,
+} from "../ui/turn/itemDetail.tsx";
 
 export interface AcpContentBlock {
   readonly type: string;
@@ -624,7 +630,7 @@ export interface TurnItemTrackingState {
   textLength: number;
   announced: boolean;
   lastStatus?: string;
-  lastOutputLen?: number;
+  lastOutputSig?: string;
   lastTodoSig?: string;
   lastPlanContent?: string;
 }
@@ -777,7 +783,7 @@ function mapToolKind(item: OrchestrationV2TurnItem): AcpToolKind {
 function toolTitle(item: OrchestrationV2TurnItem): string {
   switch (item.type) {
     case "command_execution": {
-      const cmd = (item.command ?? item.description ?? "").trim();
+      const cmd = (item.command ?? item.input ?? item.description ?? "").trim();
       return cmd.split("\n")[0]?.slice(0, 80) || "Run command";
     }
     case "file_change":
@@ -895,6 +901,8 @@ export function translateTurnItemToAcpUpdates(
   options?: {
     readonly includeUserMessages?: boolean;
     readonly skipSubagentWithChildThread?: boolean;
+    /** What fetching the item's withheld output or diff returned so far. */
+    readonly detail?: TurnItemDetail;
   },
 ): readonly Record<string, unknown>[] {
   let state = tracker.get(item.id);
@@ -1072,7 +1080,15 @@ export function translateTurnItemToAcpUpdates(
     item.type === "subagent"
   ) {
     const status = mapToolStatus(item.status);
-    const outText = toolOutputText(item);
+    const withheld = isBodyWithheld(item);
+    const detail = withheld ? options?.detail : undefined;
+    const bodyPending = withheld && (!detail || detail.status === "loading");
+    const body = withFetchedBody(item, detail);
+    const missingBody = describeMissingBody(
+      detail,
+      item.type === "file_change" ? "diff" : "output",
+    );
+    const outText = toolOutputText(body) || (missingBody ?? "");
     const title = toolTitle(item);
     const kind = mapToolKind(item);
     const locations =
@@ -1089,7 +1105,7 @@ export function translateTurnItemToAcpUpdates(
     const rawInput =
       item.type === "command_execution"
         ? {
-            command: item.command ?? "",
+            command: item.command ?? item.input ?? "",
             ...(item.description ? { description: item.description } : {}),
             ...(item.cwd ? { cwd: item.cwd } : {}),
           }
@@ -1100,8 +1116,8 @@ export function translateTurnItemToAcpUpdates(
                 path: item.fileName,
                 ...(item.startLine ? { offset: item.startLine } : {}),
               }
-            : item.type === "dynamic_tool"
-              ? item.input
+            : body.type === "dynamic_tool"
+              ? body.input
               : item.type === "web_search"
                 ? { query: item.query }
                 : item.type === "file_search"
@@ -1110,7 +1126,7 @@ export function translateTurnItemToAcpUpdates(
 
     const settled = status === "completed" || status === "failed";
     const rawOutput =
-      item.type === "command_execution" && (item.exitCode !== undefined || settled)
+      item.type === "command_execution" && !bodyPending && (item.exitCode !== undefined || settled)
         ? {
             output: outText,
             exit_code: item.exitCode ?? (status === "failed" ? 1 : 0),
@@ -1118,19 +1134,17 @@ export function translateTurnItemToAcpUpdates(
         : undefined;
 
     const content =
-      item.type === "file_change"
-        ? buildFileChangeContent(item)
-        : outText.length > 0 && rawOutput === undefined
-          ? [{ type: "content", content: { type: "text", text: outText } }]
-          : undefined;
+      (body.type === "file_change" ? buildFileChangeContent(body) : undefined) ??
+      (outText.length > 0 && rawOutput === undefined
+        ? [{ type: "content", content: { type: "text", text: outText } }]
+        : undefined);
 
-    const outputSigLen =
-      outText.length + (item.type === "command_execution" ? (item.exitCode ?? -999) : 0);
+    const outputSig = `${outText.length}:${rawOutput ? rawOutput.exit_code : "none"}`;
 
     if (!state.announced) {
       state.announced = true;
       state.lastStatus = status;
-      state.lastOutputLen = outputSigLen;
+      state.lastOutputSig = outputSig;
       return [
         {
           sessionUpdate: "tool_call",
@@ -1146,11 +1160,11 @@ export function translateTurnItemToAcpUpdates(
       ];
     }
 
-    if (state.lastStatus === status && state.lastOutputLen === outputSigLen) {
+    if (state.lastStatus === status && state.lastOutputSig === outputSig) {
       return [];
     }
     state.lastStatus = status;
-    state.lastOutputLen = outputSigLen;
+    state.lastOutputSig = outputSig;
     return [
       {
         sessionUpdate: "tool_call_update",
@@ -1158,6 +1172,7 @@ export function translateTurnItemToAcpUpdates(
         title,
         kind,
         status,
+        ...(detail?.status === "ready" && rawInput !== undefined ? { rawInput } : {}),
         ...(rawOutput !== undefined ? { rawOutput } : {}),
         ...(locations && locations.length > 0 ? { locations } : {}),
         ...(content ? { content } : {}),

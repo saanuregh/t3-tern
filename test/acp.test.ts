@@ -705,6 +705,7 @@ describe("T3AcpServer end-to-end JSON-RPC stdio round-trips", () => {
     const outbound: Record<string, unknown>[] = [];
     const threadListeners = new Map<string, (state: ThreadStreamState) => void>();
     const calls: { readonly op: string; readonly args: readonly unknown[] }[] = [];
+    const itemBodies = new Map<string, Record<string, unknown> | Error>();
 
     const backend = {
       descriptor: {
@@ -801,6 +802,12 @@ describe("T3AcpServer end-to-end JSON-RPC stdio round-trips", () => {
         calls.push({ op: "forkThread", args: opts ? [tid, opts] : [tid] });
         return { threadId: "thr_forked_1" as ThreadId, sequence: 8 };
       },
+      getTurnItem: async (tid: ThreadId, itemId: string) => {
+        calls.push({ op: "getTurnItem", args: [tid, itemId] });
+        const body = itemBodies.get(itemId);
+        if (body instanceof Error) throw body;
+        return body ?? null;
+      },
       archiveThread: async (tid: ThreadId) => {
         calls.push({ op: "archiveThread", args: [tid] });
         return { sequence: 9 };
@@ -878,7 +885,7 @@ describe("T3AcpServer end-to-end JSON-RPC stdio round-trips", () => {
       });
     };
 
-    return { server, outbound, calls, rpc, notify, replyClient, emitProjection };
+    return { server, outbound, calls, itemBodies, rpc, notify, replyClient, emitProjection };
   }
 
   test("handles initialize, quota, session/new, prompt, approvals, elicitations, live subagents, usage/titles, and cancel", async () => {
@@ -1351,6 +1358,127 @@ describe("T3AcpServer end-to-end JSON-RPC stdio round-trips", () => {
 
       await h.rpc("session/delete", { sessionId: "thr_forked_1" });
       expect(h.calls).toContainEqual({ op: "archiveThread", args: ["thr_forked_1"] });
+    } finally {
+      await h.server.close();
+    }
+  });
+
+  test("fetches the output and diffs T3 Code withholds from finished items", async () => {
+    const h = createHarness();
+    const threadId = mockShellSnapshot.threads[0]!.id;
+    const row = (id: string, item: Record<string, unknown>, sourceThreadId: string = threadId) =>
+      ({
+        sourceThreadId,
+        sourceItemId: id,
+        item: { id, status: "completed", updatedAt: "t1", ...item },
+      }) as never;
+    const command = (id: string) => ({
+      type: "command_execution",
+      input: `run ${id}`,
+      exitCode: 0,
+      outputOmitted: true,
+    });
+    const rows = [
+      row("cmd", command("cmd")),
+      row("silent", command("silent")),
+      row("gone", command("gone")),
+      row("broken", { type: "file_change", fileName: "b.ts", operation: "edit" }),
+      row("edit", { type: "file_change", fileName: "a.ts", operation: "edit" }),
+      row("tool", {
+        type: "dynamic_tool",
+        toolName: "query",
+        input: { summary: "select…" },
+        outputOmitted: true,
+      }),
+    ];
+    h.itemBodies.set("cmd", { ...command("cmd"), output: "193 pass" });
+    h.itemBodies.set("silent", { ...command("silent"), output: "" });
+    h.itemBodies.set("broken", new Error("socket closed"));
+    h.itemBodies.set("edit", {
+      type: "file_change",
+      fileName: "a.ts",
+      operation: "edit",
+      diffStr: "@@ -1 +1 @@\n-old\n+new",
+    });
+    h.itemBodies.set("tool", {
+      type: "dynamic_tool",
+      input: { sql: "select 1" },
+      output: "alpha",
+    });
+    const updatesFor = (id: string) =>
+      h.outbound
+        .map((m) => (m.params as { update?: Record<string, unknown> } | undefined)?.update)
+        .filter((u) => u?.toolCallId === id);
+    const fetched = () => h.calls.filter((c) => c.op === "getTurnItem").map((c) => c.args[1]);
+    const text = (value: string) => [{ type: "content", content: { type: "text", text: value } }];
+
+    try {
+      const loading = h.rpc("session/load", { sessionId: threadId });
+      await Bun.sleep(5);
+      h.emitProjection(threadId, { visibleTurnItems: rows });
+      await loading;
+      await Bun.sleep(5);
+
+      expect(fetched().sort()).toEqual(["broken", "cmd", "edit", "gone", "silent", "tool"]);
+      const [announced, filled, ...extra] = updatesFor("cmd");
+      expect(announced).toMatchObject({ title: "run cmd", rawInput: { command: "run cmd" } });
+      expect(announced).not.toHaveProperty("rawOutput");
+      expect(filled).toMatchObject({
+        title: "run cmd",
+        status: "completed",
+        rawOutput: { output: "193 pass", exit_code: 0 },
+      });
+      expect(extra).toEqual([]);
+      expect(updatesFor("silent").at(-1)?.rawOutput).toEqual({ output: "", exit_code: 0 });
+      expect(updatesFor("gone").at(-1)?.rawOutput).toEqual({
+        output: "This output is no longer available.",
+        exit_code: 0,
+      });
+      expect(updatesFor("broken").at(-1)?.content).toEqual(
+        text("Couldn't load the diff: socket closed."),
+      );
+      expect(updatesFor("edit").at(-1)?.content).toEqual([
+        { type: "diff", path: "a.ts", oldText: "old", newText: "new", _meta: { kind: "edit" } },
+      ]);
+      expect(updatesFor("tool").at(-1)).toMatchObject({
+        rawInput: { sql: "select 1" },
+        content: text("alpha"),
+      });
+
+      // Later projections still carry the stripped items and must not blank what was sent.
+      const sent = h.outbound.length;
+      h.emitProjection(threadId, { visibleTurnItems: rows });
+      await Bun.sleep(5);
+      expect(h.outbound.length).toBe(sent);
+      expect(fetched()).toHaveLength(6);
+
+      // A resumed client already shows the old items; only what finishes afterwards is fetched.
+      const resuming = h.rpc("session/resume", { sessionId: threadId });
+      await Bun.sleep(5);
+      h.emitProjection(threadId, { visibleTurnItems: rows });
+      await resuming;
+      h.itemBodies.set("late", { ...command("late"), output: "from the child" });
+      h.emitProjection(threadId, {
+        visibleTurnItems: [
+          ...rows,
+          row("agent", {
+            type: "subagent",
+            status: "running",
+            childThreadId: "thr_child",
+            title: "Child",
+          }),
+        ],
+      });
+      h.emitProjection("thr_child", {
+        visibleTurnItems: [row("late", command("late"), "thr_child")],
+      });
+      await Bun.sleep(5);
+      expect(fetched().slice(6)).toEqual(["late"]);
+      expect(updatesFor("late").at(-1)?.rawOutput).toEqual({
+        output: "from the child",
+        exit_code: 0,
+      });
+      expect(h.outbound.at(-1)?.params).toMatchObject({ sessionId: "thr_child" });
     } finally {
       await h.server.close();
     }

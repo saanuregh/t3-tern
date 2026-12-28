@@ -17,6 +17,21 @@ export function withFetchedBody<T extends OrchestrationV2TurnItem>(
   return detail?.status === "ready" && detail.item.type === item.type ? (detail.item as T) : item;
 }
 
+/** Why a fetch brought no body, or `null` while there is nothing to explain. */
+export function describeMissingBody(
+  detail: TurnItemDetail | undefined,
+  subject: "output" | "diff",
+): string | null {
+  switch (detail?.status) {
+    case "unavailable":
+      return `This ${subject} is no longer available.`;
+    case "failed":
+      return `Couldn't load the ${subject}: ${detail.error}.`;
+    default:
+      return null;
+  }
+}
+
 /** One muted line in place of a body that is not there; `null` while a fast fetch is under way. */
 export function renderItemDetailNotice(
   detail: TurnItemDetail | undefined,
@@ -32,10 +47,10 @@ export function renderItemDetailNotice(
       text = `No ${subject} was recorded.`;
       break;
     case "unavailable":
-      text = `This ${subject} is no longer available.`;
+      text = describeMissingBody(detail, subject)!;
       break;
     case "failed":
-      text = `Couldn't load the ${subject}: ${detail.error}. Collapse and expand to retry.`;
+      text = `${describeMissingBody(detail, subject)} Collapse and expand to retry.`;
       break;
   }
   return (

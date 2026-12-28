@@ -20,6 +20,7 @@ import {
 import type {
   ModelSelection,
   OrchestrationProjectShell,
+  OrchestrationV2ProjectedTurnItem,
   OrchestrationV2ShellSnapshot,
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
@@ -38,6 +39,11 @@ import {
   resolveFastModeControl,
   resolveProviderCapabilities,
 } from "../ui/composer/modelOptions.ts";
+import {
+  createItemDetailManager,
+  isBodyWithheld,
+  type ItemDetailManager,
+} from "../ui/thread/itemDetails.ts";
 import {
   AcpJsonRpcConnection,
   JSONRPC_ERRORS,
@@ -78,10 +84,25 @@ interface ActiveTurnState {
   readonly reject: (err: Error) => void;
 }
 
+/** The turn items one ACP session shows, and the bodies fetched for them. */
+interface ItemStream {
+  readonly tracker: Map<string, TurnItemTrackingState>;
+  readonly details: ItemDetailManager;
+  /** Finished items from before a resume or fork, which the client already shows. */
+  readonly alreadyShown: Set<string>;
+  readonly send: (
+    row: OrchestrationV2ProjectedTurnItem,
+    options?: {
+      readonly includeUserMessages?: boolean;
+      readonly skipSubagentWithChildThread?: boolean;
+    },
+  ) => boolean;
+}
+
 interface SubagentStreamState {
   readonly childThreadId: ThreadId;
   sub: T3SubscriptionHandle | null;
-  readonly itemTracker: Map<string, TurnItemTrackingState>;
+  readonly items: ItemStream;
   emittedOutput: boolean;
   settled: boolean;
 }
@@ -97,7 +118,7 @@ interface AcpSessionState {
   runtimeMode: RuntimeMode;
   threadSub: T3SubscriptionHandle | null;
   latestProjection: OrchestrationV2ThreadProjection | null;
-  readonly itemTracker: Map<string, TurnItemTrackingState>;
+  readonly items: ItemStream;
   readonly promptedApprovals: Set<string>;
   readonly promptedInputs: Set<string>;
   readonly promptedSecrets: Set<string>;
@@ -224,6 +245,28 @@ export class T3AcpServer {
     this.#conn.sendNotification("session/update", { sessionId, update });
   }
 
+  #createItemStream(sessionId: string): ItemStream {
+    const tracker = new Map<string, TurnItemTrackingState>();
+    const send: ItemStream["send"] = (row, options) => {
+      const updates = translateTurnItemToAcpUpdates(row.item, tracker, {
+        ...options,
+        detail: details.itemDetails.get(row.sourceItemId),
+      });
+      for (const u of updates) this.#sendSessionUpdate(sessionId, u);
+      return updates.length > 0;
+    };
+    const details = createItemDetailManager({
+      client: this.#backend,
+      onUpdate: (row) => void send(row),
+    });
+    return { tracker, details, alreadyShown: new Set(), send };
+  }
+
+  /** ACP has no "expanded" event, so every finished item the session shows gets its body. */
+  #fetchBodies(items: ItemStream, proj: OrchestrationV2ThreadProjection): void {
+    items.details.sync(proj, (id) => !items.alreadyShown.has(id));
+  }
+
   #emitAuthStatus(modelSelection: ModelSelection | null): void {
     const status = buildAuthStatus(this.#backend.serverConfig, modelSelection);
     if (!status) return;
@@ -270,7 +313,9 @@ export class T3AcpServer {
       this.#conn.cancelClientRequest(reqId);
     }
     session.openClientRequests.clear();
+    session.items.details.clear();
     for (const child of session.subagents.values()) {
+      child.items.details.clear();
       if (child.sub) {
         await child.sub.close().catch(() => {});
         child.sub = null;
@@ -337,9 +382,10 @@ export class T3AcpServer {
                 this.#seedInitialSubagent(session, row.item);
                 continue;
               }
-              translateTurnItemToAcpUpdates(row.item, session.itemTracker, {
+              translateTurnItemToAcpUpdates(row.item, session.items.tracker, {
                 skipSubagentWithChildThread: true,
               });
+              if (isBodyWithheld(row.item)) session.items.alreadyShown.add(row.sourceItemId);
             }
             this.#reconcileInteractiveRequests(session, proj);
             resolveInitial(proj);
@@ -350,14 +396,9 @@ export class T3AcpServer {
               if (row.item.type === "subagent" && row.item.childThreadId) {
                 this.#seedInitialSubagent(session, row.item);
               }
-              const updates = translateTurnItemToAcpUpdates(row.item, session.itemTracker, {
-                includeUserMessages: true,
-                skipSubagentWithChildThread: false,
-              });
-              for (const u of updates) {
-                this.#sendSessionUpdate(session.sessionId, u);
-              }
+              session.items.send(row, { includeUserMessages: true });
             }
+            this.#fetchBodies(session.items, proj);
             this.#reconcileInteractiveRequests(session, proj);
             resolveInitial(proj);
             return;
@@ -480,15 +521,9 @@ export class T3AcpServer {
         const cproj = streamState.projection;
         if (!cproj || childState.settled) return;
         for (const crow of cproj.visibleTurnItems) {
-          const updates = translateTurnItemToAcpUpdates(crow.item, childState.itemTracker, {
-            includeUserMessages: false,
-            skipSubagentWithChildThread: false,
-          });
-          for (const u of updates) {
-            childState.emittedOutput = true;
-            this.#sendSessionUpdate(childId, u);
-          }
+          if (childState.items.send(crow)) childState.emittedOutput = true;
         }
+        this.#fetchBodies(childState.items, cproj);
       },
       onError: () => {
         // Child thread stream errors should not fail the parent turn
@@ -506,7 +541,7 @@ export class T3AcpServer {
     const tracked: SubagentStreamState = {
       childThreadId: childId,
       sub: null,
-      itemTracker: new Map(),
+      items: this.#createItemStream(childId),
       emittedOutput: false,
       settled: terminal !== null,
     };
@@ -538,7 +573,7 @@ export class T3AcpServer {
       tracked = {
         childThreadId: childId,
         sub: null,
-        itemTracker: new Map(),
+        items: this.#createItemStream(childId),
         emittedOutput: false,
         settled: false,
       };
@@ -591,13 +626,9 @@ export class T3AcpServer {
         continue;
       }
 
-      const updates = translateTurnItemToAcpUpdates(item, session.itemTracker, {
-        skipSubagentWithChildThread: true,
-      });
-      for (const u of updates) {
-        this.#sendSessionUpdate(session.sessionId, u);
-      }
+      session.items.send(row, { skipSubagentWithChildThread: true });
     }
+    this.#fetchBodies(session.items, proj);
 
     // 2. Check active turn completion
     const turn = session.activeTurn;
@@ -757,7 +788,7 @@ export class T3AcpServer {
       ...fields,
       threadSub: null,
       latestProjection: null,
-      itemTracker: new Map(),
+      items: this.#createItemStream(fields.sessionId),
       promptedApprovals: new Set(),
       promptedInputs: new Set(),
       promptedSecrets: new Set(),
@@ -1339,6 +1370,7 @@ export class T3AcpServer {
             await session.threadSub.close().catch(() => {});
             session.threadSub = null;
           }
+          session.items.details.clear();
           return await turnPromise;
         }
         if (session.latestProjection) {

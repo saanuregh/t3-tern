@@ -69,8 +69,7 @@ function makePane(
   const sync = () =>
     manager.sync(
       { visibleTurnItems: rows } as unknown as OrchestrationV2ThreadProjection,
-      collapsedOverrides,
-      liveCommandOutputs,
+      (id) => collapsedOverrides.get(`ti_${id}`) === false && !liveCommandOutputs.get(id),
     );
   return {
     calls,

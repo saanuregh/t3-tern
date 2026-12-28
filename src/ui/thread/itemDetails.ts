@@ -19,7 +19,7 @@ const SETTLED_STATUSES: ReadonlySet<string> = new Set([
 ]);
 
 /** T3 Code sends finished items without their output or diff; `getTurnItem` returns the full item. */
-function isBodyWithheld(item: OrchestrationV2TurnItem): boolean {
+export function isBodyWithheld(item: OrchestrationV2TurnItem): boolean {
   if (!SETTLED_STATUSES.has(item.status)) return false;
   switch (item.type) {
     case "command_execution":
@@ -35,18 +35,17 @@ function isBodyWithheld(item: OrchestrationV2TurnItem): boolean {
 
 export interface ItemDetailManagerDeps {
   readonly client: Pick<T3Backend, "getTurnItem">;
-  readonly onUpdate: () => void;
+  readonly onUpdate: (row: OrchestrationV2ProjectedTurnItem) => void;
 }
 
 export interface ItemDetailManager {
   /** Fetched bodies and fetch states, keyed by `row.sourceItemId`. */
   readonly itemDetails: ReadonlyMap<string, TurnItemDetail>;
   clear(): void;
-  /** Fetches the withheld body of every row the user expanded. */
+  /** Fetches the withheld body of every row for which `isWanted(row.sourceItemId)` holds. */
   sync(
     projection: OrchestrationV2ThreadProjection | null | undefined,
-    collapsedOverrides: ReadonlyMap<string, boolean>,
-    liveCommandOutputs: ReadonlyMap<string, string>,
+    isWanted: (itemId: string) => boolean,
   ): void;
 }
 
@@ -69,7 +68,7 @@ export function createItemDetailManager(deps: ItemDetailManagerDeps): ItemDetail
     const loadingTimer = setTimeout(() => {
       if (!isCurrent() || itemDetails.get(id)?.status === "ready") return;
       itemDetails.set(id, { status: "loading" });
-      deps.onUpdate();
+      deps.onUpdate(row);
     }, LOADING_NOTICE_DELAY_MS);
     let detail: TurnItemDetail;
     try {
@@ -83,7 +82,7 @@ export function createItemDetailManager(deps: ItemDetailManagerDeps): ItemDetail
     }
     if (isCurrent()) {
       itemDetails.set(id, detail);
-      deps.onUpdate();
+      deps.onUpdate(row);
     }
     startNext();
   };
@@ -104,7 +103,7 @@ export function createItemDetailManager(deps: ItemDetailManagerDeps): ItemDetail
       revisions.clear();
       itemDetails.clear();
     },
-    sync(projection, collapsedOverrides, liveCommandOutputs) {
+    sync(projection, isWanted) {
       if (!deps.client.getTurnItem) return;
       const next = new Map<string, OrchestrationV2ProjectedTurnItem>();
       const rows = projection?.visibleTurnItems ?? [];
@@ -112,7 +111,7 @@ export function createItemDetailManager(deps: ItemDetailManagerDeps): ItemDetail
       for (let i = rows.length - 1; i >= 0; i -= 1) {
         const row = rows[i]!;
         const id = row.sourceItemId;
-        if (collapsedOverrides.get(`ti_${id}`) !== false) {
+        if (!isWanted(id)) {
           // Collapsing and expanding again retries a failed fetch.
           if (itemDetails.get(id)?.status === "failed") {
             itemDetails.delete(id);
@@ -120,7 +119,7 @@ export function createItemDetailManager(deps: ItemDetailManagerDeps): ItemDetail
           }
           continue;
         }
-        if (!isBodyWithheld(row.item) || liveCommandOutputs.get(id)) continue;
+        if (!isBodyWithheld(row.item)) continue;
         if (revisions.get(id) !== String(row.item.updatedAt)) next.set(id, row);
       }
       wanted = next;
