@@ -11,7 +11,7 @@
  */
 
 import pkg from "../../package.json";
-import type { T3Backend, T3SubscriptionHandle } from "../t3/backend.ts";
+import type { SecretRequestAnswerPayload, T3Backend, T3SubscriptionHandle } from "../t3/backend.ts";
 import {
   extractAvailableModels,
   isActiveRunStatus,
@@ -163,6 +163,17 @@ function configSignature(
   runtimeMode: RuntimeMode,
 ): string {
   return JSON.stringify([modelSelection, interactionMode, runtimeMode]);
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** A refusal can quote what was sent, and a notice stays in the transcript. */
+function withoutSecrets(message: string, answer: SecretRequestAnswerPayload): string {
+  if (answer.type !== "save") return message;
+  const secrets = "values" in answer ? Object.values(answer.values) : [answer.secret];
+  return secrets.filter(Boolean).reduce((text, s) => text.replaceAll(s, "•••"), message);
 }
 
 export class T3AcpServer {
@@ -655,6 +666,64 @@ export class T3AcpServer {
     }
   }
 
+  #warn(session: AcpSessionState, title: string, description: string): void {
+    this.#sendSessionUpdate(session.sessionId, {
+      sessionUpdate: "notice",
+      severity: "warning",
+      title,
+      description,
+    });
+  }
+
+  /** Shows a request again after T3 Code refused the reply, because the turn still waits for one. */
+  #askAgain(session: AcpSessionState, title: string, description: string, ask: () => void): void {
+    if (this.#sessions.get(session.sessionId) !== session) return;
+    if (session.activeTurn?.cancelled) return;
+    this.#warn(session, title, description);
+    ask();
+    // Withdraws it again if it was answered elsewhere in the meantime.
+    if (session.latestProjection) {
+      this.#reconcileInteractiveRequests(session, session.latestProjection);
+    }
+  }
+
+  /** Sends a request to the client and hands over its reply unless the request was withdrawn. */
+  #askClient<T>(
+    session: AcpSessionState,
+    key: string,
+    method: string,
+    params: unknown,
+    handlers: {
+      readonly onReply: (reply: T | undefined) => Promise<void>;
+      /** The client could not show the request; lets the turn go on where T3 Code allows it. */
+      readonly onNotShown: () => Promise<unknown> | undefined;
+    },
+  ): void {
+    const { id: rpcId, promise } = this.#conn.callClientWithId<T>(method, params);
+    session.openClientRequests.set(key, rpcId);
+    const claim = () => {
+      if (session.openClientRequests.get(key) !== rpcId) return false;
+      session.openClientRequests.delete(key);
+      return true;
+    };
+    void promise
+      .then(
+        async (reply) => {
+          if (claim()) await handlers.onReply(reply);
+        },
+        async (err) => {
+          if (!claim()) return;
+          this.#warn(
+            session,
+            errorText(err),
+            "Tern could not show a request from the agent. Answer it in T3 Code or stop the turn.",
+          );
+          await handlers.onNotShown();
+        },
+      )
+      .catch((err) => this.#warn(session, errorText(err), "The turn may still be waiting."));
+  }
+
   #bridgeApprovalRequest(
     session: AcpSessionState,
     item: Extract<OrchestrationV2TurnItem, { readonly type: "approval_request" }>,
@@ -664,32 +733,38 @@ export class T3AcpServer {
     const reqId = item.requestId as RuntimeRequestId | undefined;
     if (!tid || !reqId) return;
 
-    const params = buildPermissionRequestParams(session.sessionId, item);
-    const { id: rpcId, promise } = this.#conn.callClientWithId<{
+    this.#askClient<{
       readonly outcome?:
         | { readonly outcome: "selected"; readonly optionId?: string }
         | { readonly outcome: "cancelled" };
-    }>("session/request_permission", params);
-    session.openClientRequests.set(key, rpcId);
-
-    void promise
-      .then((res) => {
-        if (session.openClientRequests.get(key) !== rpcId) return;
-        session.openClientRequests.delete(key);
-        let decision: ProviderApprovalDecision = "decline";
-        if (res?.outcome && res.outcome.outcome === "selected") {
-          const opt = res.outcome.optionId;
-          if (opt === "accept" || opt === "acceptForSession" || opt === "decline") {
-            decision = opt;
+    }>(
+      session,
+      key,
+      "session/request_permission",
+      buildPermissionRequestParams(session.sessionId, item),
+      {
+        onReply: async (reply) => {
+          let decision: ProviderApprovalDecision = "decline";
+          if (reply?.outcome?.outcome === "selected") {
+            const opt = reply.outcome.optionId;
+            if (opt === "accept" || opt === "acceptForSession" || opt === "decline") {
+              decision = opt;
+            }
           }
-        }
-        return this.#backend.respondApproval(tid, reqId, decision);
-      })
-      .catch(() => {
-        if (session.openClientRequests.get(key) !== rpcId) return;
-        session.openClientRequests.delete(key);
-        void this.#backend.respondApproval(tid, reqId, "decline").catch(() => {});
-      });
+          try {
+            await this.#backend.respondApproval(tid, reqId, decision);
+          } catch (err) {
+            this.#askAgain(
+              session,
+              errorText(err),
+              "Your decision was not accepted. Try again.",
+              () => this.#bridgeApprovalRequest(session, item, key),
+            );
+          }
+        },
+        onNotShown: () => this.#backend.respondApproval(tid, reqId, "decline"),
+      },
+    );
   }
 
   #bridgeUserInputRequest(
@@ -702,68 +777,41 @@ export class T3AcpServer {
     const reqId = item.requestId as RuntimeRequestId | undefined;
     if (!tid || !reqId) return;
 
-    const isOpen = () => session.openClientRequests.get(key) === rpcId;
-    const warn = (err: unknown, description: string) =>
-      this.#sendSessionUpdate(session.sessionId, {
-        sessionUpdate: "notice",
-        severity: "warning",
-        title: err instanceof Error ? err.message : String(err),
-        description,
-      });
-    // The turn waits for an answer, so a refused one must bring the question back.
-    const askAgain = (err: unknown, description: string, nextCloseStopsTurn: boolean) => {
-      if (this.#sessions.get(session.sessionId) !== session) return;
-      if (session.activeTurn?.cancelled) return;
-      warn(err, description);
-      this.#bridgeUserInputRequest(session, item, key, nextCloseStopsTurn);
-      // Withdraws it again if it was answered elsewhere in the meantime.
-      if (session.latestProjection) {
-        this.#reconcileInteractiveRequests(session, session.latestProjection);
-      }
-    };
-    const dismiss = async () => {
-      if (closingStopsTurn) {
-        await this.#backend.stopThread(tid);
-        return;
-      }
-      try {
-        await this.#backend.dismissUserInput?.(tid, reqId);
-      } catch (err) {
-        askAgain(err, "Close the question again to stop the turn.", true);
-      }
-    };
+    const askAgain = (err: unknown, description: string, nextCloseStopsTurn: boolean) =>
+      this.#askAgain(session, errorText(err), description, () =>
+        this.#bridgeUserInputRequest(session, item, key, nextCloseStopsTurn),
+      );
 
-    const params = buildUserInputElicitationParams(session.sessionId, item);
-    const { id: rpcId, promise } = this.#conn.callClientWithId<AcpElicitationResponse>(
+    this.#askClient<AcpElicitationResponse>(
+      session,
+      key,
       "elicitation/create",
-      params,
-    );
-    session.openClientRequests.set(key, rpcId);
-
-    void promise
-      .then(
-        async (res) => {
-          if (!isOpen()) return;
-          session.openClientRequests.delete(key);
-          const parsed = parseUserInputElicitationResponse(item, res);
-          if (parsed.action === "dismiss") {
-            await dismiss();
+      buildUserInputElicitationParams(session.sessionId, item),
+      {
+        onReply: async (reply) => {
+          const parsed = parseUserInputElicitationResponse(item, reply);
+          if (parsed.action === "accept") {
+            try {
+              await this.#backend.respondUserInput(tid, reqId, parsed.answers);
+            } catch (err) {
+              askAgain(err, "Your answer was not accepted. Try again.", closingStopsTurn);
+            }
+            return;
+          }
+          if (closingStopsTurn) {
+            await this.#backend.stopThread(tid);
             return;
           }
           try {
-            await this.#backend.respondUserInput(tid, reqId, parsed.answers);
+            await this.#backend.dismissUserInput?.(tid, reqId);
           } catch (err) {
-            askAgain(err, "Your answer was not accepted. Try again.", closingStopsTurn);
+            askAgain(err, "Close the question again to stop the turn.", true);
           }
         },
-        async (err) => {
-          if (!isOpen()) return;
-          session.openClientRequests.delete(key);
-          warn(err, "The question could not be shown. Answer it in T3 Code or stop the turn.");
-          await this.#backend.dismissUserInput?.(tid, reqId).catch(() => {});
-        },
-      )
-      .catch((err) => warn(err, "The turn may still be running."));
+        // T3 Code refuses this for a question that needs an answer; the warning already says so.
+        onNotShown: () => this.#backend.dismissUserInput?.(tid, reqId).catch(() => {}),
+      },
+    );
   }
 
   #bridgeSecretRequest(
@@ -774,25 +822,28 @@ export class T3AcpServer {
     const tid = session.threadId;
     if (!tid) return;
 
-    const params = buildSecretElicitationParams(session.sessionId, item);
-    const { id: rpcId, promise } = this.#conn.callClientWithId<AcpElicitationResponse>(
+    this.#askClient<AcpElicitationResponse>(
+      session,
+      key,
       "elicitation/create",
-      params,
+      buildSecretElicitationParams(session.sessionId, item),
+      {
+        onReply: async (reply) => {
+          const answer = parseSecretElicitationResponse(item, reply);
+          try {
+            await this.#backend.answerSecretRequest(tid, item.id, answer);
+          } catch (err) {
+            this.#askAgain(
+              session,
+              withoutSecrets(errorText(err), answer),
+              "Your reply was not accepted. Try again.",
+              () => this.#bridgeSecretRequest(session, item, key),
+            );
+          }
+        },
+        onNotShown: () => this.#backend.answerSecretRequest(tid, item.id, { type: "decline" }),
+      },
     );
-    session.openClientRequests.set(key, rpcId);
-
-    void promise
-      .then((res) => {
-        if (session.openClientRequests.get(key) !== rpcId) return;
-        session.openClientRequests.delete(key);
-        const payload = parseSecretElicitationResponse(item, res);
-        return this.#backend.answerSecretRequest(tid, item.id, payload);
-      })
-      .catch(() => {
-        if (session.openClientRequests.get(key) !== rpcId) return;
-        session.openClientRequests.delete(key);
-        void this.#backend.answerSecretRequest(tid, item.id, { type: "decline" }).catch(() => {});
-      });
   }
 
   #requireSession(params: unknown): AcpSessionState {

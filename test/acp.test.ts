@@ -701,7 +701,15 @@ describe("Tern ACP settings installer", () => {
 });
 
 describe("T3AcpServer end-to-end JSON-RPC stdio round-trips", () => {
-  function createHarness(options: { readonly refuseDismiss?: string } = {}) {
+  function createHarness(
+    options: { readonly refuseDismiss?: string; readonly refuseOnce?: string } = {},
+  ) {
+    const refused = new Set<string>();
+    const refuseFirst = (op: string) => {
+      if (!options.refuseOnce || refused.has(op)) return;
+      refused.add(op);
+      throw new Error(options.refuseOnce);
+    };
     const outbound: Record<string, unknown>[] = [];
     const threadListeners = new Map<string, (state: ThreadStreamState) => void>();
     const calls: { readonly op: string; readonly args: readonly unknown[] }[] = [];
@@ -757,6 +765,7 @@ describe("T3AcpServer end-to-end JSON-RPC stdio round-trips", () => {
       },
       respondApproval: async (tid: ThreadId, reqId: string, decision: ProviderApprovalDecision) => {
         calls.push({ op: "respondApproval", args: [tid, reqId, decision] });
+        refuseFirst("respondApproval");
         return { sequence: 4 };
       },
       respondUserInput: async (tid: ThreadId, reqId: string, answers: unknown) => {
@@ -770,6 +779,7 @@ describe("T3AcpServer end-to-end JSON-RPC stdio round-trips", () => {
       },
       answerSecretRequest: async (tid: ThreadId, itemId: string, payload: unknown) => {
         calls.push({ op: "answerSecretRequest", args: [tid, itemId, payload] });
+        refuseFirst("answerSecretRequest");
       },
       setModelSelection: async (tid: ThreadId, sel: ModelSelection) => {
         calls.push({ op: "setModelSelection", args: [tid, sel] });
@@ -1531,6 +1541,51 @@ describe("T3AcpServer end-to-end JSON-RPC stdio round-trips", () => {
       await Bun.sleep(5);
       expect(asked()).toHaveLength(2);
       expect(ops()).toEqual(["dismissUserInput", "stopThread"]);
+    } finally {
+      await h.server.close();
+    }
+  });
+
+  test("asks again when an approval or secret reply is refused, without quoting the secret", async () => {
+    const h = createHarness({ refuseOnce: 'Invalid value "hunter2".' });
+    const threadId = mockShellSnapshot.threads[0]!.id;
+    const asked = (method: string) => h.outbound.filter((m) => m.method === method);
+    const row = (id: string, item: Record<string, unknown>) =>
+      ({ sourceThreadId: threadId, sourceItemId: id, item: { id, ...item } }) as never;
+    try {
+      const loading = h.rpc("session/load", { sessionId: threadId });
+      await Bun.sleep(5);
+      h.emitProjection(threadId, {
+        visibleTurnItems: [
+          row("a", {
+            type: "approval_request",
+            status: "pending",
+            requestId: "req_a",
+            command: "ls",
+          }),
+          row("s", { type: "secret_request", secretStatus: "pending", label: "Token" }),
+        ],
+      });
+      await loading;
+      const allow = { outcome: { outcome: "selected", optionId: "accept" } };
+      const save = { action: "accept", content: { secret: "hunter2" } };
+      for (const attempt of [0, 1]) {
+        h.replyClient(asked("session/request_permission")[attempt]!.id as string, allow);
+        h.replyClient(asked("elicitation/create")[attempt]!.id as string, save);
+        await Bun.sleep(5);
+      }
+      expect(asked("session/request_permission")).toHaveLength(2);
+      expect(asked("elicitation/create")).toHaveLength(2);
+      expect(h.calls.map((c) => c.op).sort()).toEqual([
+        "answerSecretRequest",
+        "answerSecretRequest",
+        "respondApproval",
+        "respondApproval",
+      ]);
+      const sent = JSON.stringify(h.outbound);
+      expect(sent).toContain("Your decision was not accepted. Try again.");
+      expect(sent).toContain("Your reply was not accepted. Try again.");
+      expect(sent.match(/hunter2/g)).toHaveLength(1);
     } finally {
       await h.server.close();
     }
