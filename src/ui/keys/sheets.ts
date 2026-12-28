@@ -168,7 +168,8 @@ function stepListKey<T>(
     (opts?.vimJK && key.name === "k" && !key.ctrl && !key.alt && !key.meta && !key.shift);
   if (!isDown && !isUp) return false;
   if (ids.length > 0) {
-    const idx = current !== undefined ? ids.indexOf(current) : -1;
+    // Every list highlights its first row until another one is chosen.
+    const idx = current === undefined ? 0 : Math.max(0, ids.indexOf(current));
     setSelected(ids[isDown ? (idx + 1) % ids.length : (idx <= 0 ? ids.length : idx) - 1]!);
     onChanged();
   }

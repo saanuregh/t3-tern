@@ -346,6 +346,17 @@ describe("threadKeys modal and global key dispatcher", () => {
 
     const diffEvents: string[] = [];
     const diffHarness = createModalCtx("diffs");
+    const checkpointCtx: ThreadModalKeyContext = {
+      ...diffHarness.ctx,
+      getCheckpoints: () =>
+        ["cp1", "cp2", "cp3"].map((id) => ({ id, scopeId: "s", status: "ready" }) as never),
+    };
+    diffHarness.ctx.sheets.diffState.tab = "checkpoints";
+    dispatchThreadModalKey(makeKey({ name: "down" }), checkpointCtx);
+    dispatchThreadModalKey(makeKey({ name: "enter" }), checkpointCtx);
+    expect(diffHarness.ctx.sheets.diffState.confirmRevertId).toBe("cp2");
+    diffHarness.ctx.sheets.diffState.confirmRevertId = null;
+
     diffHarness.ctx.sheets.diffState.tab = "thread";
     diffHarness.ctx.sheets.diffState.files = [
       { path: "src/cli.tsx", patch: "", additions: 2, deletions: 1 },
@@ -418,8 +429,6 @@ describe("threadKeys modal and global key dispatcher", () => {
       getSupportedRuntimeModes: () => ["auto-accept-edits", "full-access"],
     };
 
-    dispatchThreadModalKey(makeKey({ name: "down" }), restrictedCtx);
-    expect(restrictedCtx.ui.runtimePickerSelected).toBe("auto-accept-edits");
     dispatchThreadModalKey(makeKey({ name: "down" }), restrictedCtx);
     expect(restrictedCtx.ui.runtimePickerSelected).toBe("full-access");
     dispatchThreadModalKey(makeKey({ name: "down" }), restrictedCtx);
