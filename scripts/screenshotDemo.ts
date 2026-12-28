@@ -15,7 +15,7 @@ export const DEMO_ENVIRONMENT = {
   environmentId: "env_workstation",
   label: "workstation",
   platform: { os: "linux", arch: "x64" },
-  serverVersion: "0.1.17",
+  serverVersion: "0.1.18",
   capabilities: { repositoryIdentity: true, shellThreadFamilies: true, promptSuggestions: true },
 };
 

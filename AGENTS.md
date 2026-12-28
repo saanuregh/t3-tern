@@ -2,7 +2,7 @@
 
 Native [Tern](https://github.com/stencil-hq/tern) UI and Luau plugin for [T3 Code](https://github.com/pingdotgg/t3code), shipped as a Bun 1.5 AOT binary (`dist/t3-tern`).
 
-- **Targets**: T3 Code `0.1.17` (Orchestration v2), Tern `1.0.3`, `@stencil-hq/tern ^1.0.3`, Bun `1.5+`.
+- **Targets**: T3 Code `0.1.18` (Orchestration v2), Tern `1.0.3`, `@stencil-hq/tern ^1.0.3`, Bun `1.5+`.
 - **Refs**: `tern docs` (`search <words>`, `<page>`), `plugin/tern.d.luau` (`tern plugin types ./plugin`), `node_modules/@stencil-hq/tern/dist/props.d.ts`.
 
 ## Invariants

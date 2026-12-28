@@ -254,7 +254,7 @@ function createMockT3(workspaceRoot: string) {
     environment: {
       environmentId: MOCK_ENV_ID,
       label: "e2e-mock-host",
-      serverVersion: "0.1.17",
+      serverVersion: "0.1.18",
       orchestrationProtocolVersion: 2,
       capabilities: {},
     },

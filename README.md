@@ -2,7 +2,7 @@
 
 Native [Tern](https://github.com/stencil-hq/tern) UI, ACP v1 adapter, and companion Luau plugin for [T3 Code](https://github.com/pingdotgg/t3code), shipped as a standalone native binary with no runtime dependencies.
 
-> Targets **T3 Code `0.1.17`** (Orchestration v2) and **Tern `1.0.3+`** ([Tern docs](https://docs.stencil.so/tern/)).
+> Targets **T3 Code `0.1.18`** (Orchestration v2) and **Tern `1.0.3+`** ([Tern docs](https://docs.stencil.so/tern/)).
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/screenshot-light.png">
