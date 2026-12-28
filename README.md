@@ -88,6 +88,6 @@ bun install
 bun run build:standalone  # standalone binary -> dist/t3-tern
 bun run build             # compact Bun AOT program -> dist/t3-tern.aot
 bun run install:global    # build, link ~/.local/bin/t3-tern & ./plugin
-bun run check             # typecheck (TS + Luau) + lint + test
+bun run check             # format check + typecheck (TS + Luau) + lint + test
 bun run screenshot        # retake both README screenshots (needs Tern; demo data only)
 ```

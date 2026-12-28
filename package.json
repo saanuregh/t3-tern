@@ -25,7 +25,7 @@
     "lint": "bun lint --no-script --type-aware --quiet src/ test/ scripts/",
     "fmt": "bun fmt --no-script src/ test/ scripts/",
     "fmt:check": "bun fmt --no-script --check src/ test/ scripts/",
-    "check": "bun run typecheck && bun run typecheck:luau && bun run lint && bun run test",
+    "check": "bun run fmt:check && bun run typecheck && bun run typecheck:luau && bun run lint && bun run test",
     "test": "bun test ./test/",
     "test:e2e:tern": "bun scripts/e2e-tern.ts",
     "screenshot": "bun scripts/screenshot.ts"
