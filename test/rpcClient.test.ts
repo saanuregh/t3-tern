@@ -305,7 +305,11 @@ describe("pure-TS T3 WebSocket RPC client", () => {
             return;
           }
           if (msg._tag === "Request" && msg.tag === ORCHESTRATION_V2_WS_METHODS.launchThread) {
-            launches.push((msg.payload as { workspaceStrategy: unknown }).workspaceStrategy);
+            const { workspaceStrategy, initialMessage } = msg.payload as {
+              workspaceStrategy: unknown;
+              initialMessage?: { text: string };
+            };
+            launches.push([workspaceStrategy, initialMessage?.text]);
             succeed({});
             return;
           }
@@ -365,10 +369,12 @@ describe("pure-TS T3 WebSocket RPC client", () => {
       currentRef = null;
       await client.launchThread({ ...launch, branch: "fix/new" });
       await client.launchThread({ ...launch, branch: "pr-1", worktreePath: "/wt/pr-1" });
+      await client.launchThread({ ...launch, initialPrompt: undefined });
       expect(launches).toEqual([
-        { type: "worktree", baseRef: "feature" },
-        { type: "worktree", baseRef: "HEAD", branch: "fix/new" },
-        { type: "existing_worktree", worktreePath: "/wt/pr-1", branch: "pr-1" },
+        [{ type: "worktree", baseRef: "feature" }, "go"],
+        [{ type: "worktree", baseRef: "HEAD", branch: "fix/new" }, "go"],
+        [{ type: "existing_worktree", worktreePath: "/wt/pr-1", branch: "pr-1" }, "go"],
+        [{ type: "worktree", baseRef: "HEAD" }, undefined],
       ]);
 
       // Cross-origin attachment upload URL is rejected before sending Authorization header

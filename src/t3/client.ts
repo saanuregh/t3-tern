@@ -782,49 +782,28 @@ export class T3Client implements T3Backend {
 
   async launchThread(options: LaunchThreadOptions): Promise<ThreadId> {
     const threadId = makeThreadId();
-    const trimmedPrompt = options.initialPrompt?.trim() ?? "";
-    const hasAttachments = (options.attachments?.length ?? 0) > 0;
-    if (trimmedPrompt.length > 0 || hasAttachments) {
-      const workspaceStrategy = await this.#resolveWorkspaceStrategy(options);
-      const messageId = makeMessageId();
-      const persistedAttachments = await this.#prepareChatAttachments(
-        threadId,
-        messageId,
-        options.attachments,
-      );
-      await this.#socket.call(ORCHESTRATION_V2_WS_METHODS.launchThread, {
-        commandId: makeCommandId(),
-        creationSource: "web",
-        threadId,
-        projectId: options.projectId,
-        title: options.title.trim() || trimmedPrompt.slice(0, 60) || "New thread",
-        generateTitle: options.title.trim().length === 0,
-        modelSelection: options.modelSelection,
-        runtimeMode: options.runtimeMode ?? "auto-accept-edits",
-        interactionMode: options.interactionMode ?? "default",
-        workspaceStrategy,
-        initialMessage: {
-          messageId,
-          text: trimmedPrompt,
-          attachments: persistedAttachments,
-        },
-      });
-      return threadId;
-    }
-
-    await this.dispatch({
-      type: "thread.create",
+    const text = options.initialPrompt?.trim() ?? "";
+    const title = options.title.trim();
+    const hasMessage = text.length > 0 || (options.attachments?.length ?? 0) > 0;
+    const workspaceStrategy = await this.#resolveWorkspaceStrategy(options);
+    const messageId = makeMessageId();
+    const attachments = await this.#prepareChatAttachments(
+      threadId,
+      messageId,
+      options.attachments,
+    );
+    await this.#socket.call(ORCHESTRATION_V2_WS_METHODS.launchThread, {
       commandId: makeCommandId(),
-      createdBy: "user",
       creationSource: "web",
       threadId,
       projectId: options.projectId,
-      title: options.title.trim() || "New thread",
+      title: title || text.slice(0, 60) || "New thread",
+      generateTitle: hasMessage && title.length === 0,
       modelSelection: options.modelSelection,
       runtimeMode: options.runtimeMode ?? "auto-accept-edits",
       interactionMode: options.interactionMode ?? "default",
-      branch: options.branch?.trim() || null,
-      worktreePath: options.worktreePath?.trim() || null,
+      workspaceStrategy,
+      ...(hasMessage ? { initialMessage: { messageId, text, attachments } } : {}),
     });
     return threadId;
   }
