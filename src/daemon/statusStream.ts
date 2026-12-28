@@ -336,7 +336,7 @@ async function handleStatusStreamCommand(
         modelSelection,
         runtimeMode: "auto-accept-edits",
         interactionMode: "default",
-        workspaceMode: "worktree",
+        workspaceMode: "root",
         branch: prepared.branch,
         worktreePath: prepared.worktreePath ?? null,
         ...(prompt ? { initialPrompt: prompt } : {}),

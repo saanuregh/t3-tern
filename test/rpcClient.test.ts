@@ -199,9 +199,11 @@ describe("pure-TS T3 WebSocket RPC client", () => {
     }
   });
 
-  test("T3Client.connect retains batched serverConfig deltas and rejects cross-origin/redirect attachment uploads", async () => {
+  test("T3Client.connect retains batched serverConfig deltas, launches worktrees, and rejects cross-origin/redirect attachment uploads", async () => {
     let attachmentUrlToReturn = "https://evil.example.com/steal";
     let redirectUploads = false;
+    let currentRef: string | null = "feature";
+    const launches: unknown[] = [];
 
     const server = Bun.serve({
       port: 0,
@@ -288,6 +290,25 @@ describe("pure-TS T3 WebSocket RPC client", () => {
             );
             return;
           }
+          const succeed = (value: unknown) =>
+            ws.send(
+              JSON.stringify({
+                _tag: "Exit",
+                requestId: msg.id,
+                exit: { _tag: "Success", value },
+              }),
+            );
+          if (msg._tag === "Request" && msg.tag === WS_METHODS.vcsListRefs) {
+            succeed({
+              refs: ["main", "feature"].map((name) => ({ name, current: name === currentRef })),
+            });
+            return;
+          }
+          if (msg._tag === "Request" && msg.tag === ORCHESTRATION_V2_WS_METHODS.launchThread) {
+            launches.push((msg.payload as { workspaceStrategy: unknown }).workspaceStrategy);
+            succeed({});
+            return;
+          }
           if (msg._tag === "Request" && msg.tag === ORCHESTRATION_V2_WS_METHODS.subscribeShell) {
             ws.send(
               JSON.stringify({
@@ -299,7 +320,7 @@ describe("pure-TS T3 WebSocket RPC client", () => {
                     snapshot: {
                       schemaVersion: 1,
                       snapshotSequence: 1,
-                      projects: [],
+                      projects: [{ id: "proj", workspaceRoot: "/repo" }],
                       threads: [],
                       archivedThreads: [],
                     },
@@ -331,6 +352,24 @@ describe("pure-TS T3 WebSocket RPC client", () => {
       // waitForShellSnapshot resolves cleanly
       const snap = await client.waitForShellSnapshot(2_000);
       expect(snap.snapshotSequence).toBe(1);
+
+      // A new worktree names the checked-out branch as its base; a prepared one is reused
+      const launch = {
+        projectId: "proj",
+        title: "t",
+        modelSelection: { instanceId: "claude-1", model: "m" },
+        workspaceMode: "worktree",
+        initialPrompt: "go",
+      } as const;
+      await client.launchThread(launch);
+      currentRef = null;
+      await client.launchThread({ ...launch, branch: "fix/new" });
+      await client.launchThread({ ...launch, branch: "pr-1", worktreePath: "/wt/pr-1" });
+      expect(launches).toEqual([
+        { type: "worktree", baseRef: "feature" },
+        { type: "worktree", baseRef: "HEAD", branch: "fix/new" },
+        { type: "existing_worktree", worktreePath: "/wt/pr-1", branch: "pr-1" },
+      ]);
 
       // Cross-origin attachment upload URL is rejected before sending Authorization header
       attachmentUrlToReturn = "https://evil.example.com/steal";

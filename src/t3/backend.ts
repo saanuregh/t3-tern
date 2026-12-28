@@ -93,7 +93,9 @@ export interface LaunchThreadOptions {
   readonly interactionMode?: ProviderInteractionMode;
   readonly workspaceMode?: "root" | "worktree";
   readonly branch?: string;
+  /** The branch to work on; in a new worktree, the name of the branch to create. */
   readonly worktreePath?: string | null;
+  /** Reuses this worktree instead of creating one. */
   readonly initialPrompt?: string;
   readonly attachments?: readonly PendingChatAttachment[];
 }

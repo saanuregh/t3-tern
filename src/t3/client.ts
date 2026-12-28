@@ -767,22 +767,25 @@ export class T3Client implements T3Backend {
     });
   }
 
+  async #resolveWorkspaceStrategy(options: LaunchThreadOptions) {
+    const branch = options.branch?.trim() ? { branch: options.branch.trim() } : {};
+    const worktreePath = options.worktreePath?.trim();
+    if (worktreePath) return { type: "existing_worktree" as const, worktreePath, ...branch };
+    if (options.workspaceMode !== "worktree") return { type: "root" as const, ...branch };
+    const { projects } = await this.waitForShellSnapshot();
+    const project = projects.find((p) => p.id === options.projectId);
+    const refs = project ? (await this.listVcsRefs(project.workspaceRoot)).refs : [];
+    // A detached checkout has no current branch, but `HEAD` still names its commit.
+    const baseRef = refs.find((ref) => ref.current)?.name ?? "HEAD";
+    return { type: "worktree" as const, baseRef, ...branch };
+  }
+
   async launchThread(options: LaunchThreadOptions): Promise<ThreadId> {
     const threadId = makeThreadId();
     const trimmedPrompt = options.initialPrompt?.trim() ?? "";
     const hasAttachments = (options.attachments?.length ?? 0) > 0;
-    const workspaceStrategy =
-      options.workspaceMode === "worktree"
-        ? {
-            type: "worktree" as const,
-            ...(options.branch?.trim() ? { branch: options.branch.trim() } : {}),
-          }
-        : {
-            type: "root" as const,
-            ...(options.branch?.trim() ? { branch: options.branch.trim() } : {}),
-          };
-
     if (trimmedPrompt.length > 0 || hasAttachments) {
+      const workspaceStrategy = await this.#resolveWorkspaceStrategy(options);
       const messageId = makeMessageId();
       const persistedAttachments = await this.#prepareChatAttachments(
         threadId,
