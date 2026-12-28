@@ -51,6 +51,7 @@ import { renderThreadOverlayLayer } from "./overlays.tsx";
 import type { ThreadQuickFlowsController } from "./quickFlows.ts";
 import type { ThreadSearchController } from "./search.ts";
 import { isDraftActive, type ThreadPaneState, type ThreadPickerUiState } from "./state.ts";
+import type { CheckpointRestoreController } from "./checkpointRestore.ts";
 import type { WorkspaceSheetsController } from "./workspaceSheets.ts";
 
 export type { ThreadPickerUiState };
@@ -82,6 +83,7 @@ export interface RenderThreadSurfaceInput {
   readonly commandOutput: CommandOutputManager;
   readonly itemDetails: ItemDetailManager;
   readonly workspaceSheets: WorkspaceSheetsController;
+  readonly checkpointRestore: CheckpointRestoreController;
   readonly search: ThreadSearchController;
   readonly actions: ThreadActions;
   readonly quickFlows?: ThreadQuickFlowsController;

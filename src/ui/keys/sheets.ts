@@ -485,6 +485,7 @@ export const SHEET_SPECS: Readonly<Record<Exclude<ThreadModalKind, "none">, Shee
         }
         const selectedCp = cps.find((c) => c.id === sheets.diffSelectedCheckpointId) ?? cps[0];
         if (key.name === "enter" && selectedCp && selectedCp.status === "ready") {
+          if (diffState.restoringId) return true;
           if (diffState.confirmRevertId === selectedCp.id) {
             ctx.confirmRevertCheckpoint?.(selectedCp.scopeId, selectedCp.id);
           } else {

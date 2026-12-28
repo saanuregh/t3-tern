@@ -585,6 +585,13 @@ export interface OrchestrationV2ThreadShell {
     readonly peerThreadId?: string;
     readonly [key: string]: unknown;
   } | null;
+  /** Why the checkpoint restore sent as command `requestId` failed after it was accepted. */
+  readonly rollbackFailure?: { readonly requestId: CommandId; readonly message: string } | null;
+  /** Repositories a finished restore left alone, because they had no snapshot. */
+  readonly rollbackUnrestored?: {
+    readonly requestId: CommandId;
+    readonly repositories: readonly string[];
+  } | null;
   readonly pendingRuntimeRequest: OrchestrationV2RuntimeRequest | null;
   readonly pendingBackgroundTasks?: readonly OrchestrationV2PendingBackgroundTask[];
   readonly runningSubagentCount?: number;

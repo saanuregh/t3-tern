@@ -125,6 +125,7 @@ export function createWorkspaceSheetsController(
 
       diffState.tab = tab;
       diffState.error = null;
+      diffState.restoreResult = null;
       diffState.confirmRevertId = null;
 
       if (tab === "checkpoints") {

@@ -114,7 +114,7 @@ const CLIENT_METADATA: AuthClientPresentationMetadata = {
           : "other",
 };
 
-function makeCommandId(): CommandId {
+export function makeCommandId(): CommandId {
   return CommandId.make(`cmd_${crypto.randomUUID()}`);
 }
 
@@ -1133,8 +1133,15 @@ export class T3Client implements T3Backend {
     scopeId: CheckpointScopeId,
     checkpointId: CheckpointId,
     restoreFiles = true,
+    commandId: CommandId = makeCommandId(),
   ) {
-    return this.#cmd("checkpoint.rollback", { threadId, scopeId, checkpointId, restoreFiles });
+    return this.#cmd("checkpoint.rollback", {
+      commandId,
+      threadId,
+      scopeId,
+      checkpointId,
+      restoreFiles,
+    });
   }
 
   async searchWorkspaceEntries(

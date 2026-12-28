@@ -56,6 +56,7 @@ import { createThreadActions } from "./actions.ts";
 import { createThreadQuickFlows } from "./quickFlows.ts";
 import { createThreadAssetManager, writeOsc52Copy } from "./assets.ts";
 import { createCommandOutputManager } from "./commandOutput.ts";
+import { createCheckpointRestore } from "./checkpointRestore.ts";
 import { createItemDetailManager } from "./itemDetails.ts";
 import { THREAD_SURFACE_CSS, type ComposerToastNotice } from "./composer.tsx";
 import {
@@ -594,6 +595,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     search.clearMentions();
     commandOutput.clear();
     itemDetails.clear();
+    checkpointRestore.clear();
     state.activeThreadId = null;
     state.threadState = null;
     state.promptSuggestion = null;
@@ -866,6 +868,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     state.editingPlanDocItemId = null;
     commandOutput.clear();
     itemDetails.clear();
+    checkpointRestore.clear();
     state.promptSuggestion = null;
     state.manuallyMarkedUnread = false;
     lastVisitedStamp = null;
@@ -911,6 +914,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
         }
         preloadImageAttachments();
         syncLiveCommandOutputSubs();
+        checkpointRestore.inspect();
         if (!isCurrentThreadRunning()) recordVisitIfNeeded(false);
         scheduleRender();
       },
@@ -1029,6 +1033,19 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     focusEditor,
     render: () => render(),
     notify: (msg) => notify(msg),
+  });
+
+  const checkpointRestore = createCheckpointRestore({
+    client,
+    diffState: workspaceSheets.diffState,
+    getThread: () => {
+      const projection = state.threadState?.projection;
+      return state.activeThreadId && projection
+        ? { threadId: state.activeThreadId, projection }
+        : null;
+    },
+    notify,
+    render: () => render(),
   });
 
   const search = createThreadSearchController({
@@ -1524,18 +1541,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     sheets: workspaceSheets,
     getCheckpoints: () => state.threadState?.projection?.checkpoints ?? [],
     confirmRevertCheckpoint: (scopeId, cpId) => {
-      if (!state.activeThreadId) return;
-      void client
-        .revertCheckpoint(state.activeThreadId, scopeId, cpId, true)
-        .then(() => {
-          workspaceSheets.diffState.confirmRevertId = null;
-          void workspaceSheets.loadDiffs(workspaceSheets.diffState.tab);
-        })
-        .catch((err) => {
-          workspaceSheets.diffState.error = err instanceof Error ? err.message : String(err);
-          workspaceSheets.diffState.confirmRevertId = null;
-          render();
-        });
+      checkpointRestore.start(scopeId, cpId, true);
     },
     openTernReview: !isRemoteEnv ? openTernReview : undefined,
     openTernGit: !isRemoteEnv ? openTernGit : undefined,
@@ -1694,6 +1700,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
       cancelWorktreeSetup,
       openNewThreadDialog,
       openThreadHub,
+      checkpointRestore,
       openTernReview,
       openTernGit,
       openProjectPicker,
@@ -1958,6 +1965,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     clipboard.disable();
     commandOutput.clear();
     itemDetails.clear();
+    checkpointRestore.clear();
     await closeSubscription(worktreeSetupSub);
     await closeSubscription(promptSuggestionSub);
     await closeSubscription(threadSub);

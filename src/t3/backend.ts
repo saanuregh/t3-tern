@@ -4,6 +4,7 @@ import type {
   AssetResource,
   CheckpointId,
   CheckpointScopeId,
+  CommandId,
   EnvironmentId,
   ExecutionEnvironmentDescriptor,
   GitPreparePullRequestThreadResult,
@@ -92,10 +93,10 @@ export interface LaunchThreadOptions {
   readonly runtimeMode?: RuntimeMode;
   readonly interactionMode?: ProviderInteractionMode;
   readonly workspaceMode?: "root" | "worktree";
-  readonly branch?: string;
   /** The branch to work on; in a new worktree, the name of the branch to create. */
-  readonly worktreePath?: string | null;
+  readonly branch?: string;
   /** Reuses this worktree instead of creating one. */
+  readonly worktreePath?: string | null;
   readonly initialPrompt?: string;
   readonly attachments?: readonly PendingChatAttachment[];
 }
@@ -381,6 +382,7 @@ export interface T3Backend {
     scopeId: CheckpointScopeId,
     checkpointId: CheckpointId,
     restoreFiles?: boolean,
+    commandId?: CommandId,
   ): Promise<{ readonly sequence: number }>;
 
   searchWorkspaceEntries(

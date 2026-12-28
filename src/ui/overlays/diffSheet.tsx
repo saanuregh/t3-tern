@@ -24,6 +24,9 @@ export interface DiffPanelState {
   files: ParsedDiffFile[];
   selectedFile: string | null;
   confirmRevertId: CheckpointId | null;
+  restoringId: CheckpointId | null;
+  /** How the last restore ended; toasts are hidden behind this sheet. */
+  restoreResult: { readonly tone: "success" | "warning" | "error"; readonly text: string } | null;
 }
 
 export function createDiffPanelState(): DiffPanelState {
@@ -35,6 +38,8 @@ export function createDiffPanelState(): DiffPanelState {
     files: [],
     selectedFile: null,
     confirmRevertId: null,
+    restoringId: null,
+    restoreResult: null,
   };
 }
 
@@ -290,6 +295,16 @@ export function renderDiffPanelBody(input: {
         </card>
       ) : null}
 
+      {state.restoreResult ? (
+        <card
+          key="restore_result"
+          head={state.restoreResult.tone === "error" ? "Restore failed" : "Restored"}
+          tone={state.restoreResult.tone}
+        >
+          <text key="msg">{state.restoreResult.text}</text>
+        </card>
+      ) : null}
+
       {state.tab === "checkpoints" ? (
         checkpoints.length === 0 ? (
           <empty
@@ -357,11 +372,15 @@ export function renderDiffPanelBody(input: {
                         size="sm"
                         variant="default"
                         disabled={
-                          cp.status !== "ready" ? "Checkpoint snapshot is not ready" : undefined
+                          cp.status !== "ready"
+                            ? "Checkpoint snapshot is not ready"
+                            : state.restoringId
+                              ? "Wait for the current restore to finish"
+                              : undefined
                         }
                         onClick={() => callbacks.onRequestRevert(cp.id)}
                       >
-                        Revert…
+                        {state.restoringId === cp.id ? "Restoring…" : "Revert…"}
                       </button>
                     )}
                   </row>

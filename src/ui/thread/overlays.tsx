@@ -238,21 +238,7 @@ export function renderThreadOverlayLayer(
               checkpointId: CheckpointId,
               restoreFiles = true,
             ) => {
-              if (!activeThreadId) return;
-              void client
-                .revertCheckpoint(activeThreadId, scopeId, checkpointId, restoreFiles)
-                .then(() => {
-                  diffState.confirmRevertId = null;
-                  ctx.notify(
-                    restoreFiles ? "Reverted files & conversation" : "Rewound conversation only",
-                  );
-                  void workspaceSheets.loadDiffs(diffState.tab);
-                })
-                .catch((err) => {
-                  diffState.error = err instanceof Error ? err.message : String(err);
-                  diffState.confirmRevertId = null;
-                  ctx.render();
-                });
+              ctx.checkpointRestore.start(scopeId, checkpointId, restoreFiles);
             },
             onOpenInEditor: ctx.openDiffFileInEditor,
             onAskAboutFile: ctx.askAboutDiffFile,
