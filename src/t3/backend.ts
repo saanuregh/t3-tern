@@ -38,6 +38,7 @@ import type {
   ServerConfig,
   ThreadId,
   ThreadToolOverrides,
+  OrchestrationV2TurnItem,
   TurnItemId,
   UsageSummary,
   UsageSummaryInput,
@@ -419,6 +420,9 @@ export interface T3Backend {
     query: string,
     options?: { readonly index?: number; readonly offset?: number },
   ): Promise<OrchestrationV2SearchThreadResult>;
+
+  /** The full item behind a row, or `null` when its body no longer exists. */
+  getTurnItem?(threadId: ThreadId, itemId: TurnItemId): Promise<OrchestrationV2TurnItem | null>;
 
   getOlderSettledThreads?(
     before: { readonly settledAt: string; readonly threadId?: ThreadId },

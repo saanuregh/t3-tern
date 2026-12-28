@@ -108,6 +108,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getFullThreadDiff: "orchestration.getFullThreadDiff",
   searchThreads: "orchestration.searchThreads",
   searchThread: "orchestration.searchThread",
+  getTurnItem: "orchestration.getTurnItem",
   getArchivedShellSnapshot: "orchestration.getArchivedShellSnapshot",
   getOlderSettledThreads: "orchestration.getOlderSettledThreads",
   forceStopThread: "orchestration.forceStopThread",
@@ -895,6 +896,8 @@ export type OrchestrationV2TurnItem =
       readonly cwd?: string;
       readonly output?: string;
       readonly exitCode?: number;
+      /** Output was withheld; fetch it with `getTurnItem`. */
+      readonly outputOmitted?: boolean;
       readonly outputIndicatesFailure?: boolean;
       readonly background?: boolean;
       readonly monitor?: boolean;
@@ -942,6 +945,8 @@ export type OrchestrationV2TurnItem =
       readonly toolName: string;
       readonly input?: unknown;
       readonly output?: unknown;
+      /** Output was withheld or compacted; fetch it with `getTurnItem`. */
+      readonly outputOmitted?: boolean;
       readonly error?: string | null;
     })
   | (OrchestrationV2TurnItemBase & {

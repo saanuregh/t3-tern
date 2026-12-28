@@ -56,6 +56,7 @@ import { createThreadActions } from "./actions.ts";
 import { createThreadQuickFlows } from "./quickFlows.ts";
 import { createThreadAssetManager, writeOsc52Copy } from "./assets.ts";
 import { createCommandOutputManager } from "./commandOutput.ts";
+import { createItemDetailManager } from "./itemDetails.ts";
 import { THREAD_SURFACE_CSS, type ComposerToastNotice } from "./composer.tsx";
 import {
   applyPlanCommentEvent,
@@ -403,11 +404,20 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     getActiveThreadId: () => state.activeThreadId,
     onUpdate: () => scheduleRender(),
   });
+  const itemDetails = createItemDetailManager({
+    client,
+    onUpdate: () => scheduleRender(),
+  });
   const syncLiveCommandOutputSubs = (): void => {
     commandOutput.sync(
       state.activeThreadId,
       state.threadState?.projection,
       state.collapsedOverrides,
+    );
+    itemDetails.sync(
+      state.threadState?.projection,
+      state.collapsedOverrides,
+      commandOutput.liveCommandOutputs,
     );
   };
 
@@ -582,6 +592,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     assets.pendingAttachments.length = 0;
     search.clearMentions();
     commandOutput.clear();
+    itemDetails.clear();
     state.activeThreadId = null;
     state.threadState = null;
     state.promptSuggestion = null;
@@ -853,6 +864,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     state.planEdits.clear();
     state.editingPlanDocItemId = null;
     commandOutput.clear();
+    itemDetails.clear();
     state.promptSuggestion = null;
     state.manuallyMarkedUnread = false;
     lastVisitedStamp = null;
@@ -1660,6 +1672,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
       state,
       assets,
       commandOutput,
+      itemDetails,
       workspaceSheets,
       search,
       actions,
@@ -1943,6 +1956,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     writeOsc7501("clear");
     clipboard.disable();
     commandOutput.clear();
+    itemDetails.clear();
     await closeSubscription(worktreeSetupSub);
     await closeSubscription(promptSuggestionSub);
     await closeSubscription(threadSub);

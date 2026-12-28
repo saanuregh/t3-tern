@@ -13,6 +13,7 @@ import {
   sentMessageFromToolItem,
   toolOutputImages,
 } from "../../t3/helpers.ts";
+import { renderItemDetailNotice, type TurnItemDetail, withFetchedBody } from "./itemDetail.tsx";
 import type { TurnItemRenderCallbacks } from "./renderTurnItem.tsx";
 import { toFileHref } from "../tern/ternBlocks.ts";
 import { withTspProps } from "../tern/tspProps.ts";
@@ -32,6 +33,7 @@ export interface DynamicToolRenderContext {
   readonly time: string | undefined;
   readonly useOmp: boolean;
   readonly cb: TurnItemRenderCallbacks;
+  readonly detail: TurnItemDetail | undefined;
   readonly mapToolStatus: (status: string) => import("@stencil-hq/tern").Status;
   readonly computeToolTiming: (item: {
     readonly status?: string;
@@ -314,8 +316,10 @@ export function renderDynamicToolItem(
 
   const hasInlineImages = stagedOutputBlobs.length > 0;
   const collapsed = cb.collapsedOverrides.get(key) ?? !hasInlineImages;
-  const inputStr = ctx.formatJsonPreview(item.input);
-  const outputStr = ctx.formatJsonPreview(item.output);
+  // Only the body uses the fetched copy, so the header never changes when it arrives.
+  const { input: bodyInput, output: bodyOutput } = withFetchedBody(item, ctx.detail);
+  const inputStr = ctx.formatJsonPreview(bodyInput);
+  const outputStr = ctx.formatJsonPreview(bodyOutput);
   const display = inferDynamicToolDisplay(item.toolName, item.input);
   const t3ToolId =
     resolveT3McpToolId(item.toolName) ??
@@ -456,20 +460,23 @@ export function renderDynamicToolItem(
                 ? `${display.rawCommand!.slice(0, 4000)}…`
                 : display.rawCommand!}
             </code>
-          ) : cb.supportsJsonNode !== false && ctx.isInteractiveJsonValue(item.input) ? (
-            <json key="in" value={item.input} open={1} />
+          ) : cb.supportsJsonNode !== false && ctx.isInteractiveJsonValue(bodyInput) ? (
+            <json key="in" value={bodyInput} open={1} />
           ) : inputStr.length > 0 ? (
             <code key="in" lang="json">
               {inputStr}
             </code>
           ) : null}
-          {cb.supportsJsonNode !== false && ctx.isInteractiveJsonValue(item.output) ? (
-            <json key="out" value={item.output} open={1} />
+          {cb.supportsJsonNode !== false && ctx.isInteractiveJsonValue(bodyOutput) ? (
+            <json key="out" value={bodyOutput} open={1} />
           ) : outputStr.length > 0 ? (
             <code key="out" lang="json">
               {outputStr}
             </code>
           ) : null}
+          {outputStr.length === 0 || ctx.detail?.status !== "ready"
+            ? renderItemDetailNotice(ctx.detail, "output")
+            : null}
         </>
       )}
     </tool>

@@ -40,6 +40,7 @@ import {
 import type { ThreadActions } from "./actions.ts";
 import type { ThreadAssetManager } from "./assets.ts";
 import type { CommandOutputManager } from "./commandOutput.ts";
+import type { ItemDetailManager } from "./itemDetails.ts";
 import { renderThreadComposerDock, type ComposerToastNotice } from "./composer.tsx";
 import { renderThreadMainBlocks } from "./helpers.tsx";
 import { buildTurnItemCallbacks } from "./itemCallbacks.ts";
@@ -79,6 +80,7 @@ export interface RenderThreadSurfaceInput {
   readonly state: ThreadPaneState;
   readonly assets: ThreadAssetManager;
   readonly commandOutput: CommandOutputManager;
+  readonly itemDetails: ItemDetailManager;
   readonly workspaceSheets: WorkspaceSheetsController;
   readonly search: ThreadSearchController;
   readonly actions: ThreadActions;
@@ -149,6 +151,7 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
     state,
     assets,
     commandOutput,
+    itemDetails,
     workspaceSheets,
     search,
     actions,
@@ -272,6 +275,7 @@ export function renderThreadSurface(ctx: RenderThreadSurfaceInput): void {
     planComments: state.planComments,
     planEdits: state.planEdits,
     liveCommandOutputs: commandOutput.liveCommandOutputs,
+    itemDetails: itemDetails.itemDetails,
     pendingRuntimeRequestIds,
     primaryPendingAskId: pendingAsk?.id ?? null,
     onOpenSecretSheet: (turnItemId) => ctx.openSecretSheet(turnItemId),

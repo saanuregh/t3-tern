@@ -16,6 +16,7 @@ import {
   type PlanDocComment,
   type TurnItemRenderCallbacks,
 } from "../turn/renderTurnItem.tsx";
+import type { TurnItemDetail } from "../turn/itemDetail.tsx";
 import { openPathInTern, openRemoteFileViaSsh, openUrlInTern } from "../tern/ternBlocks.ts";
 import { writeOsc52Copy } from "./assets.ts";
 import type { ThreadModalKind } from "./keys.ts";
@@ -38,6 +39,7 @@ export interface BuildTurnItemCallbacksInput {
   readonly planComments: Map<string, PlanDocComment[]>;
   readonly planEdits: Map<string, string>;
   readonly liveCommandOutputs: ReadonlyMap<string, string>;
+  readonly itemDetails: ReadonlyMap<string, TurnItemDetail>;
   readonly pendingRuntimeRequestIds: ReadonlySet<RuntimeRequestId>;
   readonly primaryPendingAskId?: string | null;
   readonly onOpenSecretSheet?: (turnItemId: import("../../t3/contracts.ts").TurnItemId) => void;
@@ -121,6 +123,7 @@ export function buildTurnItemCallbacks(
     planComments,
     planEdits,
     liveCommandOutputs: input.liveCommandOutputs,
+    itemDetails: input.itemDetails,
     pendingRuntimeRequestIds: input.pendingRuntimeRequestIds,
     primaryPendingAskId: input.primaryPendingAskId,
     onOpenSecretSheet: input.onOpenSecretSheet,

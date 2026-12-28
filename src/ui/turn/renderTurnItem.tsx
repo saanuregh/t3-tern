@@ -26,6 +26,7 @@ import { parseStacktrace } from "./stacktrace.ts";
 import { toFileHref, type TernBlockPlacement } from "../tern/ternBlocks.ts";
 import { withTspProps } from "../tern/tspProps.ts";
 import { renderDynamicToolItem } from "./dynamicTool.tsx";
+import { renderItemDetailNotice, type TurnItemDetail, withFetchedBody } from "./itemDetail.tsx";
 import {
   compactSingleLineTarget,
   extractMarkdownLocalMedia,
@@ -204,6 +205,8 @@ export interface TurnItemRenderCallbacks {
   readonly planEdits?: ReadonlyMap<string, string>;
   /** Live ANSI output streams for expanded running `command_execution` items, keyed by `row.sourceItemId`. */
   readonly liveCommandOutputs?: ReadonlyMap<string, string>;
+  /** On-demand bodies of expanded finished items, keyed by `row.sourceItemId`. */
+  readonly itemDetails?: ReadonlyMap<string, TurnItemDetail>;
   /** Pending runtime request IDs from `projection.runtimeRequests`, ensuring active prompts never collapse as answered. */
   readonly pendingRuntimeRequestIds?: ReadonlySet<RuntimeRequestId>;
   /** When true, pending approval/question items are omitted from the transcript so the caller can pin them above the composer. */
@@ -915,11 +918,18 @@ export function renderProjectedTurnItem(
               : compactSingleLineTarget(rawCmd, 72);
       const showCmdInBody = rawCmd.length > 0 && !showCmdInline;
       const liveOut = cb.liveCommandOutputs?.get(row.sourceItemId);
-      const rawOutput = liveOut && liveOut.length > 0 ? liveOut : (item.output ?? "");
+      const detail = cb.itemDetails?.get(row.sourceItemId);
+      const rawOutput =
+        liveOut && liveOut.length > 0 ? liveOut : (withFetchedBody(item, detail).output ?? "");
       const output = rawOutput.length > 0 ? truncateText(rawOutput, 12_000) : "";
       const parsedTrace =
         status === "error" && rawOutput.length > 0 ? parseStacktrace(rawOutput) : null;
-      const hasBody = showCmdInBody || output.length > 0 || parsedTrace !== null;
+      const hasBody =
+        showCmdInBody || output.length > 0 || parsedTrace !== null || item.outputOmitted === true;
+      // Tern opens a row with a preview by itself and sends no toggle, so a withheld body would never
+      // be fetched: leave the preview out until there is output to clamp.
+      const preview =
+        item.outputOmitted && output.length === 0 ? undefined : { tail: isRunning ? 10 : 6 };
       // Keep running commands with no output yet to one crisp header line; auto-expand once output streams in.
       const defaultCollapsed = !(isRunning && output.length > 0);
       const collapsed = cb.collapsedOverrides.get(key) ?? defaultCollapsed;
@@ -946,7 +956,7 @@ export function renderProjectedTurnItem(
           took={timing.took}
           collapsible={hasBody}
           collapsed={collapsed}
-          preview={isRunning ? { tail: 10 } : { tail: 6 }}
+          preview={preview}
           actions={menuItems.length > 0 ? { menu: menuItems, hold: menuItems } : undefined}
           onAction={
             menuItems.length > 0
@@ -991,7 +1001,9 @@ export function renderProjectedTurnItem(
             >
               {output}
             </ansi>
-          ) : null}
+          ) : (
+            renderItemDetailNotice(detail, "output")
+          )}
         </tool>,
         {
           lang: "bash",
@@ -1036,6 +1048,8 @@ export function renderProjectedTurnItem(
             { id: "copy", label: "Copy path", icon: "copy" as const },
           ]
         : undefined;
+      const detail = cb.itemDetails?.get(row.sourceItemId);
+      const { diffStr, newStr } = withFetchedBody(item, detail);
       const isDiffStreaming = status === "running" || status === "pending";
       return withTspProps(
         <tool
@@ -1094,19 +1108,21 @@ export function renderProjectedTurnItem(
         >
           {!cb.isRemote && item.operation !== "delete" && isMediaFilePath(item.fileName) ? (
             <media key="media" path={item.fileName} />
-          ) : item.diffStr ? (
+          ) : diffStr ? (
             <diff
               key="diff"
               path={item.fileName}
               mode="auto"
               stream={isDiffStreaming}
-              text={truncateText(item.diffStr, 8000)}
+              text={truncateText(diffStr, 8000)}
             />
-          ) : item.newStr ? (
+          ) : newStr ? (
             <code key="code" path={item.fileName}>
-              {truncateText(item.newStr, 4000)}
+              {truncateText(newStr, 4000)}
             </code>
-          ) : null}
+          ) : (
+            renderItemDetailNotice(detail, "diff")
+          )}
         </tool>,
         timing.at !== undefined ? { at: timing.at } : {},
       );
@@ -1345,6 +1361,7 @@ export function renderProjectedTurnItem(
         time,
         useOmp,
         cb,
+        detail: cb.itemDetails?.get(row.sourceItemId),
         mapToolStatus,
         computeToolTiming,
         formatJsonPreview,

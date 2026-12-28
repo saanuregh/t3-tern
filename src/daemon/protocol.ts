@@ -65,6 +65,7 @@ export const MUX_CALL_METHODS = [
   "forceStopThread",
   "searchThreads",
   "searchThread",
+  "getTurnItem",
   "getOlderSettledThreads",
   "getArchivedShellSnapshot",
   "listPullRequests",

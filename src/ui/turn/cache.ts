@@ -16,6 +16,7 @@ import type {
   RunId,
 } from "../../t3/contracts.ts";
 
+import type { TurnItemDetail } from "./itemDetail.tsx";
 import { isFileReadRow, renderReadGroup, type ProjectedFileReadRow } from "./readGroup.tsx";
 import {
   isRuntimeRequestTurnItemPending,
@@ -37,6 +38,7 @@ interface CacheEntry {
   readonly visibility: string;
   readonly collapsed: boolean | undefined;
   readonly liveOutput: string | undefined;
+  readonly detail: TurnItemDetail | undefined;
   readonly isPendingReq: boolean;
   readonly qDraft: Readonly<Record<string, string | readonly string[]>> | undefined;
   readonly sDraft: Readonly<Record<string, string>> | undefined;
@@ -176,6 +178,7 @@ export class TurnItemRenderCache {
       const collapsed = callbacks.collapsedOverrides.get(collapsedKey);
       const liveOutput =
         item.type === "command_execution" ? callbacks.liveCommandOutputs?.get(id) : undefined;
+      const detail = callbacks.itemDetails?.get(id);
       const isPendingReq =
         (item.type === "approval_request" || item.type === "user_input_request") &&
         Boolean(callbacks.pendingRuntimeRequestIds?.has(item.requestId));
@@ -257,6 +260,7 @@ export class TurnItemRenderCache {
         prev.visibility === row.visibility &&
         prev.collapsed === collapsed &&
         prev.liveOutput === liveOutput &&
+        prev.detail === detail &&
         prev.isPendingReq === isPendingReq &&
         prev.qDraft === qDraft &&
         prev.sDraft === sDraft &&
@@ -283,6 +287,7 @@ export class TurnItemRenderCache {
         visibility: row.visibility,
         collapsed,
         liveOutput,
+        detail,
         isPendingReq,
         qDraft,
         sDraft,

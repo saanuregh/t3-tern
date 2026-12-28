@@ -63,6 +63,7 @@ import {
   type ServerConfig,
   type ServerConfigStreamEvent,
   type ThreadToolOverrides,
+  type OrchestrationV2TurnItem,
   type TurnItemId,
   type UsageSummary,
   type UsageSummaryInput,
@@ -1341,6 +1342,17 @@ export class T3Client implements T3Backend {
         ...(options?.offset !== undefined ? { offset: options.offset } : {}),
       },
     );
+  }
+
+  async getTurnItem(
+    threadId: ThreadId,
+    itemId: TurnItemId,
+  ): Promise<OrchestrationV2TurnItem | null> {
+    const res = await this.#socket.call<{ readonly item: OrchestrationV2TurnItem | null }>(
+      ORCHESTRATION_V2_WS_METHODS.getTurnItem,
+      { threadId, itemId },
+    );
+    return res.item;
   }
 
   async getOlderSettledThreads(
