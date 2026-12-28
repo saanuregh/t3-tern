@@ -1577,6 +1577,7 @@ export async function runThreadPane(options: ThreadPaneOptions): Promise<void> {
     getPaletteItems: () => askAndPalette.getPaletteItems(),
     projects: state.shellSnapshot?.projects ?? [],
     availableModels: state.availableModels,
+    revealNode: (nodeId) => surface.reveal(nodeId),
     getSubagents: () => state.threadState?.projection?.subagents ?? [],
     openRemoteSubagent,
     stopChildThread: (childId) => {

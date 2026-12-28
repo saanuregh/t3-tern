@@ -583,8 +583,7 @@ export const THREAD_SURFACE_CSS = `
 [data-role="t3.agents.list"] {
   gap: 2px;
 }
-[data-role="t3.agents.row"],
-[data-role="t3.agents.row-open"] {
+[data-role^="t3.agents.row"] {
   width: 100%;
   box-sizing: border-box;
   min-width: 0;
@@ -595,9 +594,18 @@ export const THREAD_SURFACE_CSS = `
 [data-role="t3.agents.row"]:hover {
   background: var(--fill-1);
 }
-[data-role="t3.agents.row-open"] {
+[data-role^="t3.agents.row-open"] {
   background: var(--fill-1);
   box-shadow: inset 0 0 0 1px var(--l2);
+}
+[data-role^="t3.agents.row"][data-role$="-sel"] {
+  background: var(--fill-2);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+[data-role="t3.agents.row-open-sel"] {
+  box-shadow:
+    inset 2px 0 0 var(--accent),
+    inset 0 0 0 1px var(--l2);
 }
 [data-role="t3.agents.rtop"] {
   width: 100%;

@@ -1,3 +1,4 @@
+import { Node } from "@stencil-hq/tern";
 import { describe, expect, test } from "bun:test";
 import type {
   EnvironmentId,
@@ -88,6 +89,72 @@ describe("peer-linked remote subagents", () => {
     expect(handled).toBe(true);
     expect(modal).toBe("none");
     expect(opened).toEqual([remoteChild]);
+  });
+
+  test("the Agents modal keys follow the drawn order and move the highlight", () => {
+    const sub = (id: string, status: string, minute: number) =>
+      ({
+        ...remoteSubagent,
+        id,
+        status,
+        prompt: `Task ${id}`,
+        remoteChild: null,
+        childThreadId: `child_${id}`,
+        startedAt: `2026-12-21T10:0${minute}:00.000Z`,
+      }) as never;
+    // Server order differs from the drawn order: working, failed, then done
+    const subagents = [sub("done", "completed", 1), sub("failed", "failed", 2)];
+    subagents.push(sub("working", "running", 3));
+    const ui = {
+      agentsFilter: "all" as const,
+      agentsSelectedId: undefined as string | undefined,
+      agentsExpandedId: null,
+    };
+    let drawnIds: string[] = [];
+    const stopped: string[] = [];
+    const revealed: string[] = [];
+    const ctx = {
+      activeModal: "agents",
+      setModal: () => {},
+      render: () => {},
+      revealNode: (id: string) => revealed.push(id),
+      stopChildThread: (id: string) => stopped.push(id),
+      ui,
+      sheets: {},
+      projects: [],
+      availableModels: [],
+      getSubagents: () => subagents,
+    } as unknown as ThreadModalKeyContext;
+    const nodeIds = (node: Node, parent: string): string[] => {
+      const id = `${parent}.${String(node.props["key"])}`;
+      return [id, ...node.children.flatMap((c) => (c instanceof Node ? nodeIds(c, id) : []))];
+    };
+    const highlighted = () => {
+      const sheet = renderSubagentsSheet({
+        projection: { subagents } as never,
+        filter: ui.agentsFilter,
+        selectedId: ui.agentsSelectedId,
+        onFilter: () => {},
+        onToggleExpand: () => {},
+        onOpenChildThread: () => {},
+        onClose: () => {},
+      });
+      drawnIds = nodeIds(sheet as unknown as Node, "layer");
+      const json = JSON.stringify(sheet);
+      const row = json.indexOf("t3.agents.row-sel");
+      expect(json.indexOf("t3.agents.row-sel", row + 1)).toBe(-1);
+      return /Task (\w+)/.exec(json.slice(row))?.[1];
+    };
+
+    expect(highlighted()).toBe("working");
+    dispatchThreadModalKey({ name: "x", ctrl: true } as never, ctx);
+    expect(stopped).toEqual(["child_working"]);
+
+    dispatchThreadModalKey({ name: "down" } as never, ctx);
+    expect(highlighted()).toBe("failed");
+    expect(drawnIds).toContain(revealed.at(-1)!);
+    dispatchThreadModalKey({ name: "down" } as never, ctx);
+    expect(highlighted()).toBe("done");
   });
 
   test("buildTernThreadOpenArgs constructs pinned split argv targeting remote env", () => {

@@ -16,6 +16,7 @@ import type {
 import { applyDraftKey, createDraft } from "../composer/draft.ts";
 import { scoreFuzzyMatch } from "../composer/mentions.ts";
 import type { ResolvedEffortControl, SubagentFilterTab } from "../composer/ompDock.tsx";
+import { listSheetSubagents, subagentRowNodeId } from "../overlays/subagentViews.tsx";
 import type { DiffPanelState, DiffSourceTab } from "../overlays/diffSheet.tsx";
 import { filterModelsForPicker, RUNTIME_MODES } from "../overlays/modals.tsx";
 import { matchesChord } from "./chord.ts";
@@ -122,6 +123,8 @@ export interface ThreadModalKeyContext {
   readonly getPaletteItems?: () => readonly PaletteItem[];
   readonly projects: readonly OrchestrationProjectShell[];
   readonly availableModels: readonly ModelChoice[];
+  /** Scrolls a drawn node into view. */
+  readonly revealNode?: (nodeId: string) => void;
   readonly getSubagents?: () => readonly OrchestrationV2Subagent[];
   readonly openRemoteSubagent?: (
     remote: import("../../t3/contracts.ts").OrchestrationV2RemoteTaskChild,
@@ -586,13 +589,7 @@ export const SHEET_SPECS: Readonly<Record<Exclude<ThreadModalKind, "none">, Shee
         return true;
       }
       const allSubs = ctx.getSubagents?.() ?? [];
-      const visible = allSubs.filter((s) =>
-        ui.agentsFilter === "active"
-          ? s.status === "running" || s.status === "pending" || s.status === "waiting"
-          : ui.agentsFilter === "failed"
-            ? s.status === "failed"
-            : true,
-      );
+      const visible = listSheetSubagents(allSubs, ui.agentsFilter);
       if (
         stepListKey(
           key,
@@ -601,7 +598,10 @@ export const SHEET_SPECS: Readonly<Record<Exclude<ThreadModalKind, "none">, Shee
           (id) => {
             ui.agentsSelectedId = id;
           },
-          ctx.render,
+          () => {
+            ctx.render();
+            if (ui.agentsSelectedId) ctx.revealNode?.(subagentRowNodeId(ui.agentsSelectedId));
+          },
           { vimJK: true },
         )
       ) {

@@ -74,64 +74,80 @@ export function extractSubagentTitle(
   return formatted.length > 72 ? `${formatted.slice(0, 71)}…` : formatted;
 }
 
+const ACTIVE_STATUSES: ReadonlySet<string> = new Set(["pending", "running", "waiting"]);
+
+function sortSubagents(subagents: readonly OrchestrationV2Subagent[]): OrchestrationV2Subagent[] {
+  const rank = (status: OrchestrationV2Subagent["status"]): number => {
+    if (ACTIVE_STATUSES.has(status)) return 0;
+    if (status === "failed") return 1;
+    if (status === "completed") return 2;
+    return 3;
+  };
+  return [...subagents].sort(
+    (a, b) =>
+      rank(a.status) - rank(b.status) ||
+      (toEpochMs(b.startedAt) ?? 0) - (toEpochMs(a.startedAt) ?? 0),
+  );
+}
+
+/** The subagents sheet's rows, in the order it draws them; its keys must walk the same list. */
+export function listSheetSubagents(
+  subagents: readonly OrchestrationV2Subagent[],
+  filter: SubagentFilterTab,
+): OrchestrationV2Subagent[] {
+  return sortSubagents(subagents).filter(
+    ({ status }) =>
+      filter === "all" || (filter === "active" ? ACTIVE_STATUSES.has(status) : status === "failed"),
+  );
+}
+
+/** Node path of a row in the sheet, for scrolling to it. */
+export function subagentRowNodeId(id: string): string {
+  return `layer.subagents_sheet.ag_body.ag_scroll.ag_list.ag_${id}`;
+}
+
 export function formatSubagentRows(
   subagents: readonly OrchestrationV2Subagent[],
   childShellsById?: ReadonlyMap<ThreadId, Pick<OrchestrationV2ThreadShell, "title">>,
   nowMs = Date.now(),
 ): FormattedSubagentRow[] {
-  const rank = (status: OrchestrationV2Subagent["status"]): number => {
-    if (status === "running" || status === "pending" || status === "waiting") return 0;
-    if (status === "failed") return 1;
-    if (status === "completed") return 2;
-    return 3;
-  };
-
-  return [...subagents]
-    .sort((a, b) => {
-      const r = rank(a.status) - rank(b.status);
-      if (r !== 0) return r;
-      const aTs = toEpochMs(a.startedAt) ?? 0;
-      const bTs = toEpochMs(b.startedAt) ?? 0;
-      return bTs - aTs;
-    })
-    .map((sub) => {
-      const childShell = sub.childThreadId ? childShellsById?.get(sub.childThreadId) : undefined;
-      const remoteChild = sub.remoteChild ?? null;
-      const title = extractSubagentTitle(
-        sub.prompt,
-        sub.origin === "app_owned" ? "Subagent" : sub.driver,
-        childShell?.title ?? remoteChild?.title ?? sub.title,
-      );
-      const rawPreview = sub.result?.trim() || sub.prompt.trim();
-      const previewLine = rawPreview
-        .split(/\r?\n/)
-        .map((l) => cleanSubagentMarkdownLine(l))
-        .find((l) => l.length > 0 && l !== title);
-      const preview = previewLine
-        ? previewLine.length > 96
-          ? `${previewLine.slice(0, 95)}…`
-          : previewLine
-        : null;
-      const startedMs = toEpochMs(sub.startedAt);
-      const completedMs = toEpochMs(sub.completedAt);
-      const isActive =
-        sub.status === "running" || sub.status === "pending" || sub.status === "waiting";
-      const isFailed = sub.status === "failed";
-      const elapsedMs = startedMs !== null ? Math.max(0, (completedMs ?? nowMs) - startedMs) : null;
-      return {
-        id: sub.id,
-        subagent: sub,
-        title,
-        preview,
-        status: sub.status,
-        isActive,
-        isFailed,
-        childThreadId: sub.childThreadId,
-        remoteChild,
-        startedMs,
-        elapsedMs,
-      };
-    });
+  return sortSubagents(subagents).map((sub) => {
+    const childShell = sub.childThreadId ? childShellsById?.get(sub.childThreadId) : undefined;
+    const remoteChild = sub.remoteChild ?? null;
+    const title = extractSubagentTitle(
+      sub.prompt,
+      sub.origin === "app_owned" ? "Subagent" : sub.driver,
+      childShell?.title ?? remoteChild?.title ?? sub.title,
+    );
+    const rawPreview = sub.result?.trim() || sub.prompt.trim();
+    const previewLine = rawPreview
+      .split(/\r?\n/)
+      .map((l) => cleanSubagentMarkdownLine(l))
+      .find((l) => l.length > 0 && l !== title);
+    const preview = previewLine
+      ? previewLine.length > 96
+        ? `${previewLine.slice(0, 95)}…`
+        : previewLine
+      : null;
+    const startedMs = toEpochMs(sub.startedAt);
+    const completedMs = toEpochMs(sub.completedAt);
+    const isActive = ACTIVE_STATUSES.has(sub.status);
+    const isFailed = sub.status === "failed";
+    const elapsedMs = startedMs !== null ? Math.max(0, (completedMs ?? nowMs) - startedMs) : null;
+    return {
+      id: sub.id,
+      subagent: sub,
+      title,
+      preview,
+      status: sub.status,
+      isActive,
+      isFailed,
+      childThreadId: sub.childThreadId,
+      remoteChild,
+      startedMs,
+      elapsedMs,
+    };
+  });
 }
 
 export function renderMinimalSubagentStrip(input: {
@@ -304,6 +320,7 @@ export function renderSubagentsSheet(input: {
   readonly projection: OrchestrationV2ThreadProjection | null;
   readonly childShellsById?: ReadonlyMap<ThreadId, Pick<OrchestrationV2ThreadShell, "title">>;
   readonly filter: SubagentFilterTab;
+  readonly selectedId?: string;
   readonly expandedId?: string | null;
   readonly onFilter: (tab: SubagentFilterTab) => void;
   readonly onToggleExpand: (id: string) => void;
@@ -317,12 +334,11 @@ export function renderSubagentsSheet(input: {
   const allRows = formatSubagentRows(subagents, input.childShellsById);
   const activeCount = allRows.filter((r) => r.isActive).length;
   const failedCount = allRows.filter((r) => r.isFailed).length;
-  const filteredRows =
-    input.filter === "active"
-      ? allRows.filter((r) => r.isActive)
-      : input.filter === "failed"
-        ? allRows.filter((r) => r.isFailed)
-        : allRows;
+  const filteredRows = formatSubagentRows(
+    listSheetSubagents(subagents, input.filter),
+    input.childShellsById,
+  );
+  const selectedId = filteredRows.find((r) => r.id === input.selectedId)?.id ?? filteredRows[0]?.id;
 
   const doneCount = allRows.filter((r) => r.status === "completed").length;
   const stoppedCount = allRows.length - activeCount - failedCount - doneCount;
@@ -434,7 +450,7 @@ export function renderSubagentsSheet(input: {
                   <col
                     key={`ag_${row.id}`}
                     motionKey={`ag_${row.id}`}
-                    role={isExpanded ? "t3.agents.row-open" : "t3.agents.row"}
+                    role={`t3.agents.row${isExpanded ? "-open" : ""}${row.id === selectedId ? "-sel" : ""}`}
                     gap="xs"
                   >
                     <row

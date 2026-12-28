@@ -356,6 +356,7 @@ export function renderThreadOverlayLayer(
           projection: d.projection,
           childShellsById: d.childShellsById,
           filter: ui.agentsFilter,
+          selectedId: ui.agentsSelectedId,
           expandedId: ui.agentsExpandedId,
           onFilter: (tab) => {
             ui.agentsFilter = tab;
