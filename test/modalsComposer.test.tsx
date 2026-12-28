@@ -770,8 +770,7 @@ describe("native model picker, project picker, and composer dock", () => {
       );
       expect(seg).not.toBeNull();
       const onClick = (seg?.handlers as Record<string, unknown> | undefined)?.onClick as
-        | (() => void)
-        | undefined;
+        (() => void) | undefined;
       expect(typeof onClick).toBe("function");
       onClick?.();
     };
@@ -945,8 +944,7 @@ describe("native model picker, project picker, and composer dock", () => {
     expect(compactItem).toBeDefined();
     expect(mentionList?.props.selected).toBe(compactItem?.id);
     const onMentionActivate = mentionList?.node.handlers?.onActivate as
-      | ((ev: { item: string }) => void)
-      | undefined;
+      ((ev: { item: string }) => void) | undefined;
     onMentionActivate?.({ item: compactItem!.id });
     expect(pickedMentions).toEqual(["cmd:compact"]);
     const mentionOverlay = mentionView.find("layer.mention_popup");
@@ -1092,8 +1090,7 @@ describe("native model picker, project picker, and composer dock", () => {
     expect(projInput).not.toBeNull();
     (
       (projInput?.handlers as Record<string, unknown> | undefined)?.onEdit as
-        | ((ev: { from: number; to: number; text: string; cursor: number }) => void)
-        | undefined
+        ((ev: { from: number; to: number; text: string; cursor: number }) => void) | undefined
     )?.({ from: 2, to: 2, text: "c", cursor: 3 });
     expect(projectQueries).toEqual(["abc"]);
 
@@ -1127,8 +1124,7 @@ describe("native model picker, project picker, and composer dock", () => {
     );
     (
       (bpQ?.handlers as Record<string, unknown> | undefined)?.onEdit as
-        | ((ev: { from: number; to: number; text: string; cursor: number }) => void)
-        | undefined
+        ((ev: { from: number; to: number; text: string; cursor: number }) => void) | undefined
     )?.({ from: 2, to: 2, text: "in", cursor: 4 });
     expect(branchQueries).toEqual(["main"]);
 
@@ -1159,13 +1155,11 @@ describe("native model picker, project picker, and composer dock", () => {
     );
     (
       (bpPrIn?.handlers as Record<string, unknown> | undefined)?.onEdit as
-        | ((ev: { from: number; to: number; text: string; cursor: number }) => void)
-        | undefined
+        ((ev: { from: number; to: number; text: string; cursor: number }) => void) | undefined
     )?.({ from: 3, to: 3, text: "3", cursor: 4 });
     (
       (bpPrIn?.handlers as Record<string, unknown> | undefined)?.onAction as
-        | Record<string, () => void>
-        | undefined
+        Record<string, () => void> | undefined
     )?.clear?.();
     expect(prRefs).toEqual(["#123", ""]);
 
@@ -1193,14 +1187,12 @@ describe("native model picker, project picker, and composer dock", () => {
     const secInput1 = findNode(sec1, (n) => n.kind === "input");
     (
       (secInput1?.handlers as Record<string, unknown> | undefined)?.onSend as
-        | (() => void)
-        | undefined
+        (() => void) | undefined
     )?.();
     expect(submitted).toBe(0);
     (
       (secInput1?.handlers as Record<string, unknown> | undefined)?.onEdit as
-        | ((ev: { from: number; to: number; text: string; cursor: number }) => void)
-        | undefined
+        ((ev: { from: number; to: number; text: string; cursor: number }) => void) | undefined
     )?.({ from: 2, to: 2, text: "X", cursor: 3 });
     expect(secretVal).toBe("abXcdef");
     const sec2 = renderSec(true);
@@ -1208,8 +1200,7 @@ describe("native model picker, project picker, and composer dock", () => {
     expect((secInput2?.props as Record<string, unknown>)?.cursor).toBe(3);
     (
       (secInput2?.handlers as Record<string, unknown> | undefined)?.onSend as
-        | (() => void)
-        | undefined
+        (() => void) | undefined
     )?.();
     expect(submitted).toBe(1);
 
@@ -1358,8 +1349,7 @@ describe("native model picker, project picker, and composer dock", () => {
     expect(menuItems.some((i) => i.id === "archive" && i.danger === true)).toBe(true);
 
     const onAction = (menuNode?.handlers as Record<string, unknown> | undefined)?.onAction as
-      | Record<string, () => void>
-      | undefined;
+      Record<string, () => void> | undefined;
     onAction?.["perm:auto"]?.();
     onAction?.plan?.();
     onAction?.["editor:external"]?.();
