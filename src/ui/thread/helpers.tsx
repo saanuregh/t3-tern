@@ -298,7 +298,7 @@ function renderWelcomeCard(input: {
 }
 
 const DEFAULT_WELCOME_TIP =
-  "Esc stops a turn · Ctrl+M model & effort · / commands · @ files · Ctrl+P palette";
+  "Ctrl+X stops a turn · Ctrl+M model & effort · / commands · @ files · Ctrl+P palette";
 
 export function renderThreadMainBlocks(input: {
   readonly activeThreadId: ThreadId | null;
